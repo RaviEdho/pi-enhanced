@@ -51,6 +51,61 @@ type BooleanSettingKey = {
   [K in EnhancedSettingKey]: EnhancedSettings[K] extends boolean ? K : never;
 }[EnhancedSettingKey];
 
+const SUBAGENT_CHILD_KEYS = [
+  "subagent.defaultMode",
+  "subagent.maxTurns",
+  "subagent.timeoutMs",
+  "subagent.model",
+  "subagent.thinkingLevel",
+] as const satisfies readonly EnhancedSettingKey[];
+
+type SubagentChildKey = (typeof SUBAGENT_CHILD_KEYS)[number];
+
+const SUBAGENT_DORMANT_SUFFIX = " (Dormant: requires Subagent Tools to be enabled)";
+
+const SCOUT_CHILD_KEYS = [
+  "scout.interceptShell",
+  "scout.respectGitIgnore",
+  "scout.includeHidden",
+] as const satisfies readonly EnhancedSettingKey[];
+
+type ScoutChildKey = (typeof SCOUT_CHILD_KEYS)[number];
+
+const SCOUT_DORMANT_SUFFIX = " (Dormant: requires Scout Search Tools to be enabled)";
+
+const ACCORDION_PARENT_KEYS = ["scout.enabled", "subagent.enabled"] as const satisfies readonly EnhancedSettingKey[];
+
+type AccordionParentKey = (typeof ACCORDION_PARENT_KEYS)[number];
+type AccordionChildKey = ScoutChildKey | SubagentChildKey;
+
+const ACCORDION_CHILD_KEYS_BY_PARENT: Record<AccordionParentKey, readonly AccordionChildKey[]> = {
+  "scout.enabled": SCOUT_CHILD_KEYS,
+  "subagent.enabled": SUBAGENT_CHILD_KEYS,
+};
+
+const ACCORDION_DORMANT_SUFFIX_BY_PARENT: Record<AccordionParentKey, string> = {
+  "scout.enabled": SCOUT_DORMANT_SUFFIX,
+  "subagent.enabled": SUBAGENT_DORMANT_SUFFIX,
+};
+
+function isAccordionParentKey(key: string | undefined): key is AccordionParentKey {
+  return key !== undefined && (ACCORDION_PARENT_KEYS as readonly string[]).includes(key);
+}
+
+function isScoutChildKey(key: string | undefined): key is ScoutChildKey {
+  return key !== undefined && (SCOUT_CHILD_KEYS as readonly string[]).includes(key);
+}
+
+function isSubagentChildKey(key: string | undefined): key is SubagentChildKey {
+  return key !== undefined && (SUBAGENT_CHILD_KEYS as readonly string[]).includes(key);
+}
+
+function getAccordionParentKey(id: string | undefined): AccordionParentKey | undefined {
+  if (id === undefined) return undefined;
+  return (Object.entries(ACCORDION_CHILD_KEYS_BY_PARENT) as [AccordionParentKey, readonly AccordionChildKey[]][])
+    .find(([, childKeys]) => (childKeys as readonly string[]).includes(id))?.[0];
+}
+
 interface CacheWarningState {
   settingKey: ToolCacheSettingKey;
   contextTokens: number;
@@ -74,10 +129,15 @@ export class EnhancedSettingsComponent implements Component {
   private store: EnhancedSettingsStore;
   private settingsList: SettingsList;
   private items: SettingItem[];
+  private allItems: SettingItem[] = [];
   private cacheWarning?: CacheWarningState;
   private frame: DialogFrame;
   private hasFocus = false;
   private modelMenu?: ModelPickerComponent;
+  private accordionExpanded: Record<AccordionParentKey, boolean> = {
+    "scout.enabled": false,
+    "subagent.enabled": false,
+  };
   private numericInput?: Input;
   private bodyIdentity?: string;
   private listStart = 3;
@@ -114,7 +174,7 @@ export class EnhancedSettingsComponent implements Component {
     ];
 
     // Build setting items mapped from definitions
-    this.items = (
+    this.allItems = (
       Object.values(SETTING_DEFINITIONS) as SettingDefinition[]
     ).map((def) => {
       let currentRaw = this.store.get(def.key);
@@ -216,23 +276,29 @@ export class EnhancedSettingsComponent implements Component {
             },
           };
         };
-      } else if (def.key === "scout.interceptShell" && !scoutActive) {
-        description =
-          "Intercept shell grep/find/rg commands (Dormant: requires Scout Search Tools to be enabled)";
-      } else if (def.key === "subagent.defaultMode" && !subagentActive) {
-        description =
-          "Default execution mode for isolated subagents (Dormant: requires Subagent Routine to be enabled)";
+      } else if (isScoutChildKey(def.key) && !scoutActive) {
+        description = def.description + SCOUT_DORMANT_SUFFIX;
+      } else if (isSubagentChildKey(def.key) && !subagentActive) {
+        description = def.description + SUBAGENT_DORMANT_SUFFIX;
       }
 
       return {
         id: def.key,
-        label: def.label,
+        label: isAccordionParentKey(def.key)
+          ? `${def.label} ▸`
+          : isScoutChildKey(def.key)
+            ? `  ${def.label.replace(/^Scout /, "")}`
+            : isSubagentChildKey(def.key)
+              ? `  ${def.label}`
+              : def.label,
         description,
         currentValue,
         values: options,
         ...(submenu ? { submenu } : {}),
       };
     });
+    this.items = [...this.allItems];
+    this.refreshVisibleItems();
 
     const maxVisible = this.maxVisibleRows();
     const listTheme = getSettingsListTheme();
@@ -307,8 +373,10 @@ export class EnhancedSettingsComponent implements Component {
     const listLines = this.settingsList.render(width).map((line) => {
       if (this.modelMenu) return line;
       const clean = stripTerminalSequences(line);
-      if ((!this.isScoutCurrentlyEnabled() && clean.includes("Scout Shell Interceptor")) ||
-          (!this.isSubagentCurrentlyEnabled() && clean.includes("Subagent Default Mode"))) {
+      if (!this.isScoutCurrentlyEnabled() && this.isScoutChildLine(clean)) {
+        return this.theme.fg("dim", clean);
+      }
+      if (!this.isSubagentCurrentlyEnabled() && this.isSubagentChildLine(clean)) {
         return this.theme.fg("dim", clean);
       }
       return line;
@@ -421,15 +489,30 @@ export class EnhancedSettingsComponent implements Component {
       }
     }
 
+    // Accordion first so parents' Left/Right expand/collapse instead of
+    // toggling; only later arrows cycle values.
+    if (data === "\x1b[D" || data === "\x1b[C") {
+      const arrowItem = displayItems[anyList.selectedIndex];
+      if (isAccordionParentKey(arrowItem?.id) && searchVal.length === 0) {
+        this.setAccordionExpanded(arrowItem.id, data === "\x1b[C");
+        this.tui.requestRender();
+        return true;
+      }
+    }
+
     // Left Arrow (\x1b[D): Cycle value backward when not typing inside search query
     if (data === "\x1b[D" && searchVal.length === 0) {
       const currentItem = displayItems[anyList.selectedIndex];
       if (currentItem?.id === "scout.interceptShell" && !this.isScoutCurrentlyEnabled()) {
         return true;
       }
-      if (currentItem?.id === "subagent.defaultMode" && !this.isSubagentCurrentlyEnabled()) {
+      if (this.isSubagentChildId(currentItem?.id) && !this.isSubagentCurrentlyEnabled()) {
         return true;
       }
+      if (isScoutChildKey(currentItem?.id) && !this.isScoutCurrentlyEnabled()) {
+        return true;
+      }
+      if (isAccordionParentKey(currentItem?.id)) return true;
       if (currentItem && currentItem.values && currentItem.values.length > 1) {
         const curIdx = currentItem.values.indexOf(currentItem.currentValue);
         const prevIdx =
@@ -448,9 +531,13 @@ export class EnhancedSettingsComponent implements Component {
       if (currentItem?.id === "scout.interceptShell" && !this.isScoutCurrentlyEnabled()) {
         return true;
       }
-      if (currentItem?.id === "subagent.defaultMode" && !this.isSubagentCurrentlyEnabled()) {
+      if (this.isSubagentChildId(currentItem?.id) && !this.isSubagentCurrentlyEnabled()) {
         return true;
       }
+      if (isScoutChildKey(currentItem?.id) && !this.isScoutCurrentlyEnabled()) {
+        return true;
+      }
+      if (isAccordionParentKey(currentItem?.id)) return true;
       if (currentItem && currentItem.values && currentItem.values.length > 1) {
         const curIdx = currentItem.values.indexOf(currentItem.currentValue);
         const nextIdx = (curIdx + 1) % currentItem.values.length;
@@ -476,11 +563,29 @@ export class EnhancedSettingsComponent implements Component {
       return true;
     }
 
+    const anyListNow = this.settingsList as any;
+    const selectedId = anyListNow.getDisplayItems?.()?.[anyListNow.selectedIndex]?.id as string | undefined;
+    if (this.isAccordionToggleArrow(data, selectedId, searchVal) && isAccordionParentKey(selectedId)) {
+      this.setAccordionExpanded(selectedId, data === "\x1b[C");
+      this.tui.requestRender();
+      return true;
+    }
+    const dormantSelected =
+      (!this.isSubagentCurrentlyEnabled() && this.isSubagentChildId(selectedId)) ||
+      (!this.isScoutCurrentlyEnabled() && isScoutChildKey(selectedId));
+
     // Delegate to native SettingsList (handles text typing, arrow navigation, Enter/Space)
     const isMovingUp = matchesKey(data, "up") || data === "k" || data === "\x1b[A";
     const isMovingDown = matchesKey(data, "down") || data === "j" || data === "\x1b[B";
+    const childSnapshots = dormantSelected ? this.snapshotAccordionChildren() : undefined;
 
     this.settingsList.handleInput?.(data);
+    if (childSnapshots) {
+      this.restoreDormantAccordionChildren(childSnapshots);
+      if (anyListNow.submenuComponent) {
+        (anyListNow.submenuComponent as any).handleInput?.("\x1b");
+      }
+    }
 
     if (isMovingUp) {
       this.skipUnselectableItems("up");
@@ -497,7 +602,12 @@ export class EnhancedSettingsComponent implements Component {
     const offset = this.listStart;
     if (event.y < offset) return undefined;
     const adjustedEvent: TuiMouseEvent = { ...event, y: event.y - offset, height: Math.max(0, event.height - offset - 1) };
+    const childSnapshots =
+      !this.isSubagentCurrentlyEnabled() || !this.isScoutCurrentlyEnabled()
+        ? this.snapshotAccordionChildren()
+        : undefined;
     const result = this.settingsList.handleMouse?.(adjustedEvent);
+    if (childSnapshots) this.restoreDormantAccordionChildren(childSnapshots);
     if (result) {
       const direction = event.type === "wheel" && (event.wheelDelta ?? 0) < 0 ? "up" : "down";
       this.skipUnselectableItems(direction);
@@ -519,24 +629,115 @@ export class EnhancedSettingsComponent implements Component {
   }
 
   private isScoutCurrentlyEnabled(): boolean {
-    const scoutItem = this.items?.find((i) => i.id === "scout.enabled");
-    if (scoutItem) {
-      return scoutItem.currentValue === "enabled";
-    }
-    return isScoutActive();
+    return this.getAccordionParentEnabledValue("scout.enabled");
   }
 
   private isSubagentCurrentlyEnabled(): boolean {
-    const subItem = this.items?.find((i) => i.id === "subagent.enabled");
-    if (subItem) {
-      return subItem.currentValue === "enabled";
+    return this.getSubagentEnabledValue();
+  }
+
+  private isSubagentChildId(id: string | undefined): id is SubagentChildKey {
+    return isSubagentChildKey(id);
+  }
+
+  private isScoutChildId(id: string | undefined): id is ScoutChildKey {
+    return isScoutChildKey(id);
+  }
+
+  private isAccordionChildId(id: string | undefined): id is AccordionChildKey {
+    return getAccordionParentKey(id) !== undefined;
+  }
+
+  private refreshVisibleItems(): void {
+    const visible = this.allItems.filter((item) => {
+      const parent = getAccordionParentKey(item.id);
+      return !parent || this.accordionExpanded[parent];
+    });
+    const settingsList = this.settingsList as any;
+    if (settingsList) {
+      settingsList.items = visible;
+      const query = settingsList.searchInput?.getValue?.() ?? "";
+      if (settingsList.searchEnabled) {
+        settingsList.filteredItems = query ? settingsList.filteredItems.filter((item: SettingItem) => visible.includes(item)) : visible;
+      } else {
+        settingsList.filteredItems = visible;
+      }
     }
-    return isSubagentActive();
+    this.items = visible;
+  }
+
+  private setAccordionExpanded(parentKey: AccordionParentKey, expanded: boolean): void {
+    if (this.accordionExpanded[parentKey] === expanded) return;
+    this.accordionExpanded[parentKey] = expanded;
+    const parentItem = this.allItems.find((item) => item.id === parentKey);
+    if (parentItem) {
+      const definition = SETTING_DEFINITIONS[parentKey];
+      const baseLabel = definition.label;
+      parentItem.label = `${baseLabel} ${expanded ? "▾" : "▸"}`;
+      parentItem.currentValue = parentItem.currentValue.startsWith("enabled") ? "enabled" : "disabled";
+      parentItem.description = expanded
+        ? `${definition.description} (expanded: use Left/Right to expand or collapse)`
+        : definition.description;
+    }
+    this.refreshVisibleItems();
+    this.settingsList.invalidate();
+    this.tui.requestRender();
+  }
+
+  private isAccordionToggleArrow(data: string, id: string | undefined, searchValue: string): boolean {
+    return isAccordionParentKey(id) && searchValue.length === 0 && (data === "\x1b[D" || data === "\x1b[C");
+  }
+
+  private getAccordionParentEnabledValue(parentKey: AccordionParentKey): boolean {
+    const parentItem = this.allItems.find((i) => i.id === parentKey);
+    if (parentItem) return parentItem.currentValue.startsWith("enabled");
+    return parentKey === "scout.enabled" ? isScoutActive() : isSubagentActive();
+  }
+
+  private getSubagentEnabledValue(): boolean {
+    return this.getAccordionParentEnabledValue("subagent.enabled");
+  }
+
+  /**
+   * SettingsList cycles/submenus before our guard runs. Revert dormant
+   * accordion children so clicks/Enter cannot even preview a change.
+   */
+  private restoreDormantAccordionChildren(snapshots?: Map<string, string>): boolean {
+    let restored = false;
+    for (const item of this.allItems) {
+      if (!this.isAccordionChildId(item.id)) continue;
+      if (snapshots?.has(item.id)) {
+        const saved = snapshots.get(item.id)!;
+        if (item.currentValue !== saved) {
+          item.currentValue = saved;
+          restored = true;
+        }
+      }
+    }
+    if (restored) this.settingsList.invalidate();
+    return restored;
+  }
+
+  private snapshotAccordionChildren(): Map<string, string> {
+    return new Map(this.allItems.filter((i) => this.isAccordionChildId(i.id)).map((i) => [i.id, i.currentValue]));
+  }
+
+  private isAccordionChildLine(cleanLine: string): boolean {
+    return (Object.values(ACCORDION_CHILD_KEYS_BY_PARENT).flat() as AccordionChildKey[])
+      .some((key) => cleanLine.includes(SETTING_DEFINITIONS[key].label));
+  }
+
+  private isSubagentChildLine(cleanLine: string): boolean {
+    return SUBAGENT_CHILD_KEYS.some((key) => cleanLine.includes(SETTING_DEFINITIONS[key].label));
+  }
+
+  private isScoutChildLine(cleanLine: string): boolean {
+    return SCOUT_CHILD_KEYS.some((key) => cleanLine.includes(SETTING_DEFINITIONS[key].label) || cleanLine.includes(SETTING_DEFINITIONS[key].label.replace(/^Scout /, "")));
   }
 
   /**
    * Automatically jumps past unselectable/locked items (such as scout.interceptShell when scout is disabled,
-   * or subagent.defaultMode when subagent is disabled).
+   * or subagent child settings when subagent is disabled).
    */
   private skipUnselectableItems(direction: "down" | "up"): void {
     const anyList = this.settingsList as any;
@@ -547,8 +748,8 @@ export class EnhancedSettingsComponent implements Component {
     if (!displayItems || displayItems.length === 0) return;
 
     const currentItem = displayItems[anyList.selectedIndex];
-    const isScoutDormant = currentItem?.id === "scout.interceptShell" && !this.isScoutCurrentlyEnabled();
-    const isSubagentDormant = currentItem?.id === "subagent.defaultMode" && !this.isSubagentCurrentlyEnabled();
+    const isScoutDormant = this.isScoutChildId(currentItem?.id) && !this.isScoutCurrentlyEnabled();
+    const isSubagentDormant = this.isSubagentChildId(currentItem?.id) && !this.isSubagentCurrentlyEnabled();
 
     if (isScoutDormant || isSubagentDormant) {
       if (direction === "down") {
@@ -562,18 +763,19 @@ export class EnhancedSettingsComponent implements Component {
 
   private handleSettingChange(id: string, newValue: string): void {
     const key = id as EnhancedSettingKey;
+    const normalizedValue = newValue;
 
-    // Guard: scout.interceptShell cannot be toggled while scout search tools are disabled
-    if (key === "scout.interceptShell" && !this.isScoutCurrentlyEnabled()) {
+    // Guard: Scout child settings cannot be changed while Scout is disabled
+    if (this.isScoutChildId(key) && !this.isScoutCurrentlyEnabled()) {
       return;
     }
 
-    // Guard: subagent.defaultMode cannot be toggled while subagents are disabled
-    if (key === "subagent.defaultMode" && !this.isSubagentCurrentlyEnabled()) {
+    // Guard: subagent child settings cannot be changed while subagents are disabled
+    if (this.isSubagentChildId(key) && !this.isSubagentCurrentlyEnabled()) {
       return;
     }
 
-    const enabled = newValue === "enabled";
+    const enabled = normalizedValue === "enabled";
     if (isToolCacheSetting(key) && TOOL_CACHE_SETTINGS[key].isActive() !== enabled) {
       const tokens = this.getContextTokens();
       if (tokens >= TOOL_CACHE_WARNING_TOKENS) {
@@ -585,9 +787,16 @@ export class EnhancedSettingsComponent implements Component {
       }
     }
 
+    if (key === "scout.enabled" || key === "subagent.enabled") {
+      const parentItem = this.allItems.find((item) => item.id === key)!;
+      parentItem.currentValue = enabled ? "enabled" : "disabled";
+      this.applyBooleanSetting(key, enabled);
+      return;
+    }
+
     if (isModelSetting(key)) {
       this.store.set(key, newValue === MODEL_SETTING_SESSION_LABEL ? MODEL_SETTING_SESSION_VALUE : newValue);
-      for (const item of this.items) {
+      for (const item of this.allItems) {
         const id = item.id as EnhancedSettingKey;
         if (isThinkingSetting(id) && THINKING_SETTING_MODEL_KEYS[id] === key) {
           Object.assign(item, this.getThinkingItemState(id));
@@ -624,38 +833,35 @@ export class EnhancedSettingsComponent implements Component {
     if (key === "scout.enabled") {
       this.syncScoutInterceptorItem(enabled);
     } else if (key === "subagent.enabled") {
-      this.syncSubagentModeItem(enabled);
+      this.syncSubagentChildItems();
     }
   }
 
-  private syncSubagentModeItem(subagentEnabled: boolean): void {
-    const modeItem = this.items.find((i) => i.id === "subagent.defaultMode");
-    if (!modeItem) return;
-
-    if (!subagentEnabled) {
-      modeItem.description =
-        "Default execution mode for isolated subagents (Dormant: requires Subagent Routine to be enabled)";
-    } else {
-      modeItem.description =
-        SETTING_DEFINITIONS["subagent.defaultMode"].description;
+  private syncSubagentChildItems(): void {
+    const parentItem = this.allItems.find((item) => item.id === "subagent.enabled");
+    if (parentItem) {
+      parentItem.currentValue = parentItem.currentValue.startsWith("enabled") ? "enabled" : "disabled";
+      parentItem.description = this.accordionExpanded["subagent.enabled"]
+        ? `${SETTING_DEFINITIONS["subagent.enabled"].description} (expanded: use Left/Right to expand or collapse)`
+        : SETTING_DEFINITIONS["subagent.enabled"].description;
     }
+    this.refreshVisibleItems();
     this.settingsList.invalidate();
     this.tui.requestRender();
   }
 
   private syncScoutInterceptorItem(scoutEnabled: boolean): void {
-    const interceptItem = this.items.find((i) => i.id === "scout.interceptShell");
-    if (!interceptItem) return;
-
-    if (!scoutEnabled) {
-      interceptItem.description =
-        "Intercept shell grep/find/rg commands (Dormant: requires Scout Search Tools to be enabled)";
-    } else {
-      interceptItem.description =
-        SETTING_DEFINITIONS["scout.interceptShell"].description;
+    const parentItem = this.allItems.find((i) => i.id === "scout.enabled");
+    if (parentItem) {
+      parentItem.currentValue = parentItem.currentValue.startsWith("enabled") ? "enabled" : "disabled";
+      parentItem.description = this.accordionExpanded["scout.enabled"]
+        ? `${SETTING_DEFINITIONS["scout.enabled"].description} (expanded: use Left/Right to expand or collapse)`
+        : SETTING_DEFINITIONS["scout.enabled"].description;
     }
+    this.refreshVisibleItems();
     this.settingsList.invalidate();
     this.tui.requestRender();
+    void scoutEnabled;
   }
 
   private getContextTokens(): number {
