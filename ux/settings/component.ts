@@ -16,6 +16,8 @@ import {
   type TuiMouseEvent,
   type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
+import { FETCH_PROVIDER_LABELS } from "../../tools/web/fetch/types.js";
+import { SEARCH_PROVIDER_LABELS } from "../../tools/web/types.js";
 import { refreshProviderCatalogs } from "../../providers/refresh.js";
 import { isFeedbackToolActive } from "../../tools/feedback/index.js";
 import { isScoutActive } from "../../tools/scout/register.js";
@@ -35,15 +37,20 @@ import {
 import {
   MODEL_SETTING_SESSION_LABEL,
   MODEL_SETTING_SESSION_VALUE,
+  ORDER_SETTING_IDS,
   SETTING_DEFINITIONS,
   THINKING_SETTING_MODEL_KEYS,
   isModelSetting,
   isNumericSetting,
+  isOrderSetting,
   isThinkingSetting,
   numericSettingHint,
   parseNumericSetting,
+  parseOrderSetting,
+  resolveOrderSetting,
   type EnhancedSettingKey,
   type EnhancedSettings,
+  type OrderSettingKey,
   type SettingDefinition,
 } from "./types.js";
 
@@ -73,18 +80,29 @@ type ScoutChildKey = (typeof SCOUT_CHILD_KEYS)[number];
 
 const SCOUT_DORMANT_SUFFIX = " (Dormant: requires Scout Search Tools to be enabled)";
 
-const ACCORDION_PARENT_KEYS = ["scout.enabled", "subagent.enabled"] as const satisfies readonly EnhancedSettingKey[];
+const WEB_CHILD_KEYS = [
+  "web.searchOrder",
+  "web.fetchOrder",
+] as const satisfies readonly EnhancedSettingKey[];
+
+type WebChildKey = (typeof WEB_CHILD_KEYS)[number];
+
+const WEB_DORMANT_SUFFIX = " (Dormant: requires Web Access Tools to be enabled)";
+
+const ACCORDION_PARENT_KEYS = ["scout.enabled", "web.enabled", "subagent.enabled"] as const satisfies readonly EnhancedSettingKey[];
 
 type AccordionParentKey = (typeof ACCORDION_PARENT_KEYS)[number];
-type AccordionChildKey = ScoutChildKey | SubagentChildKey;
+type AccordionChildKey = ScoutChildKey | WebChildKey | SubagentChildKey;
 
 const ACCORDION_CHILD_KEYS_BY_PARENT: Record<AccordionParentKey, readonly AccordionChildKey[]> = {
   "scout.enabled": SCOUT_CHILD_KEYS,
+  "web.enabled": WEB_CHILD_KEYS,
   "subagent.enabled": SUBAGENT_CHILD_KEYS,
 };
 
 const ACCORDION_DORMANT_SUFFIX_BY_PARENT: Record<AccordionParentKey, string> = {
   "scout.enabled": SCOUT_DORMANT_SUFFIX,
+  "web.enabled": WEB_DORMANT_SUFFIX,
   "subagent.enabled": SUBAGENT_DORMANT_SUFFIX,
 };
 
@@ -98,6 +116,10 @@ function isScoutChildKey(key: string | undefined): key is ScoutChildKey {
 
 function isSubagentChildKey(key: string | undefined): key is SubagentChildKey {
   return key !== undefined && (SUBAGENT_CHILD_KEYS as readonly string[]).includes(key);
+}
+
+function isWebChildKey(key: string | undefined): key is WebChildKey {
+  return key !== undefined && (WEB_CHILD_KEYS as readonly string[]).includes(key);
 }
 
 function getAccordionParentKey(id: string | undefined): AccordionParentKey | undefined {
@@ -136,9 +158,11 @@ export class EnhancedSettingsComponent implements Component {
   private modelMenu?: ModelPickerComponent;
   private accordionExpanded: Record<AccordionParentKey, boolean> = {
     "scout.enabled": false,
+    "web.enabled": false,
     "subagent.enabled": false,
   };
   private numericInput?: Input;
+  private orderEditor?: OrderEditorComponent;
   private bodyIdentity?: string;
   private listStart = 3;
 
@@ -195,11 +219,15 @@ export class EnhancedSettingsComponent implements Component {
           ? currentRaw
             ? "enabled"
             : "disabled"
-          : String(currentRaw);
+          : Array.isArray(currentRaw)
+            ? currentRaw.join(" > ")
+            : String(currentRaw);
 
       let options = [...def.options];
       let description = def.description;
       let submenu: SettingItem["submenu"];
+      // Order settings edit a permutation; dormant ones can't open the editor.
+      const orderDormant = isOrderSetting(def.key) && !webActive;
 
       if (isModelSetting(def.key)) {
         options = [];
@@ -276,10 +304,35 @@ export class EnhancedSettingsComponent implements Component {
             },
           };
         };
+      } else if (isOrderSetting(def.key)) {
+        const key = def.key;
+        options = [];
+        if (!orderDormant) {
+          submenu = (currentValue, done) => {
+            // Re-read the store so reopening the editor always shows the
+            // latest order, even if the row was updated elsewhere.
+            const live = this.store.get(key);
+            const order = resolveOrderSetting(key, live);
+            const editor = new OrderEditorComponent(this.tui, this.theme, {
+              title: def.label,
+              ids: order,
+              labels: orderLabelsFor(key),
+              onDone: (value) => {
+                this.orderEditor = undefined;
+                done(value);
+              },
+            });
+            editor.focused = this.hasFocus;
+            this.orderEditor = editor;
+            return editor;
+          };
+        }
       } else if (isScoutChildKey(def.key) && !scoutActive) {
         description = def.description + SCOUT_DORMANT_SUFFIX;
       } else if (isSubagentChildKey(def.key) && !subagentActive) {
         description = def.description + SUBAGENT_DORMANT_SUFFIX;
+      } else if (isWebChildKey(def.key) && !webActive) {
+        description = def.description + WEB_DORMANT_SUFFIX;
       }
 
       return {
@@ -288,9 +341,11 @@ export class EnhancedSettingsComponent implements Component {
           ? `${def.label} ▸`
           : isScoutChildKey(def.key)
             ? `  ${def.label.replace(/^Scout /, "")}`
-            : isSubagentChildKey(def.key)
-              ? `  ${def.label}`
-              : def.label,
+            : isWebChildKey(def.key)
+              ? `  ${def.label.replace(/^Web /, "")}`
+              : isSubagentChildKey(def.key)
+                ? `  ${def.label}`
+                : def.label,
         description,
         currentValue,
         values: options,
@@ -327,6 +382,7 @@ export class EnhancedSettingsComponent implements Component {
     if (searchInput) searchInput.focused = value;
     if (this.modelMenu) this.modelMenu.focused = value;
     if (this.numericInput) this.numericInput.focused = value;
+    if (this.orderEditor) this.orderEditor.focused = value;
   }
 
   public invalidate(): void {
@@ -377,6 +433,9 @@ export class EnhancedSettingsComponent implements Component {
         return this.theme.fg("dim", clean);
       }
       if (!this.isSubagentCurrentlyEnabled() && this.isSubagentChildLine(clean)) {
+        return this.theme.fg("dim", clean);
+      }
+      if (!this.isWebCurrentlyEnabled() && this.isWebChildLine(clean)) {
         return this.theme.fg("dim", clean);
       }
       return line;
@@ -503,13 +562,7 @@ export class EnhancedSettingsComponent implements Component {
     // Left Arrow (\x1b[D): Cycle value backward when not typing inside search query
     if (data === "\x1b[D" && searchVal.length === 0) {
       const currentItem = displayItems[anyList.selectedIndex];
-      if (currentItem?.id === "scout.interceptShell" && !this.isScoutCurrentlyEnabled()) {
-        return true;
-      }
-      if (this.isSubagentChildId(currentItem?.id) && !this.isSubagentCurrentlyEnabled()) {
-        return true;
-      }
-      if (isScoutChildKey(currentItem?.id) && !this.isScoutCurrentlyEnabled()) {
+      if (this.isAccordionChildId(currentItem?.id) && !this.isParentCurrentlyEnabled(getAccordionParentKey(currentItem.id)!)) {
         return true;
       }
       if (isAccordionParentKey(currentItem?.id)) return true;
@@ -528,13 +581,7 @@ export class EnhancedSettingsComponent implements Component {
     // Right Arrow (\x1b[C): Cycle value forward when not typing inside search query
     if (data === "\x1b[C" && searchVal.length === 0) {
       const currentItem = displayItems[anyList.selectedIndex];
-      if (currentItem?.id === "scout.interceptShell" && !this.isScoutCurrentlyEnabled()) {
-        return true;
-      }
-      if (this.isSubagentChildId(currentItem?.id) && !this.isSubagentCurrentlyEnabled()) {
-        return true;
-      }
-      if (isScoutChildKey(currentItem?.id) && !this.isScoutCurrentlyEnabled()) {
+      if (this.isAccordionChildId(currentItem?.id) && !this.isParentCurrentlyEnabled(getAccordionParentKey(currentItem.id)!)) {
         return true;
       }
       if (isAccordionParentKey(currentItem?.id)) return true;
@@ -571,8 +618,7 @@ export class EnhancedSettingsComponent implements Component {
       return true;
     }
     const dormantSelected =
-      (!this.isSubagentCurrentlyEnabled() && this.isSubagentChildId(selectedId)) ||
-      (!this.isScoutCurrentlyEnabled() && isScoutChildKey(selectedId));
+      this.isAccordionChildId(selectedId) && !this.isParentCurrentlyEnabled(getAccordionParentKey(selectedId)!);
 
     // Delegate to native SettingsList (handles text typing, arrow navigation, Enter/Space)
     const isMovingUp = matchesKey(data, "up") || data === "k" || data === "\x1b[A";
@@ -603,7 +649,9 @@ export class EnhancedSettingsComponent implements Component {
     if (event.y < offset) return undefined;
     const adjustedEvent: TuiMouseEvent = { ...event, y: event.y - offset, height: Math.max(0, event.height - offset - 1) };
     const childSnapshots =
-      !this.isSubagentCurrentlyEnabled() || !this.isScoutCurrentlyEnabled()
+      !this.isParentCurrentlyEnabled("scout.enabled") ||
+      !this.isParentCurrentlyEnabled("web.enabled") ||
+      !this.isParentCurrentlyEnabled("subagent.enabled")
         ? this.snapshotAccordionChildren()
         : undefined;
     const result = this.settingsList.handleMouse?.(adjustedEvent);
@@ -632,8 +680,20 @@ export class EnhancedSettingsComponent implements Component {
     return this.getAccordionParentEnabledValue("scout.enabled");
   }
 
+  private isWebCurrentlyEnabled(): boolean {
+    return this.getAccordionParentEnabledValue("web.enabled");
+  }
+
+  private isParentCurrentlyEnabled(parentKey: AccordionParentKey): boolean {
+    return this.getAccordionParentEnabledValue(parentKey);
+  }
+
   private isSubagentCurrentlyEnabled(): boolean {
     return this.getSubagentEnabledValue();
+  }
+
+  private isWebChildId(id: string | undefined): id is WebChildKey {
+    return isWebChildKey(id);
   }
 
   private isSubagentChildId(id: string | undefined): id is SubagentChildKey {
@@ -691,7 +751,9 @@ export class EnhancedSettingsComponent implements Component {
   private getAccordionParentEnabledValue(parentKey: AccordionParentKey): boolean {
     const parentItem = this.allItems.find((i) => i.id === parentKey);
     if (parentItem) return parentItem.currentValue.startsWith("enabled");
-    return parentKey === "scout.enabled" ? isScoutActive() : isSubagentActive();
+    if (parentKey === "scout.enabled") return isScoutActive();
+    if (parentKey === "web.enabled") return isWebActive();
+    return isSubagentActive();
   }
 
   private getSubagentEnabledValue(): boolean {
@@ -735,6 +797,10 @@ export class EnhancedSettingsComponent implements Component {
     return SCOUT_CHILD_KEYS.some((key) => cleanLine.includes(SETTING_DEFINITIONS[key].label) || cleanLine.includes(SETTING_DEFINITIONS[key].label.replace(/^Scout /, "")));
   }
 
+  private isWebChildLine(cleanLine: string): boolean {
+    return WEB_CHILD_KEYS.some((key) => cleanLine.includes(SETTING_DEFINITIONS[key].label) || cleanLine.includes(SETTING_DEFINITIONS[key].label.replace(/^Web /, "")));
+  }
+
   /**
    * Automatically jumps past unselectable/locked items (such as scout.interceptShell when scout is disabled,
    * or subagent child settings when subagent is disabled).
@@ -748,10 +814,10 @@ export class EnhancedSettingsComponent implements Component {
     if (!displayItems || displayItems.length === 0) return;
 
     const currentItem = displayItems[anyList.selectedIndex];
-    const isScoutDormant = this.isScoutChildId(currentItem?.id) && !this.isScoutCurrentlyEnabled();
-    const isSubagentDormant = this.isSubagentChildId(currentItem?.id) && !this.isSubagentCurrentlyEnabled();
+    const parentKey = getAccordionParentKey(currentItem?.id);
+    const isDormant = parentKey !== undefined && !this.isParentCurrentlyEnabled(parentKey);
 
-    if (isScoutDormant || isSubagentDormant) {
+    if (isDormant) {
       if (direction === "down") {
         anyList.selectedIndex = (anyList.selectedIndex + 1) % displayItems.length;
       } else {
@@ -765,13 +831,9 @@ export class EnhancedSettingsComponent implements Component {
     const key = id as EnhancedSettingKey;
     const normalizedValue = newValue;
 
-    // Guard: Scout child settings cannot be changed while Scout is disabled
-    if (this.isScoutChildId(key) && !this.isScoutCurrentlyEnabled()) {
-      return;
-    }
-
-    // Guard: subagent child settings cannot be changed while subagents are disabled
-    if (this.isSubagentChildId(key) && !this.isSubagentCurrentlyEnabled()) {
+    // Guard: accordion child settings cannot be changed while their parent is disabled
+    const parentKey = getAccordionParentKey(key);
+    if (parentKey !== undefined && !this.isParentCurrentlyEnabled(parentKey)) {
       return;
     }
 
@@ -787,7 +849,7 @@ export class EnhancedSettingsComponent implements Component {
       }
     }
 
-    if (key === "scout.enabled" || key === "subagent.enabled") {
+    if (key === "scout.enabled" || key === "web.enabled" || key === "subagent.enabled") {
       const parentItem = this.allItems.find((item) => item.id === key)!;
       parentItem.currentValue = enabled ? "enabled" : "disabled";
       this.applyBooleanSetting(key, enabled);
@@ -808,6 +870,14 @@ export class EnhancedSettingsComponent implements Component {
     } else if (isNumericSetting(key)) {
       const value = parseNumericSetting(key, newValue);
       if (value !== undefined) this.store.set(key, value);
+    } else if (isOrderSetting(key)) {
+      const value = parseOrderSetting(key, newValue);
+      if (value !== undefined) {
+        // SettingsList already updated the row's display string; persist the parsed order.
+        this.store.set(key, value as any);
+        const item = this.allItems.find((i) => i.id === key);
+        if (item) item.currentValue = value.join(" > ");
+      }
     } else if (key === "subagent.defaultMode" || key === "usage.contextFormat") {
       this.store.set(key, newValue as any);
     } else {
@@ -831,10 +901,25 @@ export class EnhancedSettingsComponent implements Component {
       notifyIfUnchanged: isToolCacheSetting(key) && TOOL_CACHE_SETTINGS[key].isActive() !== enabled,
     });
     if (key === "scout.enabled") {
-      this.syncScoutInterceptorItem(enabled);
+      this.syncAccordionParent("scout.enabled");
+    } else if (key === "web.enabled") {
+      this.syncAccordionParent("web.enabled");
     } else if (key === "subagent.enabled") {
       this.syncSubagentChildItems();
     }
+  }
+
+  private syncAccordionParent(parentKey: AccordionParentKey): void {
+    const parentItem = this.allItems.find((item) => item.id === parentKey);
+    if (parentItem) {
+      parentItem.currentValue = parentItem.currentValue.startsWith("enabled") ? "enabled" : "disabled";
+      parentItem.description = this.accordionExpanded[parentKey]
+        ? `${SETTING_DEFINITIONS[parentKey].description} (expanded: use Left/Right to expand or collapse)`
+        : SETTING_DEFINITIONS[parentKey].description;
+    }
+    this.refreshVisibleItems();
+    this.settingsList.invalidate();
+    this.tui.requestRender();
   }
 
   private syncSubagentChildItems(): void {
@@ -851,16 +936,7 @@ export class EnhancedSettingsComponent implements Component {
   }
 
   private syncScoutInterceptorItem(scoutEnabled: boolean): void {
-    const parentItem = this.allItems.find((i) => i.id === "scout.enabled");
-    if (parentItem) {
-      parentItem.currentValue = parentItem.currentValue.startsWith("enabled") ? "enabled" : "disabled";
-      parentItem.description = this.accordionExpanded["scout.enabled"]
-        ? `${SETTING_DEFINITIONS["scout.enabled"].description} (expanded: use Left/Right to expand or collapse)`
-        : SETTING_DEFINITIONS["scout.enabled"].description;
-    }
-    this.refreshVisibleItems();
-    this.settingsList.invalidate();
-    this.tui.requestRender();
+    this.syncAccordionParent("scout.enabled");
     void scoutEnabled;
   }
 
@@ -882,5 +958,117 @@ export class EnhancedSettingsComponent implements Component {
     } catch {
       return 0;
     }
+  }
+}
+
+interface OrderEditorOptions {
+  title: string;
+  ids: string[];
+  labels: Record<string, string>;
+  onDone: (value: string | undefined) => void;
+}
+
+/** Label lookup shared by the order rows and their reorder editor. */
+function orderLabelsFor(key: OrderSettingKey): Record<string, string> {
+  return key === "web.searchOrder" ? SEARCH_PROVIDER_LABELS : FETCH_PROVIDER_LABELS;
+}
+
+/**
+ * Inline submenu for reordering a provider fallback list.
+ * Arrow keys move the cursor, Space picks up the highlighted provider,
+ * arrows move it, Enter places it and Enter again saves the new
+ * permutation. Esc cancels. No enable/disable toggles: availability still
+ * decides whether a provider is actually tried.
+ */
+class OrderEditorComponent implements Component {
+  readonly capturesViewportInput = true;
+  focused = false;
+  private ids: string[];
+  private selectedIndex = 0;
+  private moveMode = false;
+  private readonly title: string;
+  private readonly labels: Record<string, string>;
+  private readonly onDone: (value: string | undefined) => void;
+  private readonly tui: TUI;
+  private readonly theme: any;
+
+  constructor(tui: TUI, theme: any, options: OrderEditorOptions) {
+    this.tui = tui;
+    this.theme = theme;
+    this.title = options.title;
+    this.labels = options.labels;
+    this.onDone = options.onDone;
+    this.ids = [...options.ids];
+  }
+
+  private labelFor(id: string): string {
+    return this.labels[id] ?? id;
+  }
+
+  private swapWith(index: number, other: number): void {
+    if (other < 0 || other >= this.ids.length) return;
+    const tmp = this.ids[index]!;
+    this.ids[index] = this.ids[other]!;
+    this.ids[other] = tmp;
+    this.selectedIndex = other;
+  }
+
+  render(width: number): string[] {
+    const lines: string[] = [];
+    lines.push(...new Text(this.theme.bold(this.theme.fg("accent", this.title)), 0, 0).render(width));
+    lines.push("");
+    const cursor = getSettingsListTheme().cursor;
+    this.ids.forEach((id, i) => {
+      const selected = i === this.selectedIndex;
+      const prefix = selected ? cursor : "  ";
+      const label = selected && this.moveMode
+        ? this.theme.bold(this.labelFor(id))
+        : this.labelFor(id);
+      lines.push(`${prefix}${label}`);
+    });
+    lines.push("");
+    lines.push(...new Text(
+      this.theme.fg("dim", this.moveMode ? "↑↓ move provider · Enter place · Esc cancel" : "↑↓ select · Space move · Enter save · Esc cancel"),
+      0,
+      0,
+    ).render(width));
+    return lines;
+  }
+
+  handleInput(data: string): void {
+    const isUp = matchesKey(data, "up") || data === "k" || data === "\x1b[A";
+    const isDown = matchesKey(data, "down") || data === "j" || data === "\x1b[B";
+    const isEnter = matchesKey(data, "enter") || data === "\r" || data === "\n";
+    const isEsc = matchesKey(data, "escape") || matchesKey(data, "esc") || data === "\x1b" || data === "\x03";
+
+    if (isEsc) {
+      this.onDone(undefined);
+      return;
+    }
+
+    if (isEnter) {
+      if (this.moveMode) {
+        // Place: keep the new position, back to plain selection.
+        this.moveMode = false;
+      } else {
+        this.onDone(this.ids.join(" > "));
+        return;
+      }
+    } else if (data === " " && !this.moveMode) {
+      // Pick up the highlighted provider for moving.
+      this.moveMode = true;
+    } else if (isUp || isDown) {
+      const delta = isUp ? -1 : 1;
+      if (this.moveMode) {
+        this.swapWith(this.selectedIndex, this.selectedIndex + delta);
+      } else {
+        this.selectedIndex = Math.max(0, Math.min(this.ids.length - 1, this.selectedIndex + delta));
+      }
+    }
+    this.tui.requestRender();
+  }
+
+  invalidate(): void {
+    // Plain text lines; nothing cached.
   }
 }

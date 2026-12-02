@@ -13,7 +13,14 @@ import { ParallelSearchProvider } from "./providers/parallel.js";
 import { TavilySearchProvider } from "./providers/tavily.js";
 import { TinyFishSearchProvider } from "./providers/tinyfish.js";
 import { applyQueryConstraints, parseSearchQuery } from "./query.js";
-import type { SearchParams, SearchProviderId, SearchResponse } from "./types.js";
+import { EnhancedSettingsStore } from "../../ux/settings/store.js";
+import {
+  DEFAULT_SEARCH_PROVIDER_ORDER,
+  resolveProviderOrder,
+  type SearchParams,
+  type SearchProviderId,
+  type SearchResponse,
+} from "./types.js";
 
 export class SearchPipeline {
   private static instance?: SearchPipeline;
@@ -45,6 +52,11 @@ export class SearchPipeline {
 
   /**
    * Determine ordered candidate providers for a search request.
+   *
+   * Order comes from the `web.searchOrder` setting (read per request so
+   * changes apply immediately); within that order only providers that are
+   * currently available (API key / OAuth) are tried. An explicit provider
+   * bypasses the order entirely.
    */
   public async getCandidates(explicitProvider?: SearchProviderId): Promise<SearchProvider[]> {
     if (explicitProvider) {
@@ -53,33 +65,18 @@ export class SearchPipeline {
       throw new Error(`Requested search provider "${explicitProvider}" is not registered`);
     }
 
+    const saved = EnhancedSettingsStore.getInstance().get("web.searchOrder");
+    const order = resolveProviderOrder(
+      saved,
+      [...this.providers.keys()],
+      DEFAULT_SEARCH_PROVIDER_ORDER,
+    );
+
     const candidates: SearchProvider[] = [];
-
-    // Check providers in preferential order:
-    // 1. Brave (fast dedicated index, if API key present)
-    const brave = this.providers.get("brave");
-    if (brave && (await brave.isAvailable())) candidates.push(brave);
-
-    // 2. Tavily (agent-first search, if API key present)
-    const tavily = this.providers.get("tavily");
-    if (tavily && (await tavily.isAvailable())) candidates.push(tavily);
-
-    // 3. Antigravity (Google Search Grounding, if Google OAuth active)
-    const antigravity = this.providers.get("antigravity");
-    if (antigravity && (await antigravity.isAvailable())) candidates.push(antigravity);
-
-    // 4. TinyFish (agent web search, if API key present)
-    const tinyfish = this.providers.get("tinyfish");
-    if (tinyfish && (await tinyfish.isAvailable())) candidates.push(tinyfish);
-
-    // 5. Exa (neural search with API key or MCP)
-    const exa = this.providers.get("exa");
-    if (exa && (await exa.isAvailable())) candidates.push(exa);
-
-    // 6. Parallel (search with API key or MCP)
-    const parallel = this.providers.get("parallel");
-    if (parallel && (await parallel.isAvailable())) candidates.push(parallel);
-
+    for (const id of order) {
+      const provider = this.providers.get(id as SearchProviderId);
+      if (provider && (await provider.isAvailable())) candidates.push(provider);
+    }
     return candidates;
   }
 

@@ -39,6 +39,8 @@ Configurable options include:
 - `scout.enabled`: Scout Search Tools (`find`, `grep`) with session cache memory (`enabled` / `disabled`)
 - `scout.interceptShell`: Scout Shell Interceptor - shell grep/find/rg interception & scout steering (`enabled` / `disabled`)
 - `web.enabled`: Web Access Tools - multi-provider search & extraction (`web_search`, `web_fetch`) with session cache memory (`enabled` / `disabled`)
+- `web.searchOrder`: Web Search Fallback Order - provider order `web_search` falls back through (comma-separated, e.g. `tavily, brave, exa`; only configured providers are tried, so reorder instead of disabling)
+- `web.fetchOrder`: Web Fetch Fallback Order - provider order `web_fetch` falls back through (comma-separated, e.g. `parallel, tinyfish, jina`; only configured providers are tried)
 - `subagent.enabled`: Subagent Tools - isolated in-process subagent execution (`subagent`, `/subagent`, `/jobs`) with session cache memory (`enabled` / `disabled`)
 - `subagent.defaultMode`: Subagent Default Mode - default execution mode (`background` / `sync`)
 - `subagent.maxTurns` (Subagent Max Turns): model-turn limit for new runs (default `25`; `0` means no limit)
@@ -162,8 +164,8 @@ You can manage provider API keys directly in interactive mode via `/login` and `
 ```
 Keys are securely prompted in the TUI, saved to `~/.pi/agent/auth.json`, or read from environment variables (`BRAVE_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, `PARALLEL_API_KEY`, `TINYFISH_API_KEY`).
 
-- **`web_search`**: Supports Google operators (`site:`, `before:`, `after:`, `"exact phrase"`, `-negation`) and automatically falls over if a provider hits rate limits or errors across Brave, Tavily, Google Antigravity, TinyFish, Exa, and Parallel.
-- **`web_fetch`**: Fetches any URL and extracts clean Markdown (handling JS-rendered SPAs, anti-bot challenges, and token budgeting) with automatic failover across TinyFish, Parallel, Exa, Tavily, and Jina Reader.
+- **`web_search`**: Supports Google operators (`site:`, `before:`, `after:`, `"exact phrase"`, `-negation`) and automatically falls over if a provider hits rate limits or errors across Brave, Tavily, Google Antigravity, TinyFish, Exa, and Parallel. The fallback order is customizable via `web.searchOrder`; it only reorders — providers without credentials are still skipped, and an explicit `provider` argument still bypasses the order.
+- **`web_fetch`**: Fetches any URL and extracts clean Markdown (handling JS-rendered SPAs, anti-bot challenges, and token budgeting) with automatic failover across TinyFish, Parallel, Exa, Tavily, and Jina Reader. The fallback order is customizable via `web.fetchOrder`.
 
 ## Interactive User Feedback (`ask_user`)
 

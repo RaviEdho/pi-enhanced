@@ -3,6 +3,7 @@ import {
   MODEL_SETTING_SESSION_VALUE,
   SETTING_DEFINITIONS,
   isModelSetting,
+  isOrderSetting,
   isThinkingSetting,
   type EnhancedSettingKey,
   type EnhancedSettings,
@@ -79,6 +80,9 @@ export function formatSettingValue(key: EnhancedSettingKey, value: any): string 
   }
   if (isThinkingSetting(key) && value === SESSION_THINKING_VALUE) {
     return "same as session thinking";
+  }
+  if (isOrderSetting(key) && Array.isArray(value)) {
+    return value.join(" > ");
   }
   return String(value);
 }

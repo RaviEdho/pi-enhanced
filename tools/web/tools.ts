@@ -6,8 +6,9 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import type { FetchProviderId, FetchResponse } from "./fetch/types.js";
+import { FETCH_PROVIDER_LABELS } from "./fetch/types.js";
 import { isWebActive } from "./index.js";
-import type { SearchProviderId } from "./types.js";
+import { SEARCH_PROVIDER_LABELS, type SearchProviderId } from "./types.js";
 
 const WebSearchParametersSchema = Type.Object({
   query: Type.String({
@@ -52,14 +53,7 @@ const WebSearchParametersSchema = Type.Object({
   ),
 });
 
-const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
-  antigravity: "Google Antigravity",
-  brave: "Brave",
-  tavily: "Tavily",
-  exa: "Exa",
-  parallel: "Parallel",
-  tinyfish: "TinyFish",
-};
+const PROVIDER_DISPLAY_NAMES: Record<string, string> = SEARCH_PROVIDER_LABELS;
 
 const activeSearchProviders = new Map<string, string>();
 // Coalesce first-use imports when Pi executes sibling searches concurrently.
@@ -207,13 +201,7 @@ const WebFetchParametersSchema = Type.Object({
   ),
 });
 
-const FETCH_PROVIDER_DISPLAY_NAMES: Record<string, string> = {
-  parallel: "Parallel",
-  tinyfish: "TinyFish",
-  exa: "Exa",
-  tavily: "Tavily",
-  jina: "Jina Reader",
-};
+const FETCH_PROVIDER_DISPLAY_NAMES: Record<string, string> = FETCH_PROVIDER_LABELS;
 
 const activeFetchProviders = new Map<string, string>();
 // Match web_search: sibling fetches must await the same complete module load.

@@ -17,13 +17,16 @@ import {
 } from "./tool-cache.js";
 import {
   MODEL_SETTING_SESSION_VALUE,
+  ORDER_SETTING_IDS,
   SETTING_DEFINITIONS,
   THINKING_SETTING_MODEL_KEYS,
   isModelSetting,
   isNumericSetting,
+  isOrderSetting,
   isThinkingSetting,
   numericSettingHint,
   parseNumericSetting,
+  parseOrderSetting,
   type EnhancedSettingKey,
 } from "./types.js";
 
@@ -172,6 +175,17 @@ export async function handleSettingsEnhancedCommand(
         return;
       }
       store.set(key, value);
+    } else if (isOrderSetting(key)) {
+      // Full remaining arg string, so commas/spaces like "tavily, brave, exa" parse.
+      const joined = trimmed.slice(trimmed.indexOf(key) + key.length).trim();
+      const value = parseOrderSetting(key, joined);
+      if (value === undefined) {
+        const msg = `Invalid value for ${key}. Expected a comma-separated list of provider ids: ${ORDER_SETTING_IDS[key].join(", ")}`;
+        if (ctx.hasUI) ctx.ui.notify(msg, "error");
+        else console.error(msg);
+        return;
+      }
+      store.set(key, value as any);
     } else if (typeof def.defaultValue === "boolean") {
       const isEnabling = rawVal === "true" || rawVal === "enabled" || rawVal === "1" || rawVal === "on";
       const isDisabling = rawVal === "false" || rawVal === "disabled" || rawVal === "0" || rawVal === "off";

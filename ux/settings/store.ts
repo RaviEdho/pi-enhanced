@@ -6,7 +6,9 @@ import {
   SETTING_DEFINITIONS,
   isModelSetting,
   isNumericSetting,
+  isOrderSetting,
   parseNumericSetting,
+  parseOrderSetting,
   type EnhancedSettingKey,
   type EnhancedSettings,
 } from "./types.js";
@@ -36,7 +38,7 @@ export class EnhancedSettingsStore {
       this.filePath = join(homedir(), ".pi/agent/enhanced-settings.json");
     }
 
-    this.settings = { ...DEFAULT_ENHANCED_SETTINGS };
+    this.settings = this.cloneDefaults();
     this.load();
     this.lastCheckTime = performance.now();
   }
@@ -57,10 +59,12 @@ export class EnhancedSettingsStore {
 
   /**
    * Retrieves current value for a given setting key.
+   * Order settings return a copy so callers cannot mutate stored state.
    */
   public get<K extends EnhancedSettingKey>(key: K): EnhancedSettings[K] {
     this.checkExternalChanges();
-    return this.settings[key];
+    const value = this.settings[key];
+    return Array.isArray(value) ? [...value] as EnhancedSettings[K] : value;
   }
 
   /**
@@ -72,12 +76,17 @@ export class EnhancedSettingsStore {
     options: { notifyIfUnchanged?: boolean } = {},
   ): void {
     this.checkExternalChanges(true);
-    if (this.settings[key] === value) {
+    const current = Array.isArray(value) ? [...value] : value;
+    // Arrays never strictly equal, so compare by JSON to avoid pointless saves/notifies.
+    const unchanged = Array.isArray(current)
+      ? JSON.stringify(this.settings[key]) === JSON.stringify(current)
+      : this.settings[key] === current;
+    if (unchanged) {
       if (options.notifyIfUnchanged) this.notify(key);
       return;
     }
 
-    this.settings[key] = value;
+    this.settings[key] = current as EnhancedSettings[K];
     this.save();
     this.notify(key);
   }
@@ -99,7 +108,7 @@ export class EnhancedSettingsStore {
    * Resets all settings to their default values.
    */
   public reset(): void {
-    this.settings = { ...DEFAULT_ENHANCED_SETTINGS };
+    this.settings = this.cloneDefaults();
     this.save();
     this.notify();
   }
@@ -113,7 +122,12 @@ export class EnhancedSettingsStore {
   }
 
   private notify(changedKey?: EnhancedSettingKey): void {
-    const copy = { ...this.settings };
+    const copy: EnhancedSettings = { ...this.settings };
+    // Give listeners copies of array settings so they cannot mutate state.
+    (Object.keys(copy) as EnhancedSettingKey[]).forEach((k) => {
+      const v = copy[k];
+      if (Array.isArray(v)) (copy as unknown as Record<string, unknown>)[k] = [...v];
+    });
     for (const listener of this.listeners) {
       try {
         listener(copy, changedKey);
@@ -123,9 +137,21 @@ export class EnhancedSettingsStore {
     }
   }
 
+  private cloneDefaults(): EnhancedSettings {
+    // Spread alone would share default arrays; clone them so per-instance
+    // mutation can never corrupt the module-level defaults.
+    const fresh: EnhancedSettings = { ...DEFAULT_ENHANCED_SETTINGS };
+    (Object.keys(fresh) as EnhancedSettingKey[]).forEach((k) => {
+      const v = fresh[k];
+      if (Array.isArray(v)) (fresh as unknown as Record<string, unknown>)[k] = [...v];
+    });
+    return fresh;
+  }
+
   private load(): void {
     try {
       if (!existsSync(this.filePath)) {
+        this.settings = this.cloneDefaults();
         this.save();
         return;
       }
@@ -139,6 +165,10 @@ export class EnhancedSettingsStore {
         for (const key of Object.keys(SETTING_DEFINITIONS) as EnhancedSettingKey[]) {
           if (isNumericSetting(key)) {
             this.settings[key] = parseNumericSetting(key, parsed[key]) ?? DEFAULT_ENHANCED_SETTINGS[key];
+            continue;
+          }
+          if (isOrderSetting(key)) {
+            this.settings[key] = (parseOrderSetting(key, parsed[key]) ?? [...(DEFAULT_ENHANCED_SETTINGS[key] as string[])]) as never;
             continue;
           }
           if (key in parsed) {
@@ -170,7 +200,7 @@ export class EnhancedSettingsStore {
       }
     } catch (err) {
       console.warn(`[EnhancedSettingsStore] Failed to read ${this.filePath}, using defaults:`, err);
-      this.settings = { ...DEFAULT_ENHANCED_SETTINGS };
+      this.settings = this.cloneDefaults();
     }
   }
 

@@ -1,4 +1,10 @@
 import { SESSION_THINKING_VALUE, THINKING_LEVELS, type SessionThinkingSetting } from "../thinking-levels.js";
+import { DEFAULT_FETCH_PROVIDER_ORDER, type FetchProviderId } from "../../tools/web/fetch/types.js";
+import {
+  DEFAULT_SEARCH_PROVIDER_ORDER,
+  resolveProviderOrder,
+  type SearchProviderId,
+} from "../../tools/web/types.js";
 
 export type SubagentExecutionMode = "background" | "sync";
 export type ContextUsageFormat = "pi" | "pi-enhanced" | "off";
@@ -30,6 +36,10 @@ export interface EnhancedSettings {
   "scout.includeHidden": boolean;
   /** Multi-provider web search and content fetch tools (web_search, web_fetch). */
   "web.enabled": boolean;
+  /** Fallback order of web_search providers; must contain valid search provider ids. */
+  "web.searchOrder": SearchProviderId[];
+  /** Fallback order of web_fetch providers; must contain valid fetch provider ids. */
+  "web.fetchOrder": FetchProviderId[];
   /** Enable autonomous isolated subagent execution (subagent, /subagent, /jobs). */
   "subagent.enabled": boolean;
   /** Default execution mode for /subagent tasks (background or sync). */
@@ -96,6 +106,52 @@ export function numericSettingHint(key: NumericSettingKey): string {
   return `Enter a whole number from 0 to ${NUMERIC_SETTING_MAX[key]} (0 means no limit).`;
 }
 
+/** Keys whose value is an ordered array of web provider ids. */
+export const ORDER_SETTING_IDS = {
+  "web.searchOrder": [...DEFAULT_SEARCH_PROVIDER_ORDER] as readonly string[],
+  "web.fetchOrder": [...DEFAULT_FETCH_PROVIDER_ORDER] as readonly string[],
+} as const;
+
+export type OrderSettingKey = keyof typeof ORDER_SETTING_IDS;
+
+export function isOrderSetting(key: EnhancedSettingKey): key is OrderSettingKey {
+  return Object.hasOwn(ORDER_SETTING_IDS, key);
+}
+
+/**
+ * Parse an order setting from an array (file), a comma-separated string
+ * (CLI), or a " > "-joined display string (settings editor). Unknown ids
+ * are dropped and duplicates collapsed; returns undefined when nothing
+ * valid remains.
+ */
+export function parseOrderSetting(key: OrderSettingKey, raw: unknown): string[] | undefined {
+  const valid = ORDER_SETTING_IDS[key];
+  const parts = Array.isArray(raw)
+    ? raw.flatMap((entry) => (typeof entry === "string" ? entry.split(/[,>]/) : []))
+    : typeof raw === "string"
+      ? raw.split(/[,>]/)
+      : [];
+  const seen = new Set<string>();
+  const order: string[] = [];
+  for (const part of parts) {
+    const id = part.trim().toLowerCase();
+    if (valid.includes(id) && !seen.has(id)) {
+      seen.add(id);
+      order.push(id);
+    }
+  }
+  return order.length ? order : undefined;
+}
+
+/**
+ * Fully normalized order for an order setting: the saved permutation with
+ * any missing known providers appended in default order.
+ */
+export function resolveOrderSetting(key: OrderSettingKey, saved: readonly string[]): string[] {
+  const all = ORDER_SETTING_IDS[key];
+  return resolveProviderOrder(saved, all, all);
+}
+
 export interface SettingDefinition<K extends EnhancedSettingKey = EnhancedSettingKey> {
   key: K;
   label: string;
@@ -146,6 +202,22 @@ export const SETTING_DEFINITIONS: { [K in EnhancedSettingKey]: SettingDefinition
     description: "Multi-provider web search & extraction (web_search, web_fetch). Toggling mid-session can invalidate the prompt cache",
     defaultValue: true,
     options: ["enabled", "disabled"],
+  },
+  "web.searchOrder": {
+    key: "web.searchOrder",
+    label: "Web Search Fallback Order",
+    category: "Agent Tools",
+    description: "Providers tried in order when web_search is called without an explicit provider (only configured providers are used)",
+    defaultValue: [...DEFAULT_SEARCH_PROVIDER_ORDER],
+    options: [],
+  },
+  "web.fetchOrder": {
+    key: "web.fetchOrder",
+    label: "Web Fetch Fallback Order",
+    category: "Agent Tools",
+    description: "Providers tried in order when web_fetch is called without an explicit provider (only configured providers are used)",
+    defaultValue: [...DEFAULT_FETCH_PROVIDER_ORDER],
+    options: [],
   },
   "subagent.enabled": {
     key: "subagent.enabled",
@@ -312,6 +384,8 @@ export const DEFAULT_ENHANCED_SETTINGS: EnhancedSettings = {
   "scout.respectGitIgnore": SETTING_DEFINITIONS["scout.respectGitIgnore"].defaultValue,
   "scout.includeHidden": SETTING_DEFINITIONS["scout.includeHidden"].defaultValue,
   "web.enabled": SETTING_DEFINITIONS["web.enabled"].defaultValue,
+  "web.searchOrder": [...DEFAULT_SEARCH_PROVIDER_ORDER],
+  "web.fetchOrder": [...DEFAULT_FETCH_PROVIDER_ORDER],
   "subagent.enabled": SETTING_DEFINITIONS["subagent.enabled"].defaultValue,
   "subagent.defaultMode": SETTING_DEFINITIONS["subagent.defaultMode"].defaultValue,
   "subagent.maxTurns": SETTING_DEFINITIONS["subagent.maxTurns"].defaultValue,

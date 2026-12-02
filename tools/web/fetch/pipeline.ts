@@ -10,7 +10,14 @@ import { JinaFetchProvider } from "./jina.js";
 import { ParallelFetchProvider } from "./parallel.js";
 import { TavilyFetchProvider } from "./tavily.js";
 import { TinyFishFetchProvider } from "./tinyfish.js";
-import type { FetchParams, FetchProviderId, FetchResponse } from "./types.js";
+import { EnhancedSettingsStore } from "../../../ux/settings/store.js";
+import {
+  DEFAULT_FETCH_PROVIDER_ORDER,
+  resolveFetchProviderOrder,
+  type FetchParams,
+  type FetchProviderId,
+  type FetchResponse,
+} from "./types.js";
 import { FetchProvider } from "./base.js";
 
 const DEFAULT_MAX_CHARACTERS = 15000;
@@ -44,6 +51,11 @@ export class FetchPipeline {
 
   /**
    * Determine ordered candidate fetch providers.
+   *
+   * Order comes from the `web.fetchOrder` setting (read per request so
+   * changes apply immediately); within that order only providers that are
+   * currently available (API key / unauthenticated fallback) are tried. An
+   * explicit provider bypasses the order entirely.
    */
   public async getCandidates(explicitProvider?: FetchProviderId): Promise<FetchProvider[]> {
     if (explicitProvider) {
@@ -52,28 +64,18 @@ export class FetchPipeline {
       throw new Error(`Requested fetch provider "${explicitProvider}" is not registered`);
     }
 
+    const saved = EnhancedSettingsStore.getInstance().get("web.fetchOrder");
+    const order = resolveFetchProviderOrder(
+      saved,
+      [...this.providers.keys()],
+      DEFAULT_FETCH_PROVIDER_ORDER,
+    );
+
     const candidates: FetchProvider[] = [];
-
-    // 1. TinyFish (headless browser with anti-bot / full JS support and high code fidelity)
-    const tinyfish = this.providers.get("tinyfish");
-    if (tinyfish && (await tinyfish.isAvailable())) candidates.push(tinyfish);
-
-    // 2. Parallel (ultra-fast semantic extract)
-    const parallel = this.providers.get("parallel");
-    if (parallel && (await parallel.isAvailable())) candidates.push(parallel);
-
-    // 3. Exa (fast neural content retriever)
-    const exa = this.providers.get("exa");
-    if (exa && (await exa.isAvailable())) candidates.push(exa);
-
-    // 4. Tavily (agent-first extract)
-    const tavily = this.providers.get("tavily");
-    if (tavily && (await tavily.isAvailable())) candidates.push(tavily);
-
-    // 5. Jina (free unauthenticated fallback)
-    const jina = this.providers.get("jina");
-    if (jina && (await jina.isAvailable())) candidates.push(jina);
-
+    for (const id of order) {
+      const provider = this.providers.get(id as FetchProviderId);
+      if (provider && (await provider.isAvailable())) candidates.push(provider);
+    }
     return candidates;
   }
 
