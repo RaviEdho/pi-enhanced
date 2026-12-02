@@ -20,6 +20,7 @@ Preserve ticket references exactly. Write in the user's language.
 Do not use quotes, markdown, or trailing punctuation. Do not answer the request.`;
 const MAX_SOURCE_BYTES = 960;
 const CODEX_DISCORD_TITLE_MAX_TOKENS = 256;
+const REASONING_TITLE_MAX_TOKENS = 512;
 const TITLE_TIMEOUT_MS = 40_000;
 const DISCORD_TITLE_SOURCE = "discord-thread-title-source";
 const DISCORD_TITLE_SYSTEM_PROMPT = `${AUTO_TITLE_SYSTEM_PROMPT}
@@ -139,12 +140,18 @@ async function generateTitle(
     const titleModel = model.provider === "ollama-cloud"
       ? { ...model, compat: { ...model.compat, supportsDeveloperRole: false } }
       : model;
-    // The Codex response budget includes reasoning, not just the visible title.
+    // Models that cannot disable reasoning still reason even when asked for
+    // "off" (Pi clamps to their lowest level), so their response budget must
+    // cover reasoning tokens plus the visible title. The Codex response budget
+    // includes reasoning, not just the visible title.
+    const reasoningCannotDisable = model.reasoning === true && model.thinkingLevelMap?.off === null;
     const maxTokens = model.provider === "ollama-cloud" && model.reasoning
       ? Math.min(model.maxTokens, 4096)
-      : model.provider === "openai-codex" && systemPrompt === DISCORD_TITLE_SYSTEM_PROMPT
-        ? Math.min(model.maxTokens, CODEX_DISCORD_TITLE_MAX_TOKENS)
-        : 48;
+      : reasoningCannotDisable
+        ? Math.min(model.maxTokens, REASONING_TITLE_MAX_TOKENS)
+        : model.provider === "openai-codex" && systemPrompt === DISCORD_TITLE_SYSTEM_PROMPT
+          ? Math.min(model.maxTokens, CODEX_DISCORD_TITLE_MAX_TOKENS)
+          : 48;
     const result = await ctx.modelRegistry.complete(
       titleModel,
       {
