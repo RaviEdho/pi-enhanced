@@ -29,10 +29,12 @@ import { formatThinkingOverride, getThinkingLevelOptions, SESSION_THINKING_LABEL
 import { EnhancedSettingsStore } from "./store.js";
 import {
   TOOL_CACHE_SETTINGS,
-  TOOL_CACHE_WARNING_TOKENS,
+  assessToolCacheWarning,
   describeToolCacheChange,
+  describeToolCacheWarningReason,
   isToolCacheSetting,
   type ToolCacheSettingKey,
+  type ToolCacheWarning,
 } from "./tool-cache.js";
 import {
   MODEL_SETTING_SESSION_LABEL,
@@ -130,7 +132,7 @@ function getAccordionParentKey(id: string | undefined): AccordionParentKey | und
 
 interface CacheWarningState {
   settingKey: ToolCacheSettingKey;
-  contextTokens: number;
+  warning: ToolCacheWarning;
   enabled: boolean;
   selectedOption: number; // 0 = Keep current state, 1 = Apply change
 }
@@ -403,7 +405,7 @@ export class EnhancedSettingsComponent implements Component {
         content.push(...wrapTextWithAnsi(this.theme.fg(color, text), innerWidth)
           .map((line) => `  ${line}`));
       };
-      paragraph(`Active context has ~${(warning.contextTokens / 1000).toFixed(1)}k tokens (≥ ${TOOL_CACHE_WARNING_TOKENS / 1000}k threshold).`, "warning");
+      paragraph(describeToolCacheWarningReason(warning.warning), "warning");
       content.push("");
       paragraph(describeToolCacheChange(warning.settingKey, warning.enabled), "text");
       content.push("");
@@ -839,11 +841,11 @@ export class EnhancedSettingsComponent implements Component {
 
     const enabled = normalizedValue === "enabled";
     if (isToolCacheSetting(key) && TOOL_CACHE_SETTINGS[key].isActive() !== enabled) {
-      const tokens = this.getContextTokens();
-      if (tokens >= TOOL_CACHE_WARNING_TOKENS) {
+      const warning = assessToolCacheWarning(this.getContextTokens(), this.ctx?.model);
+      if (warning) {
         // SettingsList previews the new value before calling us. Keep the old value until confirmed.
         this.settingsList.updateValue(key, enabled ? "disabled" : "enabled");
-        this.cacheWarning = { settingKey: key, contextTokens: tokens, enabled, selectedOption: 0 };
+        this.cacheWarning = { settingKey: key, warning, enabled, selectedOption: 0 };
         this.tui.requestRender();
         return;
       }

@@ -11,8 +11,9 @@ import { formatEnhancedSettings, formatSettingValue } from "./format.js";
 import { EnhancedSettingsStore } from "./store.js";
 import {
   TOOL_CACHE_SETTINGS,
-  TOOL_CACHE_WARNING_TOKENS,
+  assessToolCacheWarning,
   describeToolCacheChange,
+  describeToolCacheWarningReason,
   isToolCacheSetting,
 } from "./tool-cache.js";
 import {
@@ -200,8 +201,9 @@ export async function handleSettingsEnhancedCommand(
       const changesTools = isToolCacheSetting(key) && TOOL_CACHE_SETTINGS[key].isActive() !== isEnabling;
       if (changesTools) {
         const tokens = ctx.getContextUsage?.()?.tokens ?? 0;
-        if (tokens >= TOOL_CACHE_WARNING_TOKENS) {
-          const warn = `⚠ Warning: Active context has ~${(tokens / 1000).toFixed(1)}k tokens. ${describeToolCacheChange(key, isEnabling)} Cache misses may increase latency and token costs.`;
+        const warning = assessToolCacheWarning(tokens, ctx.model);
+        if (warning) {
+          const warn = `⚠ Warning: ${describeToolCacheWarningReason(warning)} ${describeToolCacheChange(key, isEnabling)} Cache misses may increase latency and token costs.`;
           if (ctx.hasUI) ctx.ui.notify(warn, "warning");
           else console.warn(`\x1b[33m${warn}\x1b[0m`);
         }

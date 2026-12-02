@@ -65,7 +65,7 @@ Configurable options include:
 
 Settings persist to `~/.pi/agent/enhanced-settings.json`. Model and thinking settings are independent: for example, `/settings-enhanced set git.thinkingLevel low` sets the effort without changing the model. Use `session` to inherit either setting. With a specific model selected, the thinking control only offers levels it supports. Changing models retains the saved preference; Pi adjusts it at runtime if needed.
 
-At 10,000 context tokens or more, the settings dialog asks for confirmation before enabling or disabling Scout Search, Web Access, Subagent, or Ask User tools. Both changes can invalidate the prompt cache. The explicit `set` command warns and applies the change without prompting.
+At 10,000 context tokens or more, the settings dialog asks for confirmation before enabling or disabling Scout Search, Web Access, Subagent, or Ask User tools. The warning is cost-gated: with known model pricing it appears only when a cold-cache rewrite of the current context would cost at least $0.01, and it falls back to the 10,000-token threshold when pricing is unavailable. Both changes can invalidate the prompt cache. The explicit `set` command warns and applies the change without prompting.
 
 ## Safe Plan Mode & Implement Mode (`/plan`, `/implement`)
 
