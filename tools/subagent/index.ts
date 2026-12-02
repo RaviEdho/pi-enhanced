@@ -207,19 +207,20 @@ async function handleSubagentCommand(args: string, ctx: ExtensionCommandContext)
 }
 
 /**
- * Handles `/jobs` slash command to display background subagents.
+ * Handles `/jobs` slash command to list and manage background subagent jobs.
+ *
+ * This stays available while `subagent.enabled` is off: it is a read-only
+ * inspection command, so disabling new subagent runs should not hide jobs that
+ * already ran in this session (or the cancel affordance for a running one).
  */
 async function handleJobsCommand(ctx: ExtensionCommandContext): Promise<void> {
-  if (!isSubagentActive()) {
-    const msg = "Subagents are currently disabled for this session ('subagent.enabled' is disabled).";
-    if (ctx.hasUI) ctx.ui.notify(msg, "warning");
-    else process.stderr.write(`${msg}\n`);
-    return;
-  }
-
   const jobs = jobManager.listJobs();
   if (jobs.length === 0) {
-    ctx.ui.notify("No background subagents have been run in this session.", "info");
+    const msg = isSubagentActive()
+      ? "No background subagents have been run in this session."
+      : "No background subagents have been run in this session. Subagents are currently disabled ('subagent.enabled'); enable it in /settings-enhanced to run new ones.";
+    if (ctx.hasUI) ctx.ui.notify(msg, "info");
+    else process.stdout.write(`${msg}\n`);
     return;
   }
 
