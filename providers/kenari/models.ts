@@ -82,7 +82,7 @@ export const DEFAULT_KENARI_MODELS: Model<"openai-completions">[] = [
       medium: "medium",
       high: "high",
       xhigh: "xhigh",
-      max: "max",
+      max: null,
     },
     input: ["text", "image"],
     cost: { input: 0.1143, output: 0.5714, cacheRead: 0.0114, cacheWrite: 0.1429 },
@@ -160,13 +160,13 @@ export const DEFAULT_KENARI_MODELS: Model<"openai-completions">[] = [
     headers: { "User-Agent": KENARI_USER_AGENT },
     reasoning: true,
     thinkingLevelMap: {
-      off: null,
+      off: "none",
       minimal: null,
       low: "low",
       medium: null,
       high: "high",
-      xhigh: "xhigh",
-      max: null,
+      xhigh: null,
+      max: "max",
     },
     input: ["text", "image"],
     cost: { input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0 },
@@ -247,7 +247,12 @@ export function saveCachedModels(models: Model<"openai-completions">[]): void {
 }
 
 /**
- * Builds ThinkingLevelMap based on model's supported reasoning options.
+ * Builds ThinkingLevelMap mirroring Kenari's advertised reasoning options verbatim.
+ * Pi's selector derives from the keys whose mapped value is non-null (and non-undefined
+ * for xhigh/max), so levels Kenari does not advertise — e.g. "max" for gemini-4-neon —
+ * must be null here rather than aliased to a supported level. When Kenari omits the
+ * option list entirely, only an explicit off/none hint is honored; otherwise fall back
+ * to the standard Pi level set instead of advertising the full seven-level ladder.
  */
 function buildThinkingLevelMap(options?: string[]): ThinkingLevelMap | undefined {
   if (!options || options.length === 0) return undefined;
@@ -256,12 +261,12 @@ function buildThinkingLevelMap(options?: string[]): ThinkingLevelMap | undefined
 
   return {
     off: has("none") ? "none" : null,
-    minimal: has("minimal") ? "minimal" : has("low") ? "low" : null,
+    minimal: has("minimal") ? "minimal" : null,
     low: has("low") ? "low" : null,
-    medium: has("medium") ? "medium" : has("low") ? "low" : has("high") ? "high" : null,
+    medium: has("medium") ? "medium" : null,
     high: has("high") ? "high" : null,
-    xhigh: has("xhigh") ? "xhigh" : has("high") ? "high" : null,
-    max: has("max") ? "max" : has("xhigh") ? "xhigh" : has("high") ? "high" : null,
+    xhigh: has("xhigh") ? "xhigh" : null,
+    max: has("max") ? "max" : null,
   };
 }
 
@@ -292,7 +297,21 @@ export function transformKenariModel(
 
   const reasoningOptions = raw.reasoning_options || raw.supported_reasoning_levels;
   const reasoning = Boolean(raw.reasoning || (reasoningOptions && reasoningOptions.length > 0));
-  const thinkingLevelMap = reasoning ? buildThinkingLevelMap(reasoningOptions) : undefined;
+  let thinkingLevelMap = reasoning ? buildThinkingLevelMap(reasoningOptions) : undefined;
+  // Kenari sometimes reports reasoning=true with no option list (e.g. toggled models).
+  // Reasoning toggle only hints at off/none; otherwise use Pi's standard ladder
+  // (off..high) so the selector doesn't advertise xhigh/max Kenari never confirmed.
+  if (!thinkingLevelMap && reasoning) {
+    thinkingLevelMap = {
+      off: raw.reasoning_toggle ? "none" : null,
+      minimal: null,
+      low: "low",
+      medium: "medium",
+      high: "high",
+      xhigh: null,
+      max: null,
+    };
+  }
 
   const isFree = Boolean(raw.pricing?.free || raw.id.endsWith(":free"));
 
