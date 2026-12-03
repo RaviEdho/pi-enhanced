@@ -209,13 +209,20 @@ export function buildContextLines(
   const usageStats = `${styleBold(theme, formatNum(analysis.totalTokens))} ${styleDim(theme, `/ ${tokensCompact}`)} ${styleMuted(theme, `(${usedPctStr})`)}`;
   lines.push(`  ${formatLabel("Usage")}${bar}  ${usageStats}`);
 
-  // Headroom row
+  // Headroom row (shows the configured percent so /context and
+  // /settings-enhanced never disagree). In "default" mode the native
+  // percent is shown with its (default) marker.
   let headroomNote = "";
   if (analysis.tokensUntilCompaction > 0) {
-    const triggerPct = ((analysis.compactionThresholdTokens / analysis.contextWindow) * 100).toFixed(0);
+    const isDefault = analysis.thresholdMode === "default";
+    const triggerPct = isDefault
+      ? `${analysis.thresholdPercent.toFixed(0)}% (default)`
+      : Number.isFinite(analysis.thresholdPercent)
+        ? `${analysis.thresholdPercent}%`
+        : `${((analysis.compactionThresholdTokens / Math.max(1, analysis.contextWindow)) * 100).toFixed(0)}%`;
     headroomNote = styleDim(
       theme,
-      `(compacts in ${formatTokensCompact(analysis.tokensUntilCompaction)} · at ${triggerPct}%)`
+      `(compacts in ${formatTokensCompact(analysis.tokensUntilCompaction)} · at ${triggerPct})`
     );
   } else {
     headroomNote = styleColor(theme, "warning", "\x1b[33m", "(compaction threshold reached)");

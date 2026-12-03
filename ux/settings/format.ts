@@ -75,6 +75,12 @@ export function formatSettingValue(key: EnhancedSettingKey, value: any): string 
   if (typeof value === "boolean") {
     return value ? "enabled" : "disabled";
   }
+  if (key === "compaction.thresholdPercent") {
+    if (value === "default") return "default";
+    if (typeof value === "number") {
+      return `${value}%`;
+    }
+  }
   if (isModelSetting(key) && value === MODEL_SETTING_SESSION_VALUE) {
     return "same as session model";
   }

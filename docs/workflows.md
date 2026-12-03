@@ -53,6 +53,7 @@ Configurable options include:
 - `compressor.enabled`: Output Compressor - terminal noise reduction for bash/powershell (`enabled` / `disabled`)
 - `git.commitModel` (Git Agent Model): Model used by `/commit`, `/git commit`, and `/git summary` (choose an available model or `session`; defaults to the active session model)
 - `git.thinkingLevel` (Git Agent Thinking): Thinking level shared by those commands; defaults to `session`
+- `compaction.thresholdPercent` (Compaction Threshold): Auto-compaction threshold as a percent of the model's max context (`default` for Pi's native limit, or `30%`–`95%` in 5% steps; default `90%`)
 - `usage.showFooter`: Live quota bars and elapsed time progress in footer (`enabled` / `disabled`). On narrow terminals, line 2 hides the account first, then balances and quota statuses. Starting with the shortest window, it drops each reset timer before hiding the window. After hiding the longest window's timer, it drops cache hit rate, cached token counts, input/output counts together, then cost. The longest window keeps its label, bar, and percentage as long as they fit alongside context usage, which takes priority at the narrowest widths.
 - `usage.contextFormat`: Context usage format in footer (`pi-enhanced` tokens e.g. 45k/200k, `pi` percentage e.g. 23.5%/200k, or `off`)
 - `timer.showSummary`: Settled turn telemetry in transcript (`enabled` / `disabled`)

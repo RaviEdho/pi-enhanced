@@ -30,6 +30,7 @@ import {
   parseOrderSetting,
   type EnhancedSettingKey,
 } from "./types.js";
+import { parseThresholdPercentValue } from "./compaction.js";
 
 /**
  * Handles the /settings-enhanced command.
@@ -176,6 +177,24 @@ export async function handleSettingsEnhancedCommand(
         return;
       }
       store.set(key, value);
+    } else if (key === "compaction.thresholdPercent") {
+      const value = parts.length === 3 ? parseThresholdPercentValue(rawValue) : undefined;
+      if (value === undefined) {
+        const msg = `Invalid value for ${key}. Enter 'default' for Pi's native limit, or a percent from 30 to 95 in 5% steps (e.g. 85 or 85%).`;
+        if (ctx.hasUI) ctx.ui.notify(msg, "error");
+        else console.error(msg);
+        return;
+      }
+      store.set(key, value);
+      const contextWindow = ctx.model?.contextWindow ?? ctx.getContextUsage?.()?.contextWindow;
+      // Always sync (even without a window) so "default" clears a stale
+      // native override; syncCompactionThresholdForWindow no-ops for percents
+      // without a window.
+      void import("../threshold.js")
+        .then(({ syncCompactionThresholdForWindow }) =>
+          syncCompactionThresholdForWindow(value, contextWindow ?? 0)
+        )
+        .catch(() => {});
     } else if (isOrderSetting(key)) {
       // Full remaining arg string, so commas/spaces like "tavily, brave, exa" parse.
       const joined = trimmed.slice(trimmed.indexOf(key) + key.length).trim();

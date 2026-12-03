@@ -4,6 +4,7 @@ import { registerContinueShortcut } from "./continue/index.js";
 import { registerPlanMode } from "./plan/index.js";
 import { registerSettingsEnhancedCommand } from "./settings/register.js";
 import { registerAutomaticSessionTitle } from "./session-title.js";
+import { registerCompactionThreshold } from "./threshold.js";
 import { registerWorkingTimer } from "./timer/index.js";
 import { registerUsageFooter } from "./usage/footer.js";
 import { registerUsageCommand } from "./usage/register.js";
@@ -18,4 +19,5 @@ export function registerUX(pi: ExtensionAPI): void {
   registerUsageFooter(pi);
   registerContextCommand(pi);
   registerSettingsEnhancedCommand(pi);
+  registerCompactionThreshold(pi);
 }

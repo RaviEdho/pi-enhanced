@@ -70,6 +70,10 @@ export interface ContextAnalysis {
   totalTokens: number;
   percentUsed: number;
   remainingTokens: number;
+  /** Stored compaction mode: a percent (30–95) or "default" for Pi's native limit. */
+  thresholdMode: number | "default";
+  /** Effective percent for display: the stored percent, or Pi's native percent in "default" mode. */
+  thresholdPercent: number;
   reserveTokens: number;
   compactionThresholdTokens: number;
   tokensUntilCompaction: number;

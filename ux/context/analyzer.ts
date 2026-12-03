@@ -1,5 +1,18 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
+import { EnhancedSettingsStore } from "../settings/store.js";
+import {
+  PI_DEFAULT_RESERVE_TOKENS,
+  isCompactionThresholdPercent,
+  reserveTokensForThresholdPercent,
+  thresholdTokensForPercent,
+} from "../settings/compaction.js";
+import {
+  COMPACTION_THRESHOLD_DEFAULT_PERCENT,
+  COMPACTION_THRESHOLD_DEFAULT_VALUE,
+  SETTING_DEFINITIONS,
+} from "../settings/types.js";
+import type { CompactionThreshold } from "../settings/types.js";
 import type {
   CategoryBreakdown,
   CompactionInfo,
@@ -8,8 +21,54 @@ import type {
   LastTurnMetrics,
 } from "./types.js";
 
-const DEFAULT_RESERVE_TOKENS = 16384;
 const DEFAULT_CONTEXT_WINDOW = 200000;
+
+/**
+ * Stored compaction mode. `"default"` defers to Pi's native limit; a
+ * percent overrides it. Invalid/missing values fall back to the numeric
+ * default so display never fails.
+ */
+function activeCompactionThreshold(): CompactionThreshold {
+  try {
+    const value = EnhancedSettingsStore.getInstance().getAll()["compaction.thresholdPercent"];
+    if (isCompactionThresholdPercent(value)) return value;
+    if (value === COMPACTION_THRESHOLD_DEFAULT_VALUE) return COMPACTION_THRESHOLD_DEFAULT_VALUE;
+  } catch {
+    // Display must never fail; fall through to Pi's native default.
+  }
+  const def = SETTING_DEFINITIONS["compaction.thresholdPercent"].defaultValue;
+  if (isCompactionThresholdPercent(def)) return def;
+  if (def === COMPACTION_THRESHOLD_DEFAULT_VALUE) return COMPACTION_THRESHOLD_DEFAULT_VALUE;
+  return COMPACTION_THRESHOLD_DEFAULT_PERCENT;
+}
+
+/**
+ * Pi's own reserve for the active model, read from the native settings the
+ * `/context` command context exposes. Mirrors `nativeReserveFor` in
+ * `../threshold.js`: per-model override → ordinary `reserveTokens` →
+ * Pi's built-in 16384. Only used when the setting is `"default"`.
+ */
+function nativeReserveForContext(ctx: ExtensionContext): number | undefined {
+  const getSettings = (ctx as unknown as { getSettings?: unknown }).getSettings;
+  if (typeof getSettings !== "function") return undefined;
+  try {
+    const settings = (getSettings as () => unknown).call(ctx) as {
+      compaction?: {
+        reserveTokens?: number;
+        modelOverrides?: Record<string, { reserveTokens?: number }>;
+      };
+    } | null | undefined;
+    const compaction = settings?.compaction;
+    if (!compaction) return undefined;
+    const model = ctx.model;
+    const modelKey = model ? `${model.provider}/${model.id}` : undefined;
+    const override = modelKey ? compaction.modelOverrides?.[modelKey]?.reserveTokens : undefined;
+    const value = override ?? compaction.reserveTokens;
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Extracts a concise single-line preview string from arbitrary message content.
@@ -274,8 +333,25 @@ export function analyzeContext(ctx: ExtensionContext): ContextAnalysis {
   const percentUsed = contextWindow > 0 ? Math.min(100, (totalTokens / contextWindow) * 100) : 0;
   const remainingTokens = Math.max(0, contextWindow - totalTokens);
 
-  const reserveTokens = DEFAULT_RESERVE_TOKENS;
-  const compactionThresholdTokens = Math.max(0, contextWindow - reserveTokens);
+  const thresholdMode = activeCompactionThreshold();
+  // `thresholdPercent` is the effective percent for display: the stored
+  // percent, or Pi's native percent derived from its reserve in "default"
+  // mode. The stored sentinel itself is exposed as `thresholdMode`.
+  const isNativeDefault = thresholdMode === COMPACTION_THRESHOLD_DEFAULT_VALUE;
+  const nativeReserve = isNativeDefault
+    ? (nativeReserveForContext(ctx) ?? PI_DEFAULT_RESERVE_TOKENS)
+    : undefined;
+  const thresholdPercent = isNativeDefault
+    ? contextWindow > 0
+      ? ((contextWindow - (nativeReserve ?? 0)) / contextWindow) * 100
+      : 0
+    : thresholdMode;
+  const reserveTokens = isNativeDefault
+    ? (nativeReserve ?? PI_DEFAULT_RESERVE_TOKENS)
+    : reserveTokensForThresholdPercent(thresholdPercent, contextWindow);
+  const compactionThresholdTokens = isNativeDefault
+    ? Math.max(0, contextWindow - reserveTokens)
+    : thresholdTokensForPercent(thresholdPercent, contextWindow);
   const tokensUntilCompaction = Math.max(0, compactionThresholdTokens - totalTokens);
   const autoCompactBufferTokens = Math.min(
     reserveTokens,
@@ -386,6 +462,8 @@ export function analyzeContext(ctx: ExtensionContext): ContextAnalysis {
     totalTokens,
     percentUsed,
     remainingTokens,
+    thresholdMode,
+    thresholdPercent,
     reserveTokens,
     compactionThresholdTokens,
     tokensUntilCompaction,

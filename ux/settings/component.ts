@@ -55,6 +55,11 @@ import {
   type OrderSettingKey,
   type SettingDefinition,
 } from "./types.js";
+import {
+  formatThresholdPercent,
+  parseThresholdPercentValue,
+  thresholdValues,
+} from "./compaction.js";
 
 type BooleanSettingKey = {
   [K in EnhancedSettingKey]: EnhancedSettings[K] extends boolean ? K : never;
@@ -223,7 +228,12 @@ export class EnhancedSettingsComponent implements Component {
             : "disabled"
           : Array.isArray(currentRaw)
             ? currentRaw.join(" > ")
-            : String(currentRaw);
+            : def.key === "compaction.thresholdPercent"
+              ? formatThresholdPercent(
+                  parseThresholdPercentValue(currentRaw) ??
+                    SETTING_DEFINITIONS["compaction.thresholdPercent"].defaultValue
+                )
+              : String(currentRaw);
 
       let options = [...def.options];
       let description = def.description;
@@ -264,6 +274,11 @@ export class EnhancedSettingsComponent implements Component {
         };
       } else if (isThinkingSetting(def.key)) {
         ({ currentValue, values: options } = this.getThinkingItemState(def.key));
+      } else if (def.key === "compaction.thresholdPercent") {
+        // 5% stepper: Left/Right cycles thresholdValues(), Enter does the same
+        // via SettingsList. The component's arrow handler commits each step
+        // immediately; store + native sync happen in handleSettingChange.
+        options = thresholdValues();
       } else if (isNumericSetting(def.key)) {
         const key = def.key;
         submenu = (currentValue, done) => {
@@ -869,6 +884,16 @@ export class EnhancedSettingsComponent implements Component {
     } else if (isThinkingSetting(key)) {
       const value = newValue === SESSION_THINKING_LABEL ? SESSION_THINKING_VALUE : THINKING_LEVELS.find((level) => level === newValue);
       if (value) this.store.set(key, value);
+    } else if (key === "compaction.thresholdPercent") {
+      const value = parseThresholdPercentValue(newValue);
+      if (value !== undefined) {
+        // "default" removes the native override and disables the in-session
+        // guard; a percent converges Pi's settings in the background.
+        this.store.set(key, value);
+        const item = this.allItems.find((i) => i.id === key);
+        if (item) item.currentValue = formatThresholdPercent(value);
+        this.syncNativeCompactionThreshold(value);
+      }
     } else if (isNumericSetting(key)) {
       const value = parseNumericSetting(key, newValue);
       if (value !== undefined) this.store.set(key, value);
@@ -940,6 +965,27 @@ export class EnhancedSettingsComponent implements Component {
   private syncScoutInterceptorItem(scoutEnabled: boolean): void {
     this.syncAccordionParent("scout.enabled");
     void scoutEnabled;
+  }
+
+  /**
+   * Converges Pi's native compaction state for the active model's window.
+   * A percent writes `compaction.reserveTokens`; `"default"` removes it so
+   * Pi's native limit resumes. Never blocks the settings UI: the in-session
+   * guard applies the change immediately; the file takes effect next session.
+   */
+  private syncNativeCompactionThreshold(
+    threshold: import("./types.js").CompactionThreshold
+  ): void {
+    const contextWindow =
+      this.ctx?.model?.contextWindow ?? this.ctx?.getContextUsage?.()?.contextWindow;
+    if (!(contextWindow && contextWindow > 0)) return;
+    void import("../threshold.js")
+      .then(({ syncCompactionThresholdForWindow }) =>
+        syncCompactionThresholdForWindow(threshold, contextWindow)
+      )
+      .catch(() => {
+        // Background sync must never surface as a settings error.
+      });
   }
 
   private getContextTokens(): number {

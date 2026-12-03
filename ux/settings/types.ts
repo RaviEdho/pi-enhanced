@@ -8,6 +8,13 @@ import {
 
 export type SubagentExecutionMode = "background" | "sync";
 export type ContextUsageFormat = "pi" | "pi-enhanced" | "off";
+/**
+ * Stored compaction threshold. `"default"` means Pi's native compaction
+ * limit (its `compaction.reserveTokens` settings, or Pi's built-in
+ * 16384-token reserve) is authoritative: pi-enhanced writes no native
+ * override and registers no in-session guard for the threshold.
+ */
+export type CompactionThreshold = number | "default";
 
 export const MODEL_SETTING_SESSION_VALUE = "session";
 export const MODEL_SETTING_SESSION_LABEL = "Use session model";
@@ -60,6 +67,8 @@ export interface EnhancedSettings {
   "git.commitModel": string;
   /** Thinking effort for commit and summary, or "session" to inherit it. */
   "git.thinkingLevel": SessionThinkingSetting;
+  /** Auto-compaction threshold as a percent of the model's max context (30–95, 5% steps), or "default" for Pi's native limit. */
+  "compaction.thresholdPercent": CompactionThreshold;
 
   /** Display live quota consumption and time progress bars in status footer. */
   "usage.showFooter": boolean;
@@ -105,6 +114,18 @@ export function parseNumericSetting(key: NumericSettingKey, raw: unknown): numbe
 export function numericSettingHint(key: NumericSettingKey): string {
   return `Enter a whole number from 0 to ${NUMERIC_SETTING_MAX[key]} (0 means no limit).`;
 }
+
+/** Auto-compaction threshold bounds in percent of max context length. */
+export const COMPACTION_THRESHOLD_MIN_PERCENT = 30;
+export const COMPACTION_THRESHOLD_MAX_PERCENT = 95;
+/** Sentinel selecting Pi's native compaction limit instead of a percent. */
+export const COMPACTION_THRESHOLD_DEFAULT_VALUE = "default" as const;
+/**
+ * Default threshold. Pi's native reserve (16384 tokens) fires at ≈91.8% on a
+ * 200k window; 90% is the nearest 5% step, so new installs match Pi exactly
+ * without a settings.json probe at definitions time.
+ */
+export const COMPACTION_THRESHOLD_DEFAULT_PERCENT = 90;
 
 /** Keys whose value is an ordered array of web provider ids. */
 export const ORDER_SETTING_IDS = {
@@ -300,6 +321,14 @@ export const SETTING_DEFINITIONS: { [K in EnhancedSettingKey]: SettingDefinition
     defaultValue: SESSION_THINKING_VALUE,
     options: [SESSION_THINKING_VALUE, ...THINKING_LEVELS],
   },
+  "compaction.thresholdPercent": {
+    key: "compaction.thresholdPercent",
+    label: "Compaction Threshold",
+    category: "Agent Tools",
+    description: "Auto-compact when context reaches this percent of the model's max length (Left/Right/Enter step by 5% between 30% and 95%, or choose default for Pi's native limit). Takes effect this session and is written to Pi's settings.json for the next session",
+    defaultValue: COMPACTION_THRESHOLD_DEFAULT_PERCENT,
+    options: [],
+  },
 
   // ── UX & Telemetry ──
   "usage.showFooter": {
@@ -396,6 +425,7 @@ export const DEFAULT_ENHANCED_SETTINGS: EnhancedSettings = {
   "compressor.enabled": SETTING_DEFINITIONS["compressor.enabled"].defaultValue,
   "git.commitModel": SETTING_DEFINITIONS["git.commitModel"].defaultValue,
   "git.thinkingLevel": SETTING_DEFINITIONS["git.thinkingLevel"].defaultValue,
+  "compaction.thresholdPercent": SETTING_DEFINITIONS["compaction.thresholdPercent"].defaultValue,
   "usage.showFooter": SETTING_DEFINITIONS["usage.showFooter"].defaultValue,
   "usage.contextFormat": SETTING_DEFINITIONS["usage.contextFormat"].defaultValue,
   "timer.showSummary": SETTING_DEFINITIONS["timer.showSummary"].defaultValue,

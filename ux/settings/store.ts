@@ -12,6 +12,7 @@ import {
   type EnhancedSettingKey,
   type EnhancedSettings,
 } from "./types.js";
+import { parseThresholdPercentValue } from "./compaction.js";
 
 const FILE_CHECK_INTERVAL_MS = 250;
 
@@ -192,6 +193,9 @@ export class EnhancedSettingsStore {
               target[key] = rawVal.trim();
             } else if (key === "usage.contextFormat" && (rawVal === "default" || rawVal === "alternate")) {
               target[key] = rawVal === "default" ? "pi" : "pi-enhanced";
+            } else if (key === "compaction.thresholdPercent") {
+              const percent = parseThresholdPercentValue(rawVal);
+              if (percent !== undefined) target[key] = percent;
             } else if (def.options.includes(rawVal)) {
               target[key] = rawVal;
             }
