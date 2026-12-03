@@ -1,0 +1,232 @@
+/**
+ * Antigravity model catalog.
+ *
+ * Models are discovered from the `agy acp` handshake, never invented. They are
+ * registered as *virtual* models so they appear in `/model` without this
+ * extension becoming a model provider: selecting one arms pipe mode, which
+ * routes the turn to `agy` instead of streaming tokens through Pi.
+ *
+ * The `route()` here is a guard rail, not a router. A request reaching it means
+ * something bypassed pipe mode, and streaming Antigravity through Pi would make
+ * Pi a raw model proxy — exactly what Section 6(b) prohibits. It fails closed.
+ */
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { AcpError, AcpClient } from "./acp-client.js";
+import type { SessionNewResult } from "./types.js";
+
+export const AGY_PROVIDER_ID = "google-antigravity";
+export const AGY_PROVIDER_NAME = "Google Antigravity";
+
+const HANDSHAKE_TIMEOUT_MS = 30_000;
+const CONTEXT_WINDOW = 1_048_576;
+const MAX_OUTPUT_TOKENS = 65_536;
+const EFFORT_SUFFIXES = ["low", "medium", "high", "xhigh"] as const;
+
+export type AgyEffort = (typeof EFFORT_SUFFIXES)[number];
+
+export interface AgyModelEntry {
+  /** Selectable id: the base model id the agent expects (e.g. `gemini-4-hydrogen`). */
+  id: string;
+  /** Display name with any effort qualifier removed. */
+  name: string;
+  /**
+   * Reasoning efforts the agent offers for this model. `agy` publishes them as
+   * separate catalog entries with `-low`/`-high` suffixes, but they are the same
+   * model on a second axis (`thought_level`), so they collapse into one
+   * selectable model with Pi thinking levels.
+   */
+  efforts: AgyEffort[];
+}
+
+interface CacheFile {
+  fetchedAt: number;
+  models: AgyModelEntry[];
+}
+
+function getCachePath(): string {
+  return join(homedir(), ".pi", "agent", "agy-models-cache.json");
+}
+
+const EFFORT_ORDER: AgyEffort[] = ["low", "medium", "high", "xhigh"];
+
+function sortEfforts(efforts: AgyEffort[]): AgyEffort[] {
+  return [...new Set(efforts)].sort((a, b) => EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b));
+}
+
+/** Split an `agy` catalog id into base model and effort. */
+function splitModelId(id: string): { base: string; effort?: AgyEffort } {
+  const match = id.match(/^(.*)-(low|medium|high|xhigh)$/);
+  if (match) return { base: match[1]!, effort: match[2] as AgyEffort };
+  return { base: id };
+}
+
+/** Drop a trailing effort qualifier from a display name. */
+function stripEffort(name: string): string {
+  return name.replace(/\s*[（(]\s*(low|medium|high|xhigh|extra)\s*[)）]\s*$/i, "").trim();
+}
+
+/** Collapse published per-effort entries into one entry per base model. */
+export function groupModels(
+  published: Array<{ id: string; name?: string }>
+): AgyModelEntry[] {
+  const byBase = new Map<string, AgyModelEntry>();
+  for (const item of published) {
+    if (!item.id) continue;
+    const { base, effort } = splitModelId(item.id);
+    const existing = byBase.get(base);
+    const displayName = stripEffort(item.name ?? item.id) || base;
+    if (existing) {
+      if (effort && !existing.efforts.includes(effort)) existing.efforts.push(effort);
+      continue;
+    }
+    byBase.set(base, {
+      id: base,
+      name: displayName,
+      efforts: effort ? [effort] : [],
+    });
+  }
+  for (const entry of byBase.values()) entry.efforts = sortEfforts(entry.efforts);
+  return [...byBase.values()];
+}
+
+export function loadCachedModels(): AgyModelEntry[] | undefined {
+  const path = getCachePath();
+  if (!existsSync(path)) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf-8")) as CacheFile;
+    if (!Array.isArray(parsed.models) || parsed.models.length === 0) return undefined;
+    const cached = parsed.models as Array<Partial<AgyModelEntry> & { base?: string; effort?: AgyEffort }>;
+    // Current shape already carries `efforts`; return it untouched.
+    if (cached.every((model) => Array.isArray(model.efforts) && model.id && !model.effort)) {
+      return cached as AgyModelEntry[];
+    }
+    // Normalise older caches that stored one entry per effort suffix.
+    return groupModels(
+      cached.map((model) => {
+        const base = model.id ?? model.base ?? "";
+        const effort = model.effort;
+        return { id: effort ? `${base}-${effort}` : base, name: model.name };
+      })
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+function saveCachedModels(models: AgyModelEntry[]): void {
+  try {
+    const path = getCachePath();
+    const dir = dirname(path);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const payload: CacheFile = { fetchedAt: Date.now(), models };
+    writeFileSync(path, JSON.stringify(payload, null, 2), { encoding: "utf-8", mode: 0o600 });
+  } catch {
+    // Cache writes are best-effort.
+  }
+}
+
+/** Discover selectable models via one short-lived ACP handshake. */
+export async function discoverModels(cwd: string, signal?: AbortSignal): Promise<AgyModelEntry[] | undefined> {
+  const command = process.env.PI_ANTIGRAVITY_AGY || "agy";
+  const client = AcpClient.spawn(command);
+  try {
+    await client.request(
+      "initialize",
+      {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      },
+      HANDSHAKE_TIMEOUT_MS
+    );
+    if (signal?.aborted) return undefined;
+    const session = await client.request<SessionNewResult>(
+      "session/new",
+      { cwd, mcpServers: [] },
+      HANDSHAKE_TIMEOUT_MS
+    );
+    const published = (session.models?.availableModels ?? [])
+      .filter((entry): entry is { modelId: string; name?: string } => Boolean(entry.modelId))
+      .map((entry) => ({ id: entry.modelId, name: entry.name }));
+    const models = groupModels(published);
+    return models.length > 0 ? models : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    client.close();
+  }
+}
+
+/** Refresh the cache; returns the models that are now selectable. */
+export async function refreshModels(cwd: string, signal?: AbortSignal): Promise<AgyModelEntry[]> {
+  const discovered = await discoverModels(cwd, signal);
+  if (discovered) {
+    saveCachedModels(discovered);
+    return discovered;
+  }
+  return loadCachedModels() ?? [];
+}
+
+/** Whether a model selection belongs to the Antigravity pipe. */
+export function isAgyModel(model: { provider?: string } | undefined): boolean {
+  return model?.provider === AGY_PROVIDER_ID;
+}
+
+/** Map the agent's two axes from a selectable model plus Pi's thinking level. */
+export function toAgentConfig(
+  entry: AgyModelEntry | undefined,
+  thinkingLevel?: string
+): { model?: string; effort?: string } {
+  if (!entry) return {};
+  const effort =
+    thinkingLevel && entry.efforts.includes(thinkingLevel as AgyEffort)
+      ? thinkingLevel
+      : undefined;
+  return { model: entry.id, effort };
+}
+
+/**
+ * Register discovered models as virtual models.
+ * Existing registrations with the same id are replaced.
+ */
+export function registerModelCatalog(
+  pi: ExtensionAPI,
+  models: AgyModelEntry[],
+  previous: AgyModelEntry[] = []
+): AgyModelEntry[] {
+  const currentIds = new Set(models.map((model) => model.id));
+  for (const stale of previous) {
+    if (!currentIds.has(stale.id)) {
+      try {
+        pi.unregisterVirtualModel(AGY_PROVIDER_ID, stale.id);
+      } catch {
+        // Ignore unknown ids.
+      }
+    }
+  }
+
+  for (const model of models) {
+    pi.registerVirtualModel({
+      provider: AGY_PROVIDER_ID,
+      id: model.id,
+      name: model.name,
+      // Reasoning effort is its own axis; expose it through Pi thinking levels
+      // instead of encoding it in the model id.
+      thinkingLevels: (model.efforts.length > 0 ? model.efforts : ["high"]) as never,
+      contextWindow: CONTEXT_WINDOW,
+      maxTokens: MAX_OUTPUT_TOKENS,
+      input: ["text", "image"],
+      route() {
+        throw new AcpError(
+          `'${AGY_PROVIDER_ID}/${model.id}' is handled by Antigravity's own agent loop (pipe mode), not by Pi. ` +
+            "Pi never streams this model. If this appears, the turn bypassed pipe mode — report it."
+        );
+      },
+    });
+  }
+
+  return models;
+}

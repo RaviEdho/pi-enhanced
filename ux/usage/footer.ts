@@ -21,6 +21,7 @@ import { FooterStatsCache, type FooterStats } from "./stats.js";
 import { formatGitStatus, GitStatusMonitor, type GitStatus } from "./git-status.js";
 import { balanceDisplayValue, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.js";
 import type { ProviderUsageReport, QuotaBucket } from "./types.js";
+import { getExternalTurnStats, type ExternalTurnStats } from "./external-stats.js";
 import { fallbackUsageIdentity, usageAccountIdentity } from "./identity.js";
 import { normalizeWindowToken, quotaWindowSeconds as resolveWindowSeconds, quotaWindowShortLabel, QUOTA_WINDOW } from "./windows.js";
 
@@ -252,6 +253,36 @@ function formatStats({ tokens, cache, hitRate, cost, context }: FooterStatParts)
   return [tokens, cache, hitRate, cost, context].filter(Boolean).join(" ");
 }
 
+/**
+ * Merge an external agent loop's totals into the footer stats.
+ *
+ * Pipe integrations run turns outside Pi, so Pi's session stats stay at zero.
+ * Substituting the provider's totals keeps every footer layout working while it
+ * is active, without a separate row or a forked renderer.
+ */
+function withExternalStats(stats: FooterStats, external: ExternalTurnStats | undefined): FooterStats {
+  if (!external) return stats;
+  const contextUsage = external.context
+    ? {
+        tokens: external.context.used,
+        contextWindow: external.context.size,
+        percent: external.context.size > 0 ? (external.context.used / external.context.size) * 100 : undefined,
+      }
+    : stats.contextUsage;
+  return {
+    ...stats,
+    input: external.inputTokens,
+    output: external.outputTokens,
+    // Cache and cost are unknown for a delegated turn: Antigravity bills against
+    // its own subscription, not per token.
+    cacheRead: 0,
+    cacheWrite: 0,
+    cost: 0,
+    latestCacheHitRate: undefined,
+    contextUsage: contextUsage as FooterStats["contextUsage"],
+  };
+}
+
 function buildStatsParts(stats: FooterStats, theme: ExtensionContext["ui"]["theme"]): FooterStatParts {
   const { input, output, cacheRead, cacheWrite, cost, latestCacheHitRate, contextUsage } = stats;
   const tokens = [input > 0 ? `↑${formatTokens(input)}` : "", output > 0 ? `↓${formatTokens(output)}` : ""];
@@ -295,8 +326,7 @@ function buildStatsParts(stats: FooterStats, theme: ExtensionContext["ui"]["them
   return parts;
 }
 
-/**
- * Builds the standard single-line status footer (matching Pi native layout),
+/** Builds the standard single-line status footer (matching Pi native layout),
  * displaying statistics on the left and active model/reasoning on the right.
  */
 function renderStandardFooterLine(
@@ -614,7 +644,10 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
         render(width: number): string[] {
           const settings = EnhancedSettingsStore.getInstance();
           const showQuotaFooter = settings.get("usage.showFooter");
-          const stats = statsCache.read(ctx, settings.get("usage.contextFormat") !== "off");
+          const stats = withExternalStats(
+            statsCache.read(ctx, settings.get("usage.contextFormat") !== "off"),
+            getExternalTurnStats(ctx.model?.provider),
+          );
           const line1 = renderFooterLine1(
             ctx, monitor.status, footerData?.getGitBranch?.() ?? null, theme, width, showQuotaFooter,
           );

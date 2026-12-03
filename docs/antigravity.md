@@ -2,8 +2,14 @@
 
 [← pi-enhanced](../README.md)
 
-Status: **provider removed; tool not yet built.** The direct-API provider and Antigravity Grounding
-web search have been deleted. `tools/antigravity/` below is still design.
+Status: **implemented.** The direct-API provider and Antigravity Grounding web search were deleted;
+`tools/antigravity/` now ships the compliant integration in two modes:
+
+- **`antigravity_task` tool** — one-shot delegation from a normal Pi session.
+- **Pipe mode** — selecting a `google-antigravity/*` model makes Pi a thin UI over Antigravity's
+  agent loop. The `input` hook consumes the turn (`action: "handled"`), so Pi's agent never starts
+  and no Pi model is ever called; `agy` owns the loop and the result is rendered as a TUI-only
+  session entry.
 
 ## 1. Why this exists
 
@@ -447,15 +453,15 @@ override.
 ## 10. Migration plan
 
 1. ~~**Docs first** — update `README.md`, `AGENTS.md`, `docs/providers.md`.~~ **Done.**
-2. **Land the tool** — `tools/antigravity/` with ACP client and headless fallback, tests via
-   transient scripts only. **Not started.**
+2. ~~**Land the tool** — `tools/antigravity/` with ACP client and headless fallback.~~ **Done**,
+   plus pipe mode and the virtual-model catalog.
 3. ~~**Retire the provider** — unregister from `providers/index.ts`, delete `providers/antigravity/`,
    remove from `accounts/store.ts` `SUPPORTED_PROVIDERS` and `accounts/balancer.ts` /
    `accounts/priority.ts` / `accounts/logout.ts` / `accounts/quota.ts` branches, plus the
    `ux/usage/antigravity.ts` fetch and the Antigravity Grounding web provider.~~ **Done.**
 
-Because step 3 landed before step 2, Pi currently has **no Antigravity support of any kind**. Users
-who relied on it must use `agy` directly until the tool lands.
+Step 3 landed before step 2, so there was a window with no Antigravity support at all. That window is
+closed: the integration is back as a delegated tool plus pipe mode.
 
 ## 11. Open questions
 
