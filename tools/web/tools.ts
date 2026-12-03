@@ -40,7 +40,6 @@ const WebSearchParametersSchema = Type.Object({
       [
         Type.Literal("brave"),
         Type.Literal("tavily"),
-        Type.Literal("antigravity"),
         Type.Literal("tinyfish"),
         Type.Literal("exa"),
         Type.Literal("parallel"),
@@ -75,7 +74,7 @@ export function createWebSearchToolDefinition(): ToolDefinition<typeof WebSearch
     name: "web_search",
     label: "Web Search",
     description:
-      "Search the live web for up-to-date documentation, APIs, code samples, and current events beyond training cutoff. Supports Google operators (site:, after:, before:, \"quotes\", -exclusions). Automatically fails over across configured search engines (Brave, Tavily, Google Antigravity, TinyFish, Exa, Parallel).",
+      "Search the live web for up-to-date documentation, APIs, code samples, and current events beyond training cutoff. Supports Google operators (site:, after:, before:, \"quotes\", -exclusions). Automatically fails over across configured search engines (Brave, Tavily, TinyFish, Exa, Parallel).",
     parameters: WebSearchParametersSchema,
     execute: async (toolCallId, params, signal, onUpdate) => {
       if (!isWebActive()) {

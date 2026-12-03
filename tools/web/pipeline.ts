@@ -5,7 +5,6 @@
  * and post-filters results leniently.
  */
 
-import { AntigravitySearchProvider } from "./providers/antigravity.js";
 import { SearchProvider } from "./providers/base.js";
 import { BraveSearchProvider } from "./providers/brave.js";
 import { ExaSearchProvider } from "./providers/exa.js";
@@ -29,7 +28,6 @@ export class SearchPipeline {
   private constructor() {
     this.register(new BraveSearchProvider());
     this.register(new TavilySearchProvider());
-    this.register(new AntigravitySearchProvider());
     this.register(new TinyFishSearchProvider());
     this.register(new ExaSearchProvider());
     this.register(new ParallelSearchProvider());
@@ -90,7 +88,7 @@ export class SearchPipeline {
     const candidates = await this.getCandidates(params.provider);
     if (candidates.length === 0) {
       throw new Error(
-        "No web search provider is currently available. Configure an API key (/login brave, /login tavily, /login tinyfish, /login exa, /login parallel) or Google Antigravity account."
+        "No web search provider is currently available. Configure an API key (/login brave, /login tavily, /login tinyfish, /login exa, /login parallel)."
       );
     }
 

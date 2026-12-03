@@ -24,14 +24,6 @@ export function getAccountTierPriority(account: AccountCredential): number {
         default: return 0;
       }
 
-    case "google-antigravity": {
-      const parts = plan.split(/[^a-z0-9]+/);
-      if (parts.includes("ultra")) return 3;
-      if (parts.includes("pro")) return 2;
-      if (parts.includes("standard")) return 1;
-      return 0;
-    }
-
     case "commandcode": {
       const parts = plan.split(/[^a-z0-9]+/);
       // Provider/PAYG keys must not outrank a subscription.

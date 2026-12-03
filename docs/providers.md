@@ -5,10 +5,7 @@
 ## Sign in
 
 ```bash
-# In an interactive Pi session:
-/login google-antigravity
-
-# Or login to Command Code (choose account or API key):
+# In an interactive Pi session (choose account or API key):
 /login commandcode
 
 # Or login to Kenari:
@@ -40,14 +37,8 @@ pi --model kenari/claude-haiku-5-5
 # Token Harbor: use the exact ID discovered for your key
 pi --model tokenharbor/deepseek-v4.1-flash:free
 
-# Interactive mode with default Antigravity model
-pi --model google-antigravity/gemini-3.1-pro
-
-# Using Claude Sonnet 4.6
-pi --model google-antigravity/claude-sonnet-4-6
-
 # Non-interactive query
-pi --model google-antigravity/gemini-2.5-flash -p "Summarize git status"
+pi --model kenari/claude-haiku-5-5 -p "Summarize git status"
 ```
 
 ## OpenCode Go (native Pi provider)
@@ -104,30 +95,13 @@ pi --model google-antigravity/gemini-2.5-flash -p "Summarize git status"
 - Multi-account pooling with transparent 429 rate limit failover.
 - Live quota, monthly pool, and 5-hour/weekly burst window tracking via `/usage` and interactive footer status bar.
 
-## Google Antigravity
-
-- **OAuth 2.0 Integration**: Authenticate via `/login google-antigravity` using Google OAuth (browser callback on port 51121 with manual prompt fallback for remote/headless setups).
-- **Automated Cloud Code Assist Project Discovery**: Automatically detects or provisions the Antigravity free tier (`cloudaicompanionProject`) via Cloud Code Assist (`daily-cloudcode-pa.googleapis.com`).
-- **Full Model Support**:
-  - `gemini-3.1-pro` (Default)
-  - `gemini-3-pro`
-  - `gemini-3.5-flash`
-  - `gemini-2.5-flash`
-  - `claude-sonnet-4-6`
-  - `claude-opus-4-6`
-  - `claude-sonnet-4-5`
-  - `claude-opus-4-5`
-  - `gpt-oss-120b`
-- **Tool Calling**: Full support for tool calling with schema normalization for Claude models.
-- **Thinking & Reasoning Support**: Discrete effort-tier routing and thinking budget configuration.
-
 ## OpenAI Codex
 
 Automatically discovers newly available models from OpenAI's live Codex catalog, including their context windows, input modalities, and reasoning levels, without waiting for Pi's bundled catalog to update. Detects your ChatGPT plan tier from your OAuth token and filters unavailable or hidden models from `/model` and `pi --list-models`, with cached discovery for offline startup.
 
 ## Accounts and failover
 
-- **Multi-Account Support & Auto-Failover**: Pool multiple accounts per provider (Google Antigravity, OpenAI Codex, Command Code, Kenari, Token Harbor). Where verified plan and quota data exist, prefer the highest healthy tier eligible for the requested model; lower tiers are fallback-only, and selection returns to higher tiers when they recover. Session affinity and weekly reset-pace balancing apply within the preferred tier, with automatic OAuth token refresh and transparent failover on 429 / quota exhaustion. ChatGPT priority: Enterprise > Business/Team > Pro > Plus > Go > Free. Unknown tiers and PAYG accounts remain fallback candidates. Pi's native OpenAI provider is not managed by this extension; existing OpenAI credentials are left intact.
+- **Multi-Account Support & Auto-Failover**: Pool multiple accounts per provider (OpenAI Codex, Command Code, Kenari, Token Harbor). Where verified plan and quota data exist, prefer the highest healthy tier eligible for the requested model; lower tiers are fallback-only, and selection returns to higher tiers when they recover. Session affinity and weekly reset-pace balancing apply within the preferred tier, with automatic OAuth token refresh and transparent failover on 429 / quota exhaustion. ChatGPT priority: Enterprise > Business/Team > Pro > Plus > Go > Free. Unknown tiers and PAYG accounts remain fallback candidates. Pi's native OpenAI provider is not managed by this extension; existing OpenAI credentials are left intact.
 - **Provider Quotas with Reset Pace Markers**: Live multi-account quota monitoring via `/usage` showing usage percentage, plan tier, reset countdowns, and real-time reset progress markers (`┃`) on the usage bar.
 - **Pi Auth Sync**: Automatically imports credentials from `~/.pi/agent/auth.json` into the accounts pool and syncs the active healthy account back to `auth.json`.
 

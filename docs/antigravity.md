@@ -1,0 +1,509 @@
+# Antigravity integration design (ACP, compliant)
+
+[← pi-enhanced](../README.md)
+
+Status: **provider removed; tool not yet built.** The direct-API provider and Antigravity Grounding
+web search have been deleted. `tools/antigravity/` below is still design.
+
+## 1. Why this exists
+
+Until this change, `providers/antigravity/` talked to
+`daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent` directly, using
+Antigravity-minted OAuth credentials inside Pi's own agent loop, with a spoofed Antigravity user
+agent. Google's Antigravity Additional Terms of Service, Section 6, prohibits that shape of use:
+
+> (a) using entitlements or credentials (such as OAuth tokens) provided by the Antigravity service
+> directly within third-party software, tools, or services outside the official Antigravity runtime;
+> (b) modifying or bypassing the Antigravity runtime, or repurposing the Antigravity harness to act as
+> a raw model proxy for an external agent loop or inference backend
+
+Section 6 also names what *is* permitted:
+
+> running the unmodified Antigravity harness through its supported interfaces—such as wrapping it with
+> a third-party user interface (e.g., via agent client protocol), calling it as a tool or subagent from
+> another harness, using the Antigravity CLI in headless mode
+
+This design moves the integration onto those sanctioned interfaces and deletes the direct API path.
+
+Reference: <https://antigravity.google/terms/> (reviewed 2026-12-03).
+
+## 2. The shape constraint
+
+The single most important rule, and the one a naive port violates:
+
+**Antigravity must own the agent loop. Pi must not become an external loop driving it as a model.**
+
+- Rejected — `agy` registered as a Pi `Model`, Pi pipelines its transcript in and reads text out.
+  This is still "a raw model proxy for an external agent loop" and remains a violation.
+- Accepted — Pi delegates a *task*; `agy` runs its own loop, tools, and permission prompts;
+  Pi consumes a *result*.
+
+### Capability consequence
+
+| Today | After |
+|---|---|
+| Antigravity models selectable in `/model` | Not a provider; a tool |
+| Pi's tool loop drives Gemini/Claude through Antigravity entitlements | Antigravity's own loop runs the task |
+| `/usage` via direct scraper; multi-account failover | `/usage` retained via `agy -p "/usage"`; failover removed (single identity) |
+
+This is a real downgrade in integration depth and no implementation removes it.
+
+## 3. Verified ACP surface
+
+Probed live against `agy acp` on this machine, protocol version 1. Everything below is observed, not
+inferred from documentation.
+
+### Handshake
+
+`initialize` with `protocolVersion: 1` returns `agentInfo: { name: "Antigravity ACP Server",
+version: "1.5.23" }`. Note the binary reports `agy --version` = **1.5.19** while the ACP agent
+reports **1.5.23** — treat the ACP-reported version as the real capability signal, and do not gate
+features on `agy --version` alone.
+
+Advertised capabilities:
+
+```json
+{"loadSession":true,
+ "promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},
+ "sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{},
+                        "additionalDirectories":{},"fork":{}},
+ "_meta":{"antigravity":{"tier":true,"systemPrompt":{"append":true}}},
+ "auth":{"logout":{}}}
+```
+
+`authMethods` offers `oauth-personal`, `oauth-business`, `gemini-api-key`, and
+`agent-platform` (Vertex/ADC).
+
+### Methods exercised
+
+| Method | Result |
+|---|---|
+| `session/new` | `sessionId`, `models.availableModels[]`, `modes`, `configOptions`, `_meta.antigravity.tier` |
+| `session/prompt` | `{ stopReason, usage }` — **no content**; text arrives via `session/update` |
+| `session/set_mode` | `{}` on success; `modeId: "plan"` accepted |
+| `session/set_config_option` | `{ configOptions }` (updated); `-32602` on unknown id or invalid value |
+| `session/resume` | returns full session info, same `sessionId` |
+| `session/load` | returns full session info, replays history as updates |
+| `session/list` | `{ sessions: [{ sessionId, cwd, title, updatedAt }] }`; extra params ignored |
+| `session/fork` | returns a **new** `sessionId` with copied context |
+| `session/request_permission` | agent → client; standard ACP outcome reply |
+
+`session/cancel` was not exercised.
+
+### Config options (model and thinking level)
+
+`session/new` returns `configOptions[]`. Observed on 1.5.23:
+
+| `id` | `category` | `currentValue` | `options[].value` |
+|---|---|---|---|
+| `model` | `model` | `gemini-4-hydrogen` | `gemini-4-hydrogen` (only the base id) |
+| `thought_level` | `thought_level` | `high` | `low`, `medium`, `high`, `xhigh` |
+| `mode` | `mode` | `default` | `default`, `accept-edits`, `plan` |
+
+The setter is **`session/set_config_option`**, taking `{ sessionId, configId, value }` and returning
+the updated `configOptions`.
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"session/set_config_option",
+ "params":{"sessionId":"…","configId":"thought_level","value":"xhigh"}}
+```
+
+Rejected candidates, confirmed `-32601 Method not found`: `session/config/set`, `session/set_config`,
+`session/update_config`, `session/set_model`, `session/set_thought_level`, `session/set_option`.
+Also note `configId` is the required key — passing `optionId` returns
+`-32602 Unknown config option: <empty>` because the field is ignored.
+
+Validation is real. An invalid value is refused with a useful message:
+
+```text
+-32602: Thinking level "not-a-tier" is not offered for model "Gemini 4 Hydrogen"
+-32602: Unknown config option: nope
+```
+
+A rejected set does **not** change state.
+
+#### Thinking level has a measurable effect
+
+Two arithmetic prompts on one session, same model:
+
+| `thought_level` | `thoughtTokens` |
+|---|---|
+| `low` | 65 |
+| `xhigh` | 165 |
+
+So `thought_level` genuinely controls reasoning effort, and Pi can map its own effort levels onto it
+(`low`/`medium`/`high`/`xhigh`).
+
+#### Model selection is split across two axes — the one real gotcha
+
+`models.availableModels[]` lists **variant** ids (`gemini-4-hydrogen-low`, `-medium`, `-high`,
+`-xhigh`), but the `model` config option only accepts the **base** id (`gemini-4-hydrogen`) and
+rejects variants by silently doing nothing — `currentValue` stays `gemini-4-hydrogen`, no error.
+
+The two axes are independent:
+
+- choose the model family via `configId: "model"` with the base id,
+- choose reasoning effort via `configId: "thought_level"`.
+
+The `-low` / `-xhigh` suffixes in `availableModels` are a projection of model × thought level, **not**
+selectable model ids. A wrapper that offers them as separate Pi models would produce silent no-ops.
+Expose model family and effort as two separate controls.
+
+Also: `configId: "mode"` exists as a third alias for what `session/set_mode` does. Prefer
+`session/set_mode` and treat `mode` as read-only reporting.
+
+### Notification types observed
+
+| `sessionUpdate` | Payload |
+|---|---|
+| `usage_update` | `{ used, size }` — context window consumption, e.g. `used: 14364, size: 1048576` |
+| `tool_call` / `tool_call_update` | `toolCallId`, `name`, `args`, `kind`, `status`, `title`, `locations`, `rawInput`, `rawOutput` |
+| `agent_message_chunk` | `{ content: { type: "text", text } }` |
+| `agent_thought_chunk` | reasoning text |
+| `session_info_update` | `{ title }` |
+| `available_commands_update` | `[{ name, description }]` |
+
+### Cross-process resume: works
+
+Verified with two separate processes: process 1 established session `2a61afc1-…` and planted a
+token; process 2 called `session/load` with that id on a fresh `agy acp` process and correctly
+recalled the token. **Pi conversation continuation across restarts is supported.**
+
+> **Hazard:** `session/load` replays prior conversation as `agent_message_chunk` notifications, and
+these arrive *before* the `session/load` response. A client that appends every chunk will duplicate
+replayed history into Pi's transcript. The wrapper must suppress updates emitted during load until
+the load response lands.
+
+### Permission requests: real, but gated by local settings
+
+Captured shape:
+
+```json
+{"sessionId":"…",
+ "toolCall":{"sessionUpdate":"tool_call","toolCallId":"call_…","name":"write_file",
+   "args":{"Content":"hello","Overwrite":true,"Path":"/tmp/…/probe.txt"},
+   "status":"pending","kind":"edit","title":"File …",
+   "locations":[{"path":"/tmp/…/probe.txt"}],
+   "content":[{"type":"diff","path":"/tmp/…/probe.txt","newText":"hello"}]},
+ "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},
+            {"optionId":"deny","name":"Deny","kind":"reject_once"}]}
+```
+
+Reply: `{"outcome":{"outcome":"selected","optionId":"deny"}}`. A `deny` was honored — the file
+was not written. Note the request carries a ready-made **diff** in `toolCall.content`, so Pi can
+render the change natively in its approval prompt.
+
+**The catch, and it is the most important safety finding here:** whether the client is consulted at
+all is decided by the global `~/.gemini/antigravity-cli/settings.json` `toolPermission` preset. With
+the default `request-review`, `session/request_permission` fires. With `always-proceed` (which was
+set on this machine), **no permission request is ever sent** — a `rm -rf /tmp/<dir>` was executed and
+the directory deleted with zero client involvement. `agentMode: "auto"` and
+`allowNonWorkspaceAccess: true` compound this.
+
+`agy acp` exposes no `--settings` flag, so Pi cannot override the preset per session. The wrapper must
+therefore **read and report** the effective `toolPermission` / `agentMode` / `allowNonWorkspaceAccess`
+values and warn when they make the approval gate a fiction. Do not present a Pi approval prompt that
+`agy` will never ask for.
+
+### Plan mode gates writes
+
+`session/set_mode` with `modeId: "plan"` was accepted, and a subsequent request to create a file did
+**not** create it: the agent instead wrote a plan artifact under
+`~/.gemini/antigravity-cli/brain/<sessionId>/implementation_plan.md` and asked for approval. Plan mode
+is a real gate independent of `toolPermission`.
+
+### Transport comparison
+
+| | `agy acp` (verified) | `agy -p --input-format stream-json` |
+|---|---|---|
+| Transport | JSON-RPC over stdio | NDJSON in/out |
+| Startup | Once per process, then native sessions | ~13 s cold per process |
+| Resume | `session/load` / `session/resume`, cross-process verified | `--conversation <id>` |
+| Streaming | `tool_call`, `agent_message_chunk`, `usage_update` | `step_update` events |
+| Model catalog | `session/new` → `models.availableModels[]` | TSV from `agy models` |
+| Plan tier | `session/new` → `_meta.antigravity.tier` | not available |
+| Context window | `usage_update { used, size }` | `/context` unsupported in print mode |
+| Permissions | Bidirectional, but silent under `always-proceed` | Coarse: exit, or `settings.json` rules |
+| System prompt | `_meta.antigravity.systemPrompt.append` | not available |
+
+**Decision: ACP primary, headless fallback.** ACP reports strictly more — tier, context usage, model
+catalog, and resumable sessions — and is the only transport with an approval channel.
+
+Headless `stream-json` remains the fallback when `agy acp` is unavailable on an older binary or when
+stdio JSON-RPC cannot be used. Accept that under headless, tier and context reporting are lost.
+
+## 4. Module layout
+
+Modeled on `tools/subagent/`. New directory, not a rewrite in place:
+
+```text
+tools/antigravity/
+  index.ts        registerTool(antigravity_task); registerCommand("antigravity")
+  detect.ts       locate agy, parse --version, probe `agy acp --help` for ACP support
+  spawn.ts        shared child-process helper: spawn, timeout, stdout/stderr capture
+  acp-client.ts   JSON-RPC: session/new, session/prompt, session/update,
+                  permission request -> approval callback, session/cancel
+  headless.ts     fallback: spawn agy -p --input-format stream-json; parse events
+  events.ts       normalise ACP updates and headless events to one internal shape
+  usage.ts        quota reporting via `agy -p "/usage" --output-format json`
+  catalog.ts      model list via `agy models`; active model via `agy -p "/model"`
+  types.ts        task options, event types, usage types
+```
+
+`session/new` also reports available modes and config options, which feed Pi's model/effort
+selection:
+
+```text
+session/new
+  -> modes.availableModes[]           (default | accept-edits | plan)
+  -> configOptions[model]             base ids only; set via session/set_config_option
+  -> configOptions[thought_level]     low | medium | high | xhigh
+  -> models.availableModels[]         display names; variant suffixes are model x effort
+  -> _meta.antigravity.tier           plan identity
+```
+
+Expose **model family** and **thinking level** as two separate controls. Never surface the
+`-low`/`-xhigh` variant ids as selectable models; `session/set_config_option` accepts only the base
+id and silently ignores a variant.
+
+### Flow
+
+```text
+antigravity_task({ task, cwd, model?, effort?, signal })
+  -> detect.ts           agy present? authenticated? ACP available?
+  -> acp-client.ts       spawn `agy acp`, initialize, session/new
+  -> apply model / effort via session/set_config_option (validate against configOptions)
+  -> stream session/update
+       agent_message_chunk  -> tool progress output
+       agent_thought_chunk  -> thinking display
+       tool_call(_update)   -> progress line
+       usage_update         -> context/pressure reporting
+       permission req       -> plan-mode gate / ctx.ui.confirm -> response back to agy
+  -> result              -> tool result: response text + usage
+```
+
+Headless fallback mirrors the same `events.ts` shape so the tool's observable behaviour does not
+depend on which transport is active. Under headless, model is chosen with `--model` and effort with
+`--effort`, and tier/context reporting is lost.
+
+## 5. What was removed
+
+All of the following have been deleted from the working tree. The table is kept as a record of the
+§6 exposure that was eliminated.
+
+| Removed | Location | Rationale |
+|---|---|---|
+| `OAUTH_CLIENT_ID` / `OAUTH_CLIENT_SECRET` | `providers/antigravity/constants.ts:11-12` | Third-party client registration is the §6(a) core |
+| `loginAntigravity`, `refreshAntigravityToken` | `providers/antigravity/oauth.ts:158-403` | `agy` owns authentication |
+| `discoverProject`, `onboardUser`, `FREE_TIER_ID` | `providers/antigravity/oauth.ts:56-155` | Free-tier provisioning emulation |
+| `getAntigravityUserAgent()` + 5 call sites | `constants.ts:48-54`; `stream.ts:477`, `oauth.ts:41,65`, `models.ts:252`, `ux/usage/antigravity.ts:55,65` | UA spoofing is the clearest intent signal; unnecessary once `agy` issues the request |
+| `resolveWireModelId`, `ANTIGRAVITY_WIRE_PROFILES`, `functionCallingConfig`, `requestType`, fabricated `requestId` / `labels` | `constants.ts:62-75`, `stream.ts:170-470` | Entire wire-emulation layer |
+| `streamAntigravity` + SSE parser | `providers/antigravity/stream.ts` | Direct inference path |
+| `fetchAndCollapseAntigravityModels`, `fetchAvailableModels` | `providers/antigravity/models.ts` | Direct API surface; replace with `agy models` |
+| `retrieveUserQuotaSummary` fetch + `loadCodeAssist` tier lookup | `ux/usage/antigravity.ts` | Replace with `agy -p "/usage"`; keep the mapping logic, change the source |
+| Antigravity provider registration | `providers/index.ts`, `accounts/store.ts:11`, `accounts/balancer.ts:304-342` | Not a provider; **no** multi-account pooling or failover — keeps §6(c) untouched |
+| Antigravity Grounding web search | `tools/web/providers/antigravity.ts`, `tools/web/{types,auth,tools,pipeline}.ts` | Same OAuth tokens and `v1internal` endpoint via the web pipeline — same §6(a) exposure |
+
+Remaining accounts in `accounts.json` are filtered out by `SUPPORTED_PROVIDERS` and become inert; no
+migration is required. The stale `~/.pi/agent/antigravity-models-cache.json` is no longer read.
+
+**Do not** carry over session affinity, quota-pace balancing, or transparent 429 failover. Those
+mechanisms distribute one user's usage across several entitlements, which §6(c) addresses.
+
+## 6. Hard rules for the implementation
+
+- Never pass `--dangerously-skip-permissions`. Default to plan/request-review.
+- Never set `--override_user_agent_name`.
+- Never read, copy, or migrate `~/.gemini/antigravity-cli/antigravity-oauth-token`. `agy` owns it.
+- Do not enable `--disable-telemetry` silently; if exposed, make it an explicit setting defaulting to off.
+- No fallback to the direct API when `agy` is missing or unauthenticated. Fail with "run `agy` and sign in."
+- Never log paths, token contents, or full `agy` stderr (it can contain identity material).
+- Apply the existing cold-cache rewrite warning in `ux/settings/`, since this adds a tool definition.
+
+## 7. Authentication and detection
+
+`agy` reuses cached credentials under `~/.gemini/antigravity-cli/`. We do not manage them.
+
+```text
+detect.ts
+  which agy                      -> missing: report install instructions
+  agy --version                  -> below minimum: report required version
+  agy acp --help                 -> failure: fall back to headless
+  probe unauthenticated?         -> surface "run agy and sign in", do not auto-launch login
+```
+
+Authentication is verified by running the task and interpreting an `authentication required`
+style failure, not by inspecting credential files.
+
+## 8. Usage and cost reporting
+
+Quota reporting **is** available through a sanctioned interface. The CLI exposes `/usage` (alias
+`/quota`), documented under Core slash commands as "Display model quota usage," and slash commands
+are expanded in print mode (`--disable-slash-commands` exists to *stop* that).
+
+`agy -p "/usage" --output-format json` returns a `command` envelope carrying structured buckets.
+Verified on `agy` 1.5.19, free-tier account, 2026-12-03:
+
+```json
+{"status":"SUCCESS","conversation_id":"","num_turns":0,"usage":{...all zero...},
+ "command":{"name":"usage","data":{
+   "description":"Within each group, models share a weekly limit...",
+   "groups":[{"name":"Gemini Models",
+     "description":"Models within this group: Gemini 4 Hydrogen",
+     "buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining",
+       "description":"You have used some of your weekly limit, it will fully refresh in 6 days, 23 hours.",
+       "window":"weekly","remaining_fraction":0.994,
+       "reset_time":"2026-12-10T17:13:27Z"}]}]}}}
+```
+
+### Field mapping
+
+The envelope is snake_case; the existing `RawQuotaSummaryResponse` types are camelCase. Rename only —
+the semantics are identical to what `retrieveUserQuotaSummary` returned.
+
+| `agy -p /usage` | Existing scraper field | Handling |
+|---|---|---|
+| `groups[].name` | `displayName` | pass through |
+| `groups[].description` | `description` | pass through |
+| `buckets[].id` | `bucketId` | pass through |
+| `buckets[].name` | `displayName` | pass through |
+| `buckets[].description` | `description` | pass through |
+| `buckets[].window` | `window` | `normalizeWindowToken` already maps `"weekly"` → `QUOTA_WINDOW.weekly`; no change |
+| `buckets[].remaining_fraction` | `remainingFraction` | **remaining**, not used: `used = 1 - remaining` before display |
+| `buckets[].reset_time` | `resetTime` | ISO-8601 UTC; feeds the countdown as today |
+
+### Cost and latency
+
+Measured: **~2.2 s** wall clock per call, `num_turns: 0`, all token counters zero. It is a quota read,
+not an inference turn — no conversation is created (`conversation_id: ""`) and no model quota is spent.
+That makes it safe to call for the footer, but it is a process spawn plus a network round trip, so it
+belongs behind the existing quota cache/TTL rather than on every render.
+
+### Plan tier: available via ACP
+
+Tier is **not** unknown. `session/new` returns it directly:
+
+```json
+"_meta":{"antigravity":{"tier":{"name":"Antigravity Starter Quota","id":"free-tier",
+  "upgradeUri":"https://antigravity.google/g1-upgrade"}}}
+```
+
+That is a verified, provider-supplied plan identity — exactly the "programmatic plan identification"
+the project standards prefer, obtained through a sanctioned interface.
+
+Over headless (`agy -p "/usage"`) tier is **not** recoverable: the `/usage` envelope never names it,
+only saying the limit "is tied directly to your individual tier." Under the headless fallback, report
+tier as unknown rather than inferring it.
+
+### Verified scope limits
+
+- This account returned **one** bucket (`weekly`, 99%). The `5h` path in the existing formatter was
+  not exercised, and no 5-hour bucket appeared. Multi-group and multi-bucket handling must stay
+  defensive but is **unverified**.
+- `/credits` works as a command but failed here (`/credits failed: retrieving credits: no credits
+  info found`), so prepaid balances are not available on this account.
+- `/context` is unavailable **in headless print mode**: *"/context is not available in print mode (it
+  opens the interactive context breakdown)."* The ACP transport does expose context consumption via
+  `usage_update { used, size }`, so context reporting is an ACP-only capability.
+- The `command` field of the headless JSON envelope is **not documented** in the reference, only
+  observed. Treat the shape as version-sensitive and fail closed if it is absent.
+- The `/usage` envelope was only observed for a single-bucket free-tier account; multi-group and
+  5-hour handling stays unverified in both transports.
+
+### Model catalog and active model
+
+| Source | Output | Use |
+|---|---|---|
+| `agy models` | TSV on **stdout** (`<id>\t<label>`); progress line goes to **stderr** | model catalog |
+| `agy -p "/model" --output-format json` | `command.data = { id, label, effort, is_default }` | active model + effort for `/usage` header |
+
+`agy models` has no `--json` flag (passing one prints usage) — parse the TSV, skipping blank lines.
+Note this is discovery of what the *CLI* has entitled, not what Pi may request; no model id may be
+invented.
+
+### Currency cost
+
+Per-run token counts are available; currency cost is not. Antigravity's quota is consumed
+"proportionally to the cost of the tokens," but no per-token price is exposed. Report tokens and used
+percentages; do not synthesise a dollar figure.
+
+## 9. Permissions mapping
+
+| Pi state | Behaviour |
+|---|---|
+| Plan mode | `session/set_mode` → `plan`. Verified to block writes and require plan approval. |
+| Approval gate | `session/request_permission` → `ctx.ui.confirm`, with `toolCall.content` diff rendered. `deny` verified honored. **Only fires when `toolPermission` is not `always-proceed`.** |
+| Sandbox | `agy acp --sandbox` as an explicit opt-in setting. |
+| Non-interactive | Deny by default; no implicit allow rule injection. |
+
+**Pre-flight requirement:** on startup, read `~/.gemini/antigravity-cli/settings.json` and surface
+`toolPermission`, `agentMode`, and `allowNonWorkspaceAccess`. If `toolPermission` is `always-proceed`,
+report plainly that Antigravity tasks run without per-action approval and that Pi cannot intercept
+them. Never display a gate that `agy` will bypass.
+
+Pi must not write to that settings file. It belongs to `agy`, and `agy acp` gives us no per-session
+override.
+
+## 10. Migration plan
+
+1. ~~**Docs first** — update `README.md`, `AGENTS.md`, `docs/providers.md`.~~ **Done.**
+2. **Land the tool** — `tools/antigravity/` with ACP client and headless fallback, tests via
+   transient scripts only. **Not started.**
+3. ~~**Retire the provider** — unregister from `providers/index.ts`, delete `providers/antigravity/`,
+   remove from `accounts/store.ts` `SUPPORTED_PROVIDERS` and `accounts/balancer.ts` /
+   `accounts/priority.ts` / `accounts/logout.ts` / `accounts/quota.ts` branches, plus the
+   `ux/usage/antigravity.ts` fetch and the Antigravity Grounding web provider.~~ **Done.**
+
+Because step 3 landed before step 2, Pi currently has **no Antigravity support of any kind**. Users
+who relied on it must use `agy` directly until the tool lands.
+
+## 11. Open questions
+
+Resolved by probing (see §3):
+
+- ~~Session resume~~ → `session/load`, `session/resume`, `session/fork`, `session/list` all work;
+  cross-process load verified.
+- ~~Per-turn usage~~ → `session/prompt` returns `usage` per turn on ACP; headless emits per-step usage.
+- ~~Permission shape~~ → captured; `deny` honored.
+- ~~Plan tier~~ → `session/new` `_meta.antigravity.tier`.
+- ~~Config option setters~~ → `session/set_config_option`. Thinking level verified to change
+  `thoughtTokens`; model accepts base ids only.
+
+Still open:
+
+- Is there a **read** method for current config outside `session/new` and the setter's response, or
+  must a client track it locally?
+- `session/cancel` semantics and whether a cancelled turn still reports usage.
+- `_meta.antigravity.systemPrompt.append` — how appended text composes with Antigravity's own prompt,
+  and whether it is a stable extension point across versions.
+- ACP-reported version (`1.5.23`) diverges from `agy --version` (`1.5.19`). Confirm which gates
+  behaviour, and what the real minimum supported version is.
+- Is `agy acp` functional on Windows stdio without flags?
+- The `command` envelope in headless print-mode JSON: stable across versions? What does it look like
+  for accounts with 5-hour buckets or multiple groups?
+- Does headless `/usage` succeed when unauthenticated, and what error shape does it return?
+
+Each needs verification against a pinned `agy` version before implementation begins.
+
+## 12. Verification plan
+
+```bash
+# presence and capability
+agy --version
+agy acp --help
+
+# compliant headless path, no credentials touched
+agy -p "Reply with exactly: ok" --output-format json
+agy -p "/usage" --output-format json
+
+# ACP smoke test: initialize -> session/new -> session/prompt over stdio JSON-RPC
+# (transient script only; assert on session/new models, _meta.antigravity.tier, and prompt usage)
+
+# after implementation: transient checks only, no persisted test files
+npm run typecheck
+pi -e ./index.ts -p "use antigravity_task to report the current git branch"
+```
+
+Inference checks consume quota; run them deliberately. Permission-path checks require an isolated
+`HOME` with `toolPermission: "request-review"` — never modify the real
+`~/.gemini/antigravity-cli/settings.json` for testing.

@@ -12,7 +12,6 @@ Upstream review checkpoints for the RTK-inspired compressor and FFF-inspired Sco
 
 - **Accounts (`accounts/`)**: `accounts.json` storage, `auth.json` sync, session affinity, token refresh, quota pace balancing, and transparent streaming 429 failover.
 - **Providers (`providers/`)**:
-  - **Antigravity**: Google Cloud Code Assist (`daily-cloudcode-pa.googleapis.com`), OAuth, and automatic project discovery/onboarding (`cloudaicompanionProject`).
   - **Command Code**: `https://api.commandcode.ai/provider/v1`, loopback OAuth (`/login commandcode`) or `COMMANDCODE_API_KEY`, dynamic models, Anthropic/OpenAI protocol routing, plan gating/credit bypass, and quota monitoring (`/alpha/billing/credits`).
   - **Kenari**: `https://kenari.id/v1`, loopback OAuth PKCE (`/login kenari`) or `KENARI_API_KEY`, dynamic models/pricing, plan gating (`/api/plans`), prepaid IDR bypass/balance (`/v1/account/balance`), reasoning translation, multi-account failover, and quotas (`/v1/account/quota`).
   - **InferHub**: Experimental consumer-only marketplace integration (`https://api.inferhub.dev/v1`), `/login inferhub` or `INFERHUB_API_KEY`, authenticated key-scoped discovery/cache, explicit text routes, strict reasoning tiers, server-reported total costs, and read-only USDC balance reporting. No management access or automatic credential rotation.
@@ -25,9 +24,10 @@ Upstream review checkpoints for the RTK-inspired compressor and FFF-inspired Sco
 - **Settings and telemetry (`ux/settings/`, `ux/timer/`, `ux/continue/`)**: Native `/settings-enhanced` modal and `get|set|list|reset`, persisted in `~/.pi/agent/enhanced-settings.json`; toggles for tools, footer, telemetry, continuation, failover, balancing, and subagents. Warn before enabling or disabling settings that change active tool definitions (Scout, Web, Subagent, Ask User) when a cold-cache rewrite of the current context would cost ≥ $0.01, falling back to a 10k-token threshold when the active model has no usable input pricing. A literal `.` triggers invisible continuation without a user bubble.
 - **Compressor (`tools/compressor/`)**: In-process bash/PowerShell output compression for test, git, lint, log, and progress noise; `/recall` retains full output.
 - **Scout (`tools/scout/`)**: Pure-TypeScript fuzzy `find` and definition-first `grep`, multi-pattern OR matching, shell-search interception, git-aware indexing, declared-symbol-aware definition ranking, bounded top-K filename selection, lazy grep ranking, and strict match-centered output budgets. Workspace search honors Git ignore rules by default while preserving fixed exclusions; `scout.respectGitIgnore` and `scout.includeHidden` configure this without schema changes.
-- **Web (`tools/web/`)**: `web_search` / `web_fetch` with priority routing and failover across Brave, Tavily, Antigravity Grounding, TinyFish, Exa, and Parallel; customizable fallback order via `web.searchOrder` / `web.fetchOrder` (read per request, reorder only — availability still decides); search operators, Markdown extraction, SPA/anti-bot handling, lenient constraints, canonical redirects, and `/login` / `/logout` key management.
+- **Web (`tools/web/`)**: `web_search` / `web_fetch` with priority routing and failover across Brave, Tavily, TinyFish, Exa, and Parallel; customizable fallback order via `web.searchOrder` / `web.fetchOrder` (read per request, reorder only — availability still decides); search operators, Markdown extraction, SPA/anti-bot handling, lenient constraints, canonical redirects, and `/login` / `/logout` key management.
 - **Subagents (`tools/subagent/`)**: In-memory sessions with a configurable saved model (`subagent.model`, defaults to inheriting the parent's model), inherited thinking where supported, focused prompts, turn/time limits, context budgets, enhanced tools, escalation, and coordinated follow-ups. Background by default; sync via `background: false` or `/subagent --sync`. Manage with `/jobs`, `subagent_list`, `subagent_status`, and `subagent_cancel`.
 - **Feedback (`tools/feedback/`)**: Native `ask_user` freeform input, three-choice selectors with custom answers, and sequential questionnaires; supports dismissal, non-interactive environments, signals/timeouts, and plan mode.
+- **Antigravity tool (`tools/antigravity/`)**: *Planned, see [`docs/antigravity.md`](docs/antigravity.md).* The former Antigravity provider and Antigravity Grounding web search were **removed** because direct Cloud Code Assist access with Antigravity-minted credentials violates Section 6 of the [Antigravity Additional Terms](https://antigravity.google/terms/). The replacement delegates tasks via `agy acp` with an `agy -p` headless fallback; `agy` owns the agent loop, tools, permissions, and credentials. Quota via `agy -p "/usage"`. Never a Pi model provider, and never add multi-account pooling, credential import, or user-agent spoofing for it.
 - **Discord (`gateway/`)**: Detached bot with `/discord setup|configure|start|stop|teardown|status|logs` and menu; allowlisted DM/server routes, mention threads, per-channel or per-thread conversations, model-decided reply routing with deterministic escalation, bounded automatic recent-message context, full-tool Pi CLI sessions, shared thread history, isolated DM/user sessions, author identity, and participant-scoped approvals.
 
 - **WhatsApp (`gateway/whatsapp/`)**: Experimental detached Baileys gateway with local `/whatsapp` QR pairing and management, explicit phone allowlists, and private text DMs. Reuses Discord's Pi RPC/session runtime but not its history IPC, commands, or UI. Never log QR payloads or auth state.
@@ -39,7 +39,7 @@ This map is a starting point, not an exhaustive or guaranteed-current inventory.
 ```text
 index.ts                     Root extension entry point
 accounts/                    Store, balancer, quota sync, logout, retired-provider cleanup, failover wrapper
-providers/                   Registration plus antigravity/, codex/, commandcode/, kenari/, ollama/
+providers/                   Registration plus codex/, commandcode/, kenari/, ollama/
   oauth-page.ts              Shared OAuth response pages
   <provider>/                Discovery/catalog, auth, plan rules, streaming, constants, types as applicable
 gateway/                     Discord commands/dialogs, storage, workspace handoff tool
@@ -84,7 +84,7 @@ README.md                    User documentation
 - Discover models dynamically whenever possible. If usable discovery is unavailable, disclose the limitation and obtain approval **before** implementing a fallback in the provider's `catalog.json`. Temporary failures must follow the approved cache/fallback policy.
 - Use verified sources and record their URLs and verification dates. Never invent availability, entitlements, pricing, or capabilities.
 - Discovery sources:
-  - Antigravity: Google's `fetchAvailableModels` endpoint.
+  - Command Code: `https://api.commandcode.ai/provider/v1/models`.
   - Command Code: `https://api.commandcode.ai/provider/v1/models`.
   - Kenari: `https://kenari.id/v1/models` and `https://kenari.id/api/public/pricing`.
   - Codex: its documented catalog and verified entitlement data; never invent plan access.
@@ -92,6 +92,8 @@ README.md                    User documentation
 ### New provider / endpoint integrations
 
 **Mandatory pre-flight:** Audit provider documentation and API completeness before writing integration code. Present the audit, disclose gaps/limitations and proposed mitigations, and obtain user confirmation before implementation. Never fabricate capabilities, prices, plan identities, entitlements, quotas, reset intervals, or reset mechanics.
+
+**Check the terms of service first.** Some providers publish terms that prohibit third-party use of their entitlements or credentials outside their own runtime. Google Antigravity is the known case: Section 6 of the [Antigravity Additional Terms](https://antigravity.google/terms/) forbids using its OAuth tokens directly in third-party software and repurposing its harness as a raw model proxy for an external agent loop, while permitting the unmodified `agy` harness driven via ACP, headless CLI, or as a tool/subagent. Direct API access is not an acceptable fallback for such a provider — see [`docs/antigravity.md`](docs/antigravity.md). If compliance requires delegating the agent loop to an external binary, the integration belongs in `tools/`, not `providers/`, and must not add multi-account pooling.
 
 The following standards are **recommended, not prerequisites** for adding a provider:
 

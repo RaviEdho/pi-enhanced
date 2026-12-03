@@ -51,7 +51,8 @@ For a project-local install, add `-l` to both commands. Use only one install sou
 
 ## Guides
 
-- **[Providers and accounts](docs/providers.md)** — Sign-in, model selection, billing caveats, and failover for Google Antigravity, Command Code, Kenari, Token Harbor, InferHub (experimental), Ollama Cloud, OpenCode Go, and OpenAI Codex.
+- **[Providers and accounts](docs/providers.md)** — Sign-in, model selection, billing caveats, and failover for Command Code, Kenari, Token Harbor, InferHub (experimental), Ollama Cloud, OpenCode Go, and OpenAI Codex.
+- **[Antigravity integration](docs/antigravity.md)** — Why Antigravity is a delegated tool rather than a provider, and the compliant `agy` ACP/headless design.
 - **[Terminal workflows and settings](docs/workflows.md)** — Plan mode, selective commits, pull requests, web search keys, and the settings reference.
 - **[Discord gateway](docs/discord.md)** — Bot permissions, shared threads, file uploads, schedules, and running the gateway at boot.
 - **[WhatsApp gateway](docs/whatsapp.md)** — Experimental QR pairing and allowlisted private text DMs with saved Pi conversations.

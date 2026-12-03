@@ -8,7 +8,7 @@ import { OPENCODE_GO_ID, openCodeGoAccountId } from "../providers/opencode-go/cr
 
 const STORE_VERSION = 2;
 const FILE_CHECK_INTERVAL_MS = 250;
-export const SUPPORTED_PROVIDERS = new Set(["google-antigravity", "openai-codex", "commandcode", "kenari", "tokenharbor", "inferhub", OPENCODE_GO_ID]);
+export const SUPPORTED_PROVIDERS = new Set(["openai-codex", "commandcode", "kenari", "tokenharbor", "inferhub", OPENCODE_GO_ID]);
 
 /**
  * Providers whose login mints a long-lived API key and returns it as `access`.
@@ -447,8 +447,7 @@ export class AccountStore {
             const planType =
               (typeof cred.planType === "string" ? cred.planType : undefined) ||
               (provider === "openai-codex" ? extractPlanTypeFromJwt(access) : undefined) ||
-              (provider === "commandcode" ? "individual-provider" : undefined) ||
-              (provider === "google-antigravity" ? "free-tier" : undefined);
+              (provider === "commandcode" ? "individual-provider" : undefined);
             const isOAuth = cred.type === "oauth" || !!cred.access;
 
             const accountType = isOAuth ? "oauth" : "api_key";

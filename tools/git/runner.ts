@@ -359,7 +359,6 @@ export async function handleCommitCommand(args: string, ctx: ExtensionCommandCon
 
       const isSub =
         model.provider === "openai-codex" ||
-        model.provider === "google-antigravity" ||
         model.provider === "kimi-coding" ||
         model.provider === "github-copilot" ||
         (ctx.modelRegistry as any)?.isUsingSubscription?.(model.provider) === true;

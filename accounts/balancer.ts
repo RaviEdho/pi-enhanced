@@ -301,49 +301,7 @@ export class AccountBalancer {
     }
 
     // Refresh according to provider
-    if (account.provider === "google-antigravity") {
-      if (!account.projectId && account.access) {
-        try {
-          const { discoverProject } = await import("../providers/antigravity/oauth.js");
-          account.projectId = await discoverProject(account.access);
-          account.updatedAt = Date.now();
-          this.store.upsert(account);
-        } catch {
-          // Ignore
-        }
-      }
-
-      if (!isNearExpiry && account.access) {
-        return account.access;
-      }
-
-      try {
-        const { refreshAntigravityToken } = await import("../providers/antigravity/oauth.js");
-        const refreshed = await refreshAntigravityToken({
-          refresh: account.refresh,
-          access: account.access || "",
-          expires: account.expires || 0,
-          projectId: account.projectId,
-          email: account.email,
-        });
-        account.access = refreshed.access;
-        account.expires = refreshed.expires;
-        if (refreshed.projectId) account.projectId = refreshed.projectId;
-        account.updatedAt = Date.now();
-        this.store.upsert(account);
-        return refreshed.access;
-      } catch (err) {
-        if (isAuthRevocationError(err)) {
-          account.disabledCause = `Session expired or revoked (run /login ${account.provider})`;
-          account.updatedAt = Date.now();
-          this.store.upsert(account);
-          throw new Error(account.disabledCause);
-        }
-        console.warn(`[AccountBalancer] Antigravity token refresh failed for ${account.id}: ${err instanceof Error ? err.message : String(err)}`);
-        if (account.access) return account.access;
-        throw err;
-      }
-    } else if (account.provider === "openai-codex") {
+    if (account.provider === "openai-codex") {
       try {
         const baseCodex = builtinProviders().find((p) => p.id === "openai-codex");
         if (baseCodex?.auth.oauth?.refresh) {

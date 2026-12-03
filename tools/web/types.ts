@@ -2,13 +2,12 @@
  * Core type definitions for web search subsystem.
  */
 
-export type SearchProviderId = "brave" | "tavily" | "antigravity" | "tinyfish" | "exa" | "parallel";
+export type SearchProviderId = "brave" | "tavily" | "tinyfish" | "exa" | "parallel";
 
 /** Default fallback order for web_search (mirrors the historic built-in order). */
 export const DEFAULT_SEARCH_PROVIDER_ORDER: readonly SearchProviderId[] = [
   "brave",
   "tavily",
-  "antigravity",
   "tinyfish",
   "exa",
   "parallel",
@@ -18,7 +17,6 @@ export const DEFAULT_SEARCH_PROVIDER_ORDER: readonly SearchProviderId[] = [
 export const SEARCH_PROVIDER_LABELS: Record<SearchProviderId, string> = {
   brave: "Brave",
   tavily: "Tavily",
-  antigravity: "Google Antigravity",
   tinyfish: "TinyFish",
   exa: "Exa",
   parallel: "Parallel",

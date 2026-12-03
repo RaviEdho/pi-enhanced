@@ -43,9 +43,8 @@ export function quotaWindowSeconds(window: string | undefined, seconds?: number)
 /**
  * Canonical user-facing labels for the shared window concepts.
  *
- * Provider-specific buckets (e.g. Command Code's "Extra Credits" or
- * Antigravity's "Gemini (Weekly)") keep their own `displayName` and are
- * deliberately absent from this map.
+ * Provider-specific buckets (e.g. Command Code's "Extra Credits") keep their
+ * own `displayName` and are deliberately absent from this map.
  */
 export const QUOTA_WINDOW_LABEL: Record<string, string> = {
   [QUOTA_WINDOW.fiveHour]: "5-Hour",

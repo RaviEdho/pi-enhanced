@@ -165,7 +165,7 @@ You can manage provider API keys directly in interactive mode via `/login` and `
 ```
 Keys are securely prompted in the TUI, saved to `~/.pi/agent/auth.json`, or read from environment variables (`BRAVE_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, `PARALLEL_API_KEY`, `TINYFISH_API_KEY`).
 
-- **`web_search`**: Supports Google operators (`site:`, `before:`, `after:`, `"exact phrase"`, `-negation`) and automatically falls over if a provider hits rate limits or errors across Brave, Tavily, Google Antigravity, TinyFish, Exa, and Parallel. The fallback order is customizable via `web.searchOrder`; it only reorders — providers without credentials are still skipped, and an explicit `provider` argument still bypasses the order.
+- **`web_search`**: Supports Google operators (`site:`, `before:`, `after:`, `"exact phrase"`, `-negation`) and automatically falls over if a provider hits rate limits or errors across Brave, Tavily, TinyFish, Exa, and Parallel. The fallback order is customizable via `web.searchOrder`; it only reorders — providers without credentials are still skipped, and an explicit `provider` argument still bypasses the order.
 - **`web_fetch`**: Fetches any URL and extracts clean Markdown (handling JS-rendered SPAs, anti-bot challenges, and token budgeting) with automatic failover across TinyFish, Parallel, Exa, Tavily, and Jina Reader. The fallback order is customizable via `web.fetchOrder`.
 
 ## Interactive User Feedback (`ask_user`)
@@ -214,7 +214,7 @@ Directory mode lists physical folders, including empty ones. It skips fixed excl
 
 - **Fast, Cache-First Startup**: Provider registration never waits for network requests. Startup uses cached catalogs (including an expired Codex snapshot) or existing offline fallbacks; Pi refreshes discovery in the background after its TUI/RPC interface initializes. Command viewers, web pipelines, and inference implementations load on demand. Settings and Discord model pickers can also request background refreshes; reopen them to see updates. `--offline` / `PI_OFFLINE` disable automatic catalog, billing, and quota requests.
 
-Credential helpers do not load browser OAuth implementations. Login, token refresh, and raw Antigravity token discovery load those implementations only when needed. The footer caches raw active-branch usage and context statistics until the session, branch, model, or relevant session events change; theme formatting, quota updates, and reset countdowns remain live.
+Credential helpers do not load browser OAuth implementations. Login and token refresh load those implementations only when needed. The footer caches raw active-branch usage and context statistics until the session, branch, model, or relevant session events change; theme formatting, quota updates, and reset countdowns remain live.
 
 Repeated display reads of settings and credentials share a 250ms file-check window. Local updates are immediate; explicit settings/usage commands, inference credential checks, and native logout synchronization bypass the polling window. External file edits are picked up on the next read after that window expires. Expired, missing, and corrupt Codex catalogs also coalesce metadata checks instead of repeatedly reading/parsing JSON; a successful discovery save updates the in-memory catalog immediately.
 

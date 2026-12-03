@@ -2,7 +2,6 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isProviderNetworkEnabled } from "./network.js";
 
 const PROVIDERS = [
-  "google-antigravity",
   "commandcode",
   "kenari",
   "inferhub",

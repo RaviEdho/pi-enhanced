@@ -17,7 +17,6 @@ import { DialogFrame } from "../dialog.js";
 import { AccountBalancer } from "../../accounts/balancer.js";
 import { QuotaManager } from "../../accounts/quota.js";
 import { AccountStore } from "../../accounts/store.js";
-import { fetchAntigravityUsage } from "./antigravity.js";
 import { fetchCodexUsage } from "./codex.js";
 import { fetchCommandCodeUsage } from "./commandcode.js";
 import { fetchKenariUsage } from "./kenari.js";
@@ -114,110 +113,12 @@ export async function collectUsageReports(
   const reports: ProviderUsageReport[] = [];
   const signal = options?.signal;
 
-  const antigravityAccounts = store.list("google-antigravity");
   const codexAccounts = store.list("openai-codex");
   const commandcodeAccounts = store.list("commandcode");
   const kenariAccounts = store.list("kenari");
   const tokenHarborAccounts = store.list("tokenharbor");
 
-  // 1. Google Antigravity multi-account fetch in parallel
-  const isAntigravityActive = options?.currentProvider === "google-antigravity";
-  const antigravityPromises: Promise<ProviderUsageReport>[] = [];
-  if (antigravityAccounts.length > 0) {
-    const sessionAccount = isAntigravityActive
-      ? balancer.getSessionAccount(
-          "google-antigravity",
-          options?.sessionId,
-          options?.currentModelId
-        )
-      : undefined;
-    for (const acc of antigravityAccounts) {
-      if (signal?.aborted) break;
-      const isSession = isAntigravityActive && sessionAccount?.id === acc.id;
-      const isCooldown = acc.blockedUntil && acc.blockedUntil > Date.now();
-      const mins = isCooldown ? Math.max(1, Math.ceil((acc.blockedUntil! - Date.now()) / 60000)) : 0;
-      const label = usageAccountIdentity(acc);
-
-      if (acc.disabledCause) {
-        antigravityPromises.push(
-          Promise.resolve({
-            providerId: "google-antigravity",
-            providerName: "Google Antigravity",
-            accountEmail: label,
-            accountId: acc.id,
-            isSessionAccount: isSession,
-            planType: acc.planType,
-            cooldownMinutes: isCooldown ? mins : undefined,
-            fetchedAt: Date.now(),
-            groups: [],
-            error: acc.disabledCause,
-          })
-        );
-        continue;
-      }
-
-      antigravityPromises.push(
-        (async (): Promise<ProviderUsageReport> => {
-          try {
-            const token = await balancer.ensureFreshToken(acc);
-            const report = { ...await QuotaManager.getInstance().refreshReport(acc.id, () => fetchAntigravityUsage(
-              token,
-              acc.projectId || "aicode-consumers",
-              label,
-              AbortSignal.timeout(15000),
-              acc.planType
-            ), 0) };
-            report.isSessionAccount = isSession;
-            report.accountId = acc.id;
-            report.accountEmail = label;
-            report.cooldownMinutes = isCooldown ? mins : undefined;
-            if (report.planType && report.planType !== acc.planType) {
-              acc.planType = report.planType;
-              acc.updatedAt = Date.now();
-              store.upsert(acc);
-            }
-            if (report.error && isAuthRevocationError(report.error)) {
-              acc.disabledCause = `Session expired or revoked (run /login google-antigravity)`;
-              acc.updatedAt = Date.now();
-              store.upsert(acc);
-              report.error = acc.disabledCause;
-            }
-            return report;
-          } catch (err) {
-            return {
-              providerId: "google-antigravity",
-              providerName: "Google Antigravity",
-              accountEmail: label,
-              accountId: acc.id,
-              isSessionAccount: isSession,
-              planType: acc.planType,
-              cooldownMinutes: isCooldown ? mins : undefined,
-              fetchedAt: Date.now(),
-              groups: [],
-              error: formatUsageErrorMessage(err, "google-antigravity"),
-            };
-          }
-        })()
-      );
-    }
-  } else {
-    // Fallback to auth.json
-    const authMap = loadConfiguredAuth();
-    const antigravity = authMap["google-antigravity"];
-    if (antigravity?.access && antigravity.projectId) {
-      antigravityPromises.push(
-        (async (): Promise<ProviderUsageReport> => {
-          const report = await QuotaManager.getInstance().refreshReport(
-            fallbackCacheKey("google-antigravity", antigravity.access!, antigravity.projectId!),
-            () => fetchAntigravityUsage(antigravity.access!, antigravity.projectId!, antigravity.email, AbortSignal.timeout(15000)), 0,
-          );
-          return { ...report, isSessionAccount: isAntigravityActive };
-        })()
-      );
-    }
-  }
-
-  // 2. OpenAI Codex multi-account fetch in parallel
+  // 1. OpenAI Codex multi-account fetch in parallel
   const isCodexActive = options?.currentProvider === "openai-codex";
   const codexPromises: Promise<ProviderUsageReport>[] = [];
   if (codexAccounts.length > 0) {
@@ -309,7 +210,7 @@ export async function collectUsageReports(
     }
   }
 
-  // 4. Command Code multi-account fetch in parallel
+  // 2. Command Code multi-account fetch in parallel
   const isCommandCodeActive = options?.currentProvider === "commandcode";
   const commandcodePromises: Promise<ProviderUsageReport>[] = [];
   if (commandcodeAccounts.length > 0) {
@@ -400,7 +301,7 @@ export async function collectUsageReports(
     }
   }
 
-  // 5. Kenari multi-account fetch in parallel
+  // 3. Kenari multi-account fetch in parallel
   const isKenariActive = options?.currentProvider === "kenari";
   const kenariPromises: Promise<ProviderUsageReport>[] = [];
   if (kenariAccounts.length > 0) {
@@ -596,7 +497,6 @@ export async function collectUsageReports(
 
   // Await all provider account queries concurrently
   const settled = await Promise.allSettled([
-    ...antigravityPromises,
     ...codexPromises,
     ...commandcodePromises,
     ...kenariPromises,

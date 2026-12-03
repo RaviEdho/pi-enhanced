@@ -206,15 +206,6 @@ export class QuotaManager {
         if (account.provider === "ollama-cloud") {
           const { fetchOllamaCloudUsage } = await import("../ux/usage/ollama-cloud.js");
           report = await fetchOllamaCloudUsage(token, usageAccountIdentity(account), signal);
-        } else if (account.provider === "google-antigravity") {
-          const { fetchAntigravityUsage } = await import("../ux/usage/antigravity.js");
-          report = await fetchAntigravityUsage(
-            token,
-            account.projectId || "aicode-consumers",
-            usageAccountIdentity(account),
-            signal,
-            account.planType
-          );
         } else if (account.provider === "openai-codex") {
           const { fetchCodexUsage } = await import("../ux/usage/codex.js");
           report = await fetchCodexUsage({
@@ -329,87 +320,7 @@ export class QuotaManager {
       };
     }
 
-    const cleanModel = (modelId || "").toLowerCase();
-
-    // 2. Google Antigravity quota evaluation
-    if (account.provider === "google-antigravity") {
-      const isClaudeOrGpt = cleanModel.includes("claude") || cleanModel.includes("gpt");
-      const targetPrefix = isClaudeOrGpt ? "3p" : "gemini";
-
-      const allBuckets = report.groups.flatMap((g) => g.buckets);
-      // Filter relevant buckets for this model family
-      let relevantBuckets = allBuckets.filter((b) => b.bucketId.toLowerCase().includes(targetPrefix));
-      if (relevantBuckets.length === 0) {
-        relevantBuckets = allBuckets;
-      }
-
-      let isExhausted = false;
-      let maxUsed = 0.0;
-      let soonestResetMs: number | undefined;
-      let exhaustionReason: string | undefined;
-
-      for (const bucket of relevantBuckets) {
-        let bucketResetMs: number | undefined;
-        if (bucket.resetTime) {
-          const parsed = Date.parse(bucket.resetTime);
-          if (!isNaN(parsed)) bucketResetMs = parsed;
-        }
-
-        const isPastReset = bucketResetMs !== undefined && bucketResetMs <= now;
-        const remaining = isPastReset ? 1.0 : bucket.remainingFraction;
-        const used = isPastReset ? 0.0 : bucket.usedFraction;
-
-        maxUsed = Math.max(maxUsed, used);
-
-        if (!isPastReset && remaining <= 0.001) {
-          isExhausted = true;
-          exhaustionReason = `${bucket.displayName} quota exhausted`;
-          if (bucketResetMs && (!soonestResetMs || bucketResetMs < soonestResetMs)) {
-            soonestResetMs = bucketResetMs;
-          }
-        }
-      }
-
-      // Find the longest limit window (weekly) for reset pacing calculation
-      let longestBucket = relevantBuckets.find(
-        (b) =>
-          b.bucketId.toLowerCase().includes("weekly") ||
-          (b.windowSeconds && b.windowSeconds >= 6 * 86400)
-      );
-      if (!longestBucket && relevantBuckets.length > 0) {
-        longestBucket = relevantBuckets.reduce((prev, curr) =>
-          (curr.windowSeconds || 0) > (prev.windowSeconds || 0) ? curr : prev
-        );
-      }
-
-      let longestUsed = 0.0;
-      let longestTimeElapsed = 0.0;
-      if (longestBucket) {
-        const isPastReset = longestBucket.resetTime ? Date.parse(longestBucket.resetTime) <= now : false;
-        longestUsed = isPastReset ? 0.0 : longestBucket.usedFraction;
-        longestTimeElapsed =
-          computeTimeElapsedFraction(longestBucket.resetTime, longestBucket.windowSeconds, now, longestUsed) ?? 0.0;
-      }
-
-      const longestRemaining = Math.max(0, 1 - longestUsed);
-      const urgencyDiscount = longestRemaining * Math.pow(longestTimeElapsed, 2);
-      const paceDelta = longestUsed - longestTimeElapsed;
-      const weight = paceDelta - urgencyDiscount;
-      const isUnstarted = maxUsed <= 0.0001 && longestTimeElapsed <= 0.0001;
-
-      return {
-        isExhausted,
-        usedFraction: maxUsed,
-        paceDelta,
-        weight,
-        remainingFraction: Math.max(0, 1 - maxUsed),
-        isUnstarted,
-        resetTimeMs: soonestResetMs,
-        reason: exhaustionReason,
-      };
-    }
-
-    // 3. OpenAI Codex quota evaluation
+    // 2. OpenAI Codex quota evaluation
     if (account.provider === "openai-codex") {
       const allBuckets = report.groups.flatMap((g) => g.buckets);
       let isExhausted = false;
@@ -472,7 +383,7 @@ export class QuotaManager {
       };
     }
 
-    // 4. Kenari quota evaluation
+    // 3. Kenari quota evaluation
     if (account.provider === "kenari") {
       const allBuckets = report.groups.flatMap((g) => g.buckets);
       const planBuckets = allBuckets.filter((b) => b.bucketId.startsWith("kenari-") && b.bucketId !== "kenari-balance");

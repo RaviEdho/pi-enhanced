@@ -5,7 +5,6 @@ import { OPENCODE_GO_ID, OPENCODE_GO_NAME } from "../providers/opencode-go/crede
 import { usageAccountIdentity } from "../ux/usage/identity.js";
 
 const PROVIDER_NAMES: Record<string, string> = {
-  "google-antigravity": "Google Antigravity",
   commandcode: "Command Code",
   kenari: "Kenari",
   tokenharbor: "Token Harbor",

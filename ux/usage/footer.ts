@@ -73,12 +73,7 @@ function extractKeyBuckets(report: ProviderUsageReport, modelId?: string): KeyBu
   const balances = all.filter((bucket) => isValueBucket(bucket) && (bucket.balanceAmount ?? bucket.balanceUsd) !== 0);
   let windows = all.filter((bucket) => !isValueBucket(bucket));
 
-  if (report.providerId === "google-antigravity") {
-    const model = (modelId || "").toLowerCase();
-    const prefix = model.includes("claude") || model.includes("gpt") ? "3p" : "gemini";
-    const filtered = windows.filter((bucket) => bucket.bucketId.toLowerCase().includes(prefix));
-    windows = filtered;
-  } else if (report.providerId === "openai-codex") {
+  if (report.providerId === "openai-codex") {
     // Shared chat limits only, excluding feature-specific quotas.
     windows = windows.filter((bucket) => bucket.bucketId === "codex-primary" || bucket.bucketId === "codex-secondary");
   } else if (report.providerId === "tokenharbor") {
