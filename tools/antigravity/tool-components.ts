@@ -14,7 +14,7 @@
  */
 
 import { homedir } from "node:os";
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionContext, ThemeColor, ToolRenderers } from "@earendil-works/pi-coding-agent";
@@ -267,26 +267,30 @@ function editReplacements(args: Record<string, unknown>): Array<{ oldText: strin
  * target, then diff that region with Pi's own `generateDiffString` at the same
  * 4-line context, so line numbers, the global number width, and the ` ...` skip
  * marker read exactly like Pi's `edit`.
+ *
+ * Returns the uncoloured diff text so the result can be cached across theme
+ * changes; `undefined` means there is nothing to preview.
  */
-function formatEditPreview(
-  path: string | undefined,
+async function computeEditDiffText(
+  path: string,
   pairs: Array<{ oldText: string; newText: string }>,
-  cwd: string,
-  theme: Theme
-): string | undefined {
-  if (!path || pairs.length === 0) return undefined;
+  cwd: string
+): Promise<string | undefined> {
   const absolute = isAbsolute(path) ? path : resolvePath(cwd, path);
   let content: string | undefined;
   try {
-    content = readFileSync(absolute, "utf-8");
+    content = await readFile(absolute, "utf-8");
   } catch {
     content = undefined;
   }
   if (content === undefined) {
     // The file may be unreadable from here; a plain target/replacement diff still
     // shows what is changing, just without file line numbers.
-    const fallback = pairs.map(({ oldText, newText }) => generateDiffString(oldText, newText).diff).filter(Boolean).join("\n");
-    return fallback ? formatDiffText(fallback, path, theme) : undefined;
+    const fallback = pairs
+      .map(({ oldText, newText }) => generateDiffString(oldText, newText).diff)
+      .filter(Boolean)
+      .join("\n");
+    return fallback || undefined;
   }
   const lines = content.split("\n");
   // Pi pads every line number to the width of the file's last line, across all
@@ -334,7 +338,47 @@ function formatEditPreview(
     if (joined.length > 0 && joined.at(-1) !== skipMarker) joined.push(skipMarker);
     joined.push(hunk);
   }
-  return formatDiffText(joined.join("\n"), path, theme);
+  return joined.join("\n");
+}
+
+/**
+ * Cached edit previews, keyed by the call's args. ACP reports the settled
+ * `tool_call_update` after the file has changed, so the hunk diff must be
+ * computed while the call is still pending and reused afterwards — the same
+ * `argsKey` cache Pi's own `edit` renderer keeps on its call component.
+ */
+const editPreviewCache = new Map<string, { key: string; text?: string; pending?: Promise<string | undefined> }>();
+
+function editPreviewKey(path: string, pairs: Array<{ oldText: string; newText: string }>): string {
+  return JSON.stringify({ path, pairs });
+}
+
+/**
+ * Cached diff text for an edit call, starting the read on first use. Returns
+ * `undefined` until the first computation lands; `invalidate` repaints then.
+ */
+function cachedEditDiff(
+  path: string,
+  pairs: Array<{ oldText: string; newText: string }>,
+  cwd: string,
+  invalidate?: () => void
+): string | undefined {
+  const key = editPreviewKey(path, pairs);
+  const entry = editPreviewCache.get(key);
+  if (entry) return entry.text;
+  const record: { key: string; text?: string; pending?: Promise<string | undefined> } = { key };
+  editPreviewCache.set(key, record);
+  record.pending = computeEditDiffText(path, pairs, cwd)
+    .then((text) => {
+      record.text = text;
+      invalidate?.();
+      return text;
+    })
+    .catch(() => {
+      invalidate?.();
+      return undefined;
+    });
+  return undefined;
 }
 
 /** Context lines around a changed hunk, matching Pi's `generateEditDiff`. */
@@ -366,6 +410,8 @@ export function formatCallHeader(
     expanded?: boolean;
     body?: boolean;
     keyText?: (id: "app.tools.expand") => string;
+    /** Repaint the row once an edit preview's file read lands. */
+    invalidate?: () => void;
   } = {}
 ): string {
   const name = clip(call.name || "tool", 40);
@@ -463,8 +509,15 @@ export function formatCallHeader(
     return preview ? `${line}\n\n${preview}` : line;
   }
   // Pi's `edit` renderer likewise shows the changed hunks under the call line.
-  const editPreview = formatEditPreview(pathArg?.value ?? call.diff?.path, editReplacements(args), cwd, theme);
-  return editPreview ? `${line}\n\n${editPreview}` : line;
+  // The diff is read once (while the call is still pending) and cached, so the
+  // settled update still renders the pre-edit hunks.
+  const editPath = pathArg?.value ?? call.diff?.path;
+  const pairs = editReplacements(args);
+  if (!editPath || pairs.length === 0) return line;
+  const diffText = cachedEditDiff(editPath, pairs, cwd, options.invalidate);
+  if (!diffText) return line;
+  const preview = formatDiffText(diffText, editPath, theme);
+  return preview ? `${line}\n\n${preview}` : line;
 }
 
 /**
@@ -742,6 +795,7 @@ const antigravityRenderers: ToolRenderers = {
         expanded: context.expanded,
         body: true,
         keyText: context.keyText,
+        invalidate: context.invalidate,
       }),
       0,
       0
@@ -839,4 +893,5 @@ export function renderToolEntry(call: ToolCallRecord, expanded: boolean, _theme:
 /** Drop all live components (session reset). */
 export function clearToolComponents(): void {
   registry.clear();
+  editPreviewCache.clear();
 }
