@@ -76,6 +76,48 @@ function planConfig(
   return changes;
 }
 
+/**
+ * Apply the requested model/effort to a session.
+ *
+ * Both `session/new` and `session/resume` return the same `configOptions`, so a
+ * resumed session is re-pointed at the currently selected model here rather
+ * than by starting over.
+ */
+async function applyConfig(
+  client: AcpClient,
+  result: SessionNewResult,
+  config: { model?: string; effort?: string }
+): Promise<void> {
+  for (const change of planConfig(result.configOptions, {
+    model: config.model,
+    thought_level: config.effort,
+  })) {
+    const updated = await client.request<{ configOptions?: ConfigOption[] }>(
+      "session/set_config_option",
+      { sessionId: result.sessionId, configId: change.configId, value: change.value }
+    );
+    if (updated?.configOptions) result.configOptions = updated.configOptions;
+  }
+}
+
+/**
+ * One attach round trip for `session/resume` or `session/load`.
+ *
+ * `session/resume` is preferred: it restores the session without replaying its
+ * history. `session/load` replays every prior turn as `session/update`.
+ */
+async function attachSession(
+  client: AcpClient,
+  sessionId: string,
+  method: "session/resume" | "session/load"
+): Promise<SessionNewResult> {
+  return await client.request<SessionNewResult>(
+    method,
+    { sessionId, mcpServers: [] },
+    HANDSHAKE_TIMEOUT_MS
+  );
+}
+
 export interface TurnHandlers {
   onProgress?: (progress: AntigravityProgress) => void;
   onPermission?: (request: PermissionRequest) => Promise<boolean>;
@@ -123,16 +165,53 @@ export class Conversation {
     if (!result.sessionId) throw new AcpError("Antigravity agent did not return a session id");
 
     const conversation = new Conversation(client, ownsClient, result);
-    for (const change of planConfig(result.configOptions, {
-      model: config.model,
-      thought_level: config.effort,
-    })) {
-      const updated = await client.request<{ configOptions?: ConfigOption[] }>(
-        "session/set_config_option",
-        { sessionId: result.sessionId, configId: change.configId, value: change.value }
-      );
-      if (updated?.configOptions) conversation.result.configOptions = updated.configOptions;
+    await applyConfig(client, result, config);
+    return conversation;
+  }
+
+  /**
+   * Attach to an existing Antigravity session so its history, artifacts, and
+   * plan context continue.
+   *
+   * `session/resume` is used rather than `session/load`: verified on `agy`
+   * 1.5.24, resume returns the session info without replaying history, while
+   * load replays every prior turn as `session/update` notifications *before* its
+   * own response (which would duplicate the transcript Pi already has). The
+   * discarded handler below is insurance for agent versions that do replay.
+   */
+  static async resume(
+    client: AcpClient,
+    sessionId: string,
+    ownsClient: boolean,
+    config: { model?: string; effort?: string } = {}
+  ): Promise<Conversation> {
+    // History replay is never wanted here, because Pi already renders its own
+    // transcript on `pi -r`. Wire a discarding handler for the whole attach and
+    // use it explicitly for `session/load`, which does replay.
+    const discard = () => {};
+    client.onNotification("session/update", discard);
+    let result: SessionNewResult;
+    try {
+      result = await attachSession(client, sessionId, "session/resume");
+    } catch (error) {
+      // Verified on 1.5.24, a session whose index could not be read says
+      // "…retry, or load it with session/load". Honor that once before
+      // reporting the session gone: load restores the same session id.
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/session\/load/i.test(message)) throw error;
+      result = await attachSession(client, sessionId, "session/load");
+    } finally {
+      client.onNotification("session/update", undefined);
     }
+    if (!result.sessionId) throw new AcpError("Antigravity agent did not return a session id");
+    if (result.sessionId !== sessionId) {
+      throw new AcpError(
+        `Antigravity resumed a different session (${result.sessionId}) than requested (${sessionId})`
+      );
+    }
+
+    const conversation = new Conversation(client, ownsClient, result);
+    await applyConfig(client, result, config);
     return conversation;
   }
 
@@ -153,16 +232,7 @@ export class Conversation {
 
   /** Re-point the conversation at a different model/effort. */
   async configure(config: { model?: string; effort?: string }): Promise<void> {
-    for (const change of planConfig(this.result.configOptions, {
-      model: config.model,
-      thought_level: config.effort,
-    })) {
-      const updated = await this.client.request<{ configOptions?: ConfigOption[] }>(
-        "session/set_config_option",
-        { sessionId: this.sessionId, configId: change.configId, value: change.value }
-      );
-      if (updated?.configOptions) this.result.configOptions = updated.configOptions;
-    }
+    await applyConfig(this.client, this.result, config);
   }
 
   async send(task: string, handlers: TurnHandlers = {}): Promise<TurnResult> {
@@ -402,12 +472,14 @@ export async function runTaskAcp(options: AntigravityTaskOptions): Promise<Antig
 /**
  * Open a long-lived conversation on the shared agent.
  *
+ * `resumeId` continues an existing Antigravity session instead of creating one.
  * Returns `undefined` when the shared agent cannot be started, so callers can
  * fall back or report cleanly.
  */
-export async function openConversation(
+async function openAgent(
   cwd: string,
-  config: { model?: string; effort?: string } = {}
+  config: { model?: string; effort?: string },
+  resumeId?: string
 ): Promise<Conversation | undefined> {
   const client = AcpClient.spawn();
   try {
@@ -419,9 +491,46 @@ export async function openConversation(
       },
       INITIALIZE_TIMEOUT_MS
     );
-    return await Conversation.start(client, cwd, true, config);
+    return resumeId
+      ? await Conversation.resume(client, resumeId, true, config)
+      : await Conversation.start(client, cwd, true, config);
   } catch {
     client.close();
     return undefined;
+  }
+}
+
+export async function openConversation(
+  cwd: string,
+  config: { model?: string; effort?: string } = {}
+): Promise<Conversation | undefined> {
+  return openAgent(cwd, config);
+}
+
+/**
+ * Continue an existing Antigravity session.
+ *
+ * Unlike `openConversation` this reports *why* it failed: a binding is only
+ * dropped when Antigravity no longer knows the session, not when the agent
+ * could not be started at all.
+ */
+export async function resumeConversation(
+  sessionId: string,
+  config: { model?: string; effort?: string } = {}
+): Promise<Conversation> {
+  const client = AcpClient.spawn();
+  try {
+    await client.request(
+      "initialize",
+      {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      },
+      INITIALIZE_TIMEOUT_MS
+    );
+    return await Conversation.resume(client, sessionId, true, config);
+  } catch (error) {
+    client.close();
+    throw error instanceof Error ? error : new AcpError(String(error));
   }
 }

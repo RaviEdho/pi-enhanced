@@ -52,7 +52,7 @@ For a project-local install, add `-l` to both commands. Use only one install sou
 ## Guides
 
 - **[Providers and accounts](docs/providers.md)** — Sign-in, model selection, billing caveats, and failover for Command Code, Kenari, Token Harbor, InferHub (experimental), Ollama Cloud, OpenCode Go, and OpenAI Codex.
-- **[Antigravity integration](docs/antigravity.md)** — Pi as a thin UI over Antigravity's own agent loop via `agy acp`; select a `google-antigravity/*` model to route chat there.
+- **[Antigravity integration](docs/antigravity.md)** — Pi as a thin UI over Antigravity's own agent loop via `agy acp`; select a `google-antigravity/*` model to route chat there, and `/antigravity resume` continues an earlier Antigravity session.
 - **[Terminal workflows and settings](docs/workflows.md)** — Plan mode, selective commits, pull requests, web search keys, and the settings reference.
 - **[Discord gateway](docs/discord.md)** — Bot permissions, shared threads, file uploads, schedules, and running the gateway at boot.
 - **[WhatsApp gateway](docs/whatsapp.md)** — Experimental QR pairing and allowlisted private text DMs with saved Pi conversations.

@@ -32,6 +32,14 @@ import {
 } from "./stream-block.js";
 import { formatTurnSummary } from "../../ux/timer/index.js";
 import { buildSummary } from "./entry-renderer.js";
+import {
+  activeBinding,
+  clearBinding,
+  lastAgyActivity,
+  ownsBinding,
+  persistBinding,
+  resumeBinding,
+} from "./session-bindings.js";
 import type { AgyDetection, ToolCallRecord } from "./types.js";
 
 export const PIPE_ENTRY_TYPE = "antigravity-turn";
@@ -46,6 +54,13 @@ export interface PipeTurnEntry {
   tools?: ToolCallRecord[];
   model?: string;
   tier?: { name?: string; id?: string };
+  /** Antigravity session this turn ran in; ties the turn to its resumable session. */
+  sessionId?: string;
+  /**
+   * Set when the turn continued an earlier Antigravity session rather than
+   * starting one, so a resumed transcript is not mistaken for a new session.
+   */
+  resumed?: boolean;
   usage?: { inputTokens?: number; outputTokens?: number; thoughtTokens?: number; totalTokens?: number };
   context?: { used: number; size: number };
   durationMs: number;
@@ -65,12 +80,32 @@ interface PipeState {
   conversation?: Conversation;
   /** Id of the model the live conversation was configured with. */
   conversationModelId?: string;
+  /**
+   * The Antigravity session the live conversation is attached to, or the one a
+   * new conversation should resume. Kept here as well as in the transcript so a
+   * turn does not have to re-read the branch to find it.
+   */
+  sessionBinding?: { sessionId: string; cwd: string };
+  /** Session id `/antigravity resume` attached explicitly. */
+  pendingResume?: string;
+
+  /** Whether the live conversation continued an earlier Antigravity session. */
+  conversationResumed: boolean;
   cwd: string;
   detection?: AgyDetection;
   running: boolean;
+  /** Set while a turn is running, so a mid-turn detach can abort it. */
+  controller?: AbortController;
+  /** The staleness check runs once per Pi session, not once per turn. */
+  stalenessChecked?: boolean;
 }
 
-const state: PipeState = { armed: false, cwd: process.cwd(), running: false };
+const state: PipeState = {
+  armed: false,
+  conversationResumed: false,
+  cwd: process.cwd(),
+  running: false,
+};
 
 /**
  * Whether the "approvals are bypassed by agy's policy" notice has been shown in
@@ -98,19 +133,67 @@ function lookupModel(model: Model<Api> | undefined): AgyModelEntry | undefined {
   return loadCachedModels()?.find((entry) => entry.id === model.id);
 }
 
-async function closeConversation(): Promise<void> {
+/**
+ * Release the live conversation without forgetting the binding, so the next
+ * turn resumes it. Used by model switches, detach, and shutdown.
+ */
+function releaseConversation(): void {
   const current = state.conversation;
   state.conversation = undefined;
   state.conversationModelId = undefined;
   state.conversationEffort = undefined;
+  state.conversationResumed = false;
   current?.close();
+}
+
+/** Release the conversation and drop the binding: the next turn starts fresh. */
+function closeConversation(pi?: ExtensionAPI): void {
+  releaseConversation();
+  state.sessionBinding = undefined;
+  state.pendingResume = undefined;
+  if (pi) clearBinding(pi);
+}
+
+/**
+ * Remember where a conversation ran so a later Pi process can resume it.
+ */
+function adoptConversation(pi: ExtensionAPI, conversation: Conversation, ctx: ExtensionContext): void {
+  const binding = { sessionId: conversation.sessionId, model: conversation.model, cwd: state.cwd };
+  state.sessionBinding = { sessionId: binding.sessionId, cwd: binding.cwd };
+  state.pendingResume = undefined;
+  // A binding this Pi session already owns needs no second entry; a new session,
+  // or one inherited through a fork, does.
+  const current = activeBinding(ctx);
+  if (current?.sessionId === binding.sessionId && ownsBinding(ctx, current)) return;
+  try {
+    persistBinding(pi, ctx, binding);
+  } catch {
+    // Binding persistence is best-effort; the turn can still run.
+  }
+}
+
+/**
+ * The Antigravity session the next turn should continue, if any.
+ *
+ * An explicit `/antigravity resume` wins, then the transcript (what `pi -r`
+ * restores, and what carries any detach marker), then the live binding for this
+ * process. A binding inherited through a fork is not ours, so it is skipped.
+ */
+function resumeTarget(ctx: ExtensionContext): string | undefined {
+  if (state.pendingResume) return state.pendingResume;
+  const bound = activeBinding(ctx);
+  if (ownsBinding(ctx, bound)) return bound?.sessionId;
+  return state.sessionBinding?.sessionId;
 }
 
 /**
  * Ensure a conversation exists and matches the selected model.
- * A model change starts a fresh Antigravity conversation.
+ *
+ * A model change ends the Antigravity conversation but keeps its binding, so a
+ * later switch back resumes it instead of starting over.
  */
 async function ensureConversation(
+  pi: ExtensionAPI,
   model: Model<Api> | undefined,
   ctx: ExtensionContext
 ): Promise<{ conversation?: Conversation; error?: string }> {
@@ -118,6 +201,7 @@ async function ensureConversation(
   if (!entry) {
     return { error: "The selected Antigravity model is not in the local catalog. Run `/antigravity refresh`." };
   }
+  state.cwd = ctx.cwd;
 
   // Model and thinking level are independent axes. Reconfigure in place when
   // only the effort changed, so effort switches keep the conversation.
@@ -131,16 +215,81 @@ async function ensureConversation(
     return { conversation: state.conversation };
   }
 
-  await closeConversation();
-  const conversation = await openConversation(state.cwd, toAgentConfig(entry, ctx.thinkingLevel));
+  releaseConversation();
+  const config = toAgentConfig(entry, ctx.thinkingLevel);
+
+  // 1. Continue the session this Pi session was already using.
+  const target = resumeTarget(ctx);
+  if (target) {
+    const outcome = await resumeBinding(target, config);
+    if (outcome.status === "resumed") {
+      state.conversation = outcome.conversation;
+      state.conversationModelId = entry.id;
+      state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
+      state.conversationResumed = true;
+      adoptConversation(pi, outcome.conversation, ctx);
+      return { conversation: outcome.conversation };
+    }
+    if (outcome.status === "gone") {
+      // Antigravity no longer knows this session. Stop pointing at it rather
+      // than retrying a dead id on every turn.
+      const message =
+        `Antigravity session ${target} is no longer available ` +
+        `(${outcome.error}). Starting a new Antigravity session.`;
+      if (ctx.hasUI) ctx.ui.notify(message, "warning");
+      else console.error(`[antigravity] ${message}`);
+      closeConversation(pi);
+    } else {
+      state.pendingResume = target;
+      return { error: `Could not resume Antigravity session ${target}: ${outcome.error}` };
+    }
+  }
+
+  // 2. Otherwise start a new session and bind it to this Pi transcript.
+  const conversation = await openConversation(state.cwd, config);
   if (!conversation) {
     return { error: "Could not start the Antigravity agent. Check `/antigravity`." };
   }
   state.conversation = conversation;
   state.conversationModelId = entry.id;
   state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
+  state.conversationResumed = false;
+  adoptConversation(pi, conversation, ctx);
 
   return { conversation };
+}
+
+/**
+ * Attach the live or next conversation to a specific Antigravity session.
+ * Backs `/antigravity resume <sessionId>`.
+ *
+ * The binding is written immediately rather than on the next turn, so the
+ * attachment survives leaving Pi before chatting and a later `pi -r` continues
+ * the session that was picked.
+ */
+export function attachSession(pi: ExtensionAPI, ctx: ExtensionContext, sessionId: string): void {
+  releaseConversation();
+  state.sessionBinding = { sessionId, cwd: state.cwd };
+  state.pendingResume = sessionId;
+  try {
+    persistBinding(pi, ctx, { sessionId, cwd: state.cwd });
+  } catch {
+    // Binding persistence is best-effort; the attach still applies this run.
+  }
+}
+
+/** Drop the binding so the next turn starts a new Antigravity session. */
+export function detachSession(pi: ExtensionAPI): void {
+  state.controller?.abort();
+  closeConversation(pi);
+}
+
+/**
+ * Whether pipe mode should resume rather than start on the next turn.
+ * Reported by `/antigravity` so the state is never guessed at.
+ */
+export function pendingSessionResume(): string | undefined {
+  return state.conversation?.sessionId ?? state.pendingResume ?? state.sessionBinding?.sessionId;
 }
 
 export const TOOL_ENTRY_TYPE = "antigravity-tool";
@@ -258,6 +407,7 @@ async function runPipeTurn(
   let usingNativeWorking = false;
   let aborted = false;
   const controller = new AbortController();
+  state.controller = controller;
   if (ctx.hasUI) {
     // Preferred: spinner embedded in the editor's top border (Pi's own slot),
     // reached through the documented editor factory.
@@ -298,7 +448,7 @@ async function runPipeTurn(
       else console.error(`[antigravity] ${message}`);
     }
 
-    const { conversation, error } = await ensureConversation(ctx.model, ctx);
+    const { conversation, error } = await ensureConversation(pi, ctx.model, ctx);
     if (!conversation) {
       reportTurn(pi, { prompt, text: "", durationMs: Date.now() - startedAt, error }, ctx);
       return;
@@ -410,6 +560,8 @@ async function runPipeTurn(
       tools: turn.tools.length > 0 ? turn.tools : undefined,
       model: conversation.model,
       tier: conversation.tier,
+      sessionId: conversation.sessionId,
+      resumed: state.conversationResumed || undefined,
       usage: turn.usage,
       context: turn.context,
       durationMs: Date.now() - startedAt,
@@ -432,7 +584,10 @@ async function runPipeTurn(
   } catch (error) {
     closeActiveThought();
     closeActiveText();
-    await closeConversation();
+    // A cancel keeps the binding: `/antigravity resume` or the next turn can
+    // continue the same Antigravity session. Any other failure releases the
+    // process but keeps the binding too, so a retry resumes rather than resets.
+    releaseConversation();
     const errorMessage = aborted ? "Cancelled." : error instanceof Error ? error.message : String(error);
     const errorEntry: PipeTurnEntry = {
       prompt,
@@ -452,12 +607,92 @@ async function runPipeTurn(
     reportTurn(pi, errorEntry, ctx);
   } finally {
     state.running = false;
+    state.controller = undefined;
     if (ctx.hasUI) {
       if (usingNativeWorking) hideBorderSpinner(ctx);
       else ctx.ui.setWidget(LOADER_KEY, undefined);
     }
     void aborted;
   }
+}
+
+/**
+ * Warn once when Antigravity's session moved past this transcript.
+ *
+ * Antigravity owns the conversation; the Pi transcript only renders what it
+ * recorded. Drift is therefore informational, not an error, and it must never
+ * delay a turn — in the TUI it runs detached, while headless runs await it so the
+ * warning is not lost when a short-lived process exits.
+ */
+async function checkStaleBinding(ctx: ExtensionContext): Promise<void> {
+  if (!state.armed || state.stalenessChecked) return;
+  state.stalenessChecked = true;
+  try {
+    const check = reportStaleBinding(ctx);
+    if (ctx.hasUI) void check;
+    else await check;
+  } catch {
+    // A diagnostic must never break the session.
+  }
+}
+
+/**
+ * Drift is reported only beyond a minute: Antigravity's clock and the local one
+ * are different clocks, and a normal turn lands within ~12 s of its `updatedAt`
+ * on `agy` 1.5.24 (measured). Turns run on the same session from elsewhere are
+ * typically minutes or more apart, so this window separates them without firing
+ * on ordinary skew.
+ */
+const STALE_TOLERANCE_MS = 60_000;
+
+/** Duration in the compact style used elsewhere (`45s`, `12m`, `3h`). */
+function formatSpan(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours}h` : `${Math.round(hours / 24)}d`;
+}
+
+/** Newest settled `antigravity-turn` on the active branch, in epoch ms. */
+function newestTurn(ctx: ExtensionContext): number | undefined {
+  const entries = ctx.sessionManager.getBranch();
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    if (entry.type !== "custom" || entry.customType !== PIPE_ENTRY_TYPE) continue;
+    const at = Date.parse(entry.timestamp);
+    if (!Number.isNaN(at)) return at;
+  }
+  return undefined;
+}
+
+/**
+ * Compare the newest rendered turn against Antigravity's own `updatedAt`.
+ *
+ * The `session/list` response is stamped with the local clock as it arrives, so
+ * clock skew cancels out and only the quiet time between Antigravity's last
+ * activity and this transcript's last rendered turn is measured.
+ */
+async function reportStaleBinding(ctx: ExtensionContext): Promise<void> {
+  const binding = activeBinding(ctx);
+  if (!binding || !ownsBinding(ctx, binding)) return;
+
+  const lastTurnAt = newestTurn(ctx);
+  if (lastTurnAt === undefined) return;
+
+  const agentAt = await lastAgyActivity(binding.sessionId);
+  if (!agentAt) return;
+
+  const driftMs = agentAt.getTime() - lastTurnAt;
+  if (driftMs <= STALE_TOLERANCE_MS) return;
+
+  const message =
+    `Antigravity has activity after the last turn this Pi transcript rendered (${formatSpan(driftMs)} later). ` +
+    "Antigravity is authoritative and keeps its own history; this transcript is a rendering of it " +
+    "and may be missing turns it ran elsewhere. Nothing is replayed to Antigravity.";
+  if (ctx.hasUI) ctx.ui.notify(`Antigravity: ${message}`, "warning");
+  else console.error(`[antigravity] ${message}`);
 }
 
 /** Wire pipe-mode handlers. Call once at extension load. */
@@ -467,15 +702,17 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     const wasArmed = state.armed;
     state.armed = armed;
     if (wasArmed && !armed) {
-      // Leaving Antigravity models ends the Antigravity conversation; coming
-      // back starts a new one rather than resuming stale context.
-      void closeConversation();
+      // Leaving Antigravity models ends the live conversation but keeps the
+      // binding, so returning to an Antigravity model resumes it rather than
+      // silently discarding its history.
+      releaseConversation();
     }
     return armed;
   };
 
-  pi.on("model_select", async (event, _ctx) => {
-    syncModel(event.model);
+  pi.on("model_select", async (event, ctx) => {
+    const armed = syncModel(event.model);
+    if (armed) await checkStaleBinding(ctx);
   });
 
   pi.on("session_start", async (_event, ctx) => {
@@ -487,12 +724,23 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     clearToolComponents();
     clearStreamBlocks();
     resetThinking();
-    await closeConversation();
-    syncModel(ctx.model);
+    releaseConversation();
+    // Resuming an Antigravity session is automatic: the binding lives in the
+    // transcript, so `pi -r`/`--continue`/`--session` continue where they left
+    // off. A binding inherited through a fork is not this session's, so it is
+    // ignored; `/antigravity resume` attaches one deliberately.
+    state.pendingResume = undefined;
+    state.stalenessChecked = false;
+    const bound = activeBinding(ctx);
+    state.sessionBinding = ownsBinding(ctx, bound) ? bound : undefined;
+    if (syncModel(ctx.model)) await checkStaleBinding(ctx);
   });
 
   pi.on("session_shutdown", async () => {
-    await closeConversation();
+    releaseConversation();
+    state.sessionBinding = undefined;
+    state.pendingResume = undefined;
+    state.stalenessChecked = false;
     state.armed = false;
     state.running = false;
     bypassNotified = false;

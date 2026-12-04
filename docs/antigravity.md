@@ -169,16 +169,32 @@ Also: `configId: "mode"` exists as a third alias for what `session/set_mode` doe
 | `session_info_update` | `{ title }` |
 | `available_commands_update` | `[{ name, description }]` |
 
-### Cross-process resume: works
+### Cross-process resume: works (`session/resume`, not `session/load`)
 
-Verified with two separate processes: process 1 established session `2a61afc1-…` and planted a
-token; process 2 called `session/load` with that id on a fresh `agy acp` process and correctly
-recalled the token. **Pi conversation continuation across restarts is supported.**
+Re-verified on `agy` 1.5.24 with two separate processes. Process 1 planted the token
+`PINEAPPLE-42`; process 2 attached to the same id on a fresh `agy acp` process and correctly
+recalled it. Both methods restore the full session context, but they differ in a way that decides
+which one to use:
 
-> **Hazard:** `session/load` replays prior conversation as `agent_message_chunk` notifications, and
-these arrive *before* the `session/load` response. A client that appends every chunk will duplicate
-replayed history into Pi's transcript. The wrapper must suppress updates emitted during load until
-the load response lands.
+| method | params | returns | replays history |
+|---|---|---|---|
+| `session/resume` | `{ sessionId }` (extra `cwd`/`mcpServers` tolerated, ignored) | full session info, same `sessionId` | **no** (0 notifications before the response) |
+| `session/load` | `{ sessionId, cwd, mcpServers }` | full session info, same `sessionId` | **yes** — every prior turn as `session/update` before the response |
+
+Use `session/resume`. The replay hazard is real and easy to hit: with `session/load`, a prompt issued
+after loading produced `"OKPINEAPPLE-42PINEAPPLE-42"` because the client's buffer also accumulated the
+replayed history. Pi already renders its own transcript on `pi -r`, so replay is duplicated content,
+not recovered state. `acp-session.ts` therefore wires a discarding `session/update` handler across the
+`session/resume` request as insurance for agent versions that replay anyway.
+
+Other verified behaviours:
+
+- An unknown or deleted id fails permanently with
+  `-32603 Failed to read session <id>; retry, or load it with session/load` — treat that as "gone"
+  and stop reusing the binding, rather than retrying every turn.
+- The session keeps its own workspace; passing a different `cwd` to `session/resume` still attaches.
+- `session/list` ignores `cwd` and paging parameters and returns every session the CLI knows
+  (120 in this environment, unsorted). Filter by `cwd` and sort by `updatedAt` client-side.
 
 ### Permission requests: real, but gated by local settings
 
@@ -231,7 +247,7 @@ is a real gate independent of `toolPermission`.
 |---|---|---|
 | Transport | JSON-RPC over stdio | NDJSON in/out |
 | Startup | Once per process, then native sessions | ~13 s cold per process |
-| Resume | `session/load` / `session/resume`, cross-process verified | `--conversation <id>` |
+| Resume | `session/resume` (preferred; `session/load` replays), cross-process verified | `--conversation <id>` |
 | Streaming | `tool_call`, `agent_message_chunk`, `usage_update` | `step_update` events |
 | Model catalog | `session/new` → `models.availableModels[]` | TSV from `agy models` |
 | Plan tier | `session/new` → `_meta.antigravity.tier` | not available |
@@ -260,6 +276,7 @@ tools/antigravity/
   run.ts              delegation facade choosing ACP or headless fallback
   tools.ts            `antigravity_task` tool definition and permission-warning confirmation
   pipe.ts             pipe-mode lifecycle, multi-turn `Conversation` orchestration, `input` hook, telemetry
+  session-bindings.ts persists which Antigravity session a Pi transcript continues; resume, list, picker labels
   entry-renderer.ts   TUI entry renderers for `antigravity-user`, `antigravity-thinking`, `antigravity-stream`, `antigravity-tool`, `antigravity-turn`
   thinking-block.ts   live mutable Markdown thinking blocks per reasoning segment (never truncated)
   stream-block.ts     live mutable Markdown response segments updated in place as `agent_message_chunk` streams
@@ -273,9 +290,12 @@ tools/antigravity/
                       `edit` hunk instead — `Target`/`Replacement` pairs are located in the file on
                       disk and diffed with Pi's own `generateDiffString` at 4 context lines, so line
                       numbers, global number width, and the ` ...` skip marker match `edit` exactly, and
-                      the diff is never capped. The result then omits the change so it is never shown
-                      twice. `agy`'s `toolSummary` / `toolAction` intent annotations are dropped: they
-                      describe the call for `agy`'s UI rather than parametrise the tool;
+                      the diff is never capped. The diff is read asynchronously once per call args and
+                      cached uncoloured (`editPreviewCache`), because `tool_call_update` arrives after
+                      the file changed: `invalidate` repaints when the read lands, and a cached entry
+                      keeps rendering the pre-edit hunks afterwards. The result then omits the change so
+                      it is never shown twice. `agy`'s `toolSummary` / `toolAction` intent annotations
+                      are dropped: they describe the call for `agy`'s UI rather than parametrise the tool;
                       collapsed previews reuse Pi's hint wording — shell-like output keeps the trailing
                       5 lines under `... (N earlier lines, <key> to expand)`, everything else keeps the
                       leading 10 under `... (N more lines, <key> to expand)`. No custom middle
@@ -322,21 +342,96 @@ antigravity_task({ task, cwd, model?, effort?, signal })
 user input -> input hook returns { action: "handled" } (Pi's agent loop never starts)
   -> pipe.ts             keeps one multi-turn `Conversation` while the same model stays selected;
                          effort changes reconfigure in place via `session/set_config_option`;
-                         switching to another model closes the conversation
+                         switching to another model closes the process but keeps the binding, so
+                         coming back resumes the same Antigravity session;
+                         the first turn of a Pi session resumes the bound session instead of
+                         creating one (see §4.1)
   -> live transcript:
        antigravity-user      user prompt bubble
        antigravity-thinking  appended per reasoning segment, updated in place as `agent_thought_chunk` streams
        antigravity-stream    appended per response segment, updated in place as `agent_message_chunk` streams
        antigravity-tool      appended on `tool_call`, mutated in place via `ToolExecutionComponent.updateResult()`
                              on `tool_call_update` (with `normalize.ts` stripping `run_command` envelopes)
-       antigravity-turn      persisted turn record + summary (TTFT/TPS/tokens); suppressed live when already
-                             streamed via `antigravity-stream`, rendered normally on session resume (`pi -r`)
+       antigravity-turn      persisted turn record + summary (TTFT/TPS/tokens) + `sessionId`/`resumed`;
+                             suppressed live when already streamed via `antigravity-stream`, rendered
+                             normally on session resume (`pi -r`)
+       antigravity-session   the Pi transcript's binding to an Antigravity session (see §4.1)
   -> border-spinner.ts   embeds a working spinner in the editor's top border for the turn, reusing the
                          active custom editor (e.g. `PlanModeEditor`) and matching the clamped effort colour
 ```
 
 Under headless fallback (`antigravity_task` when `agy acp` is unavailable), model is chosen with
 `--model` and effort with `--effort`, and tier/context/approval reporting is lost.
+
+### 4.1 Session resumption
+
+An `agy acp` session outlives the Pi process, so pipe mode records which Antigravity session the
+transcript continues and reattaches with `session/resume` instead of starting over.
+
+**Where the binding lives.** As an `antigravity-session` custom entry in the Pi session itself:
+
+```json
+{"type":"custom","customType":"antigravity-session",
+ "data":{"sessionId":"4aabc4a4-…","model":"gemini-4-hydrogen","cwd":"/tmp/agy-e2e",
+         "attachedAt":1796381077710,"ownerSessionId":"01a240a8-…"}}
+```
+
+`ownerSessionId` is the Pi session the binding belongs to. A fork copies its parent's transcript,
+so ownership — not mere presence — decides whether a binding is resumed: a binding written by the
+parent is inherited and ignored, while `/antigravity resume` writes one owned by the fork.
+
+Custom entries never enter LLM context, they travel with the transcript, and they are append-only, so
+`pi -r`, `pi --continue`, `pi --session <id>`, and `/fork` all see the same binding without a sidecar
+file to drift. Only the leaf path is read (`getBranch()`), so a branch created before the binding was
+written cannot inherit a sibling's session. `/antigravity detach` appends `{"cleared":true}` rather
+than deleting anything.
+
+**Lifecycle.**
+
+| event | behaviour |
+|---|---|
+| first turn of a Pi session | `activeBinding(ctx)` → `session/resume`; no binding → `session/new` |
+| model switch away, then back | process closed, binding kept → the next turn resumes it |
+| Pi restart / `-r` / `--continue` | same: the binding is read from the transcript |
+| `/antigravity resume [id]` | no argument opens a picker over `session/list` for this workspace; an id or unique prefix attaches directly. The binding is written immediately, so it survives quitting before the first turn |
+| `/antigravity detach` | cancels a running turn, writes the clear marker; the next turn starts fresh |
+| Antigravity forgot the session | `Failed to read session …` → warn, clear the binding, start a new session, persist it |
+| agent could not start | report the error, keep the binding for a later turn |
+| cancelled or failed turn | keep the binding: a retry resumes rather than restarts |
+| Antigravity moved past this transcript | warn once per Pi session when `updatedAt` exceeds the newest rendered turn by >60 s |
+| `/fork` or `pi --fork` | **starts its own session** unless attached explicitly (see below) |
+
+**Forks are deliberately not automatic.** A forked Pi session copies its parent's transcript,
+including the binding, so an automatic resume would put both branches on one Antigravity history and
+interleave their turns. A binding only applies when this Pi session owns it (`ownerSessionId`), so a
+fork starts its own session; `/antigravity resume <id>` writes an owned binding, which then sticks
+across restarts like any other.
+
+**Known limitation: pure pipe-mode Pi sessions are not persisted by Pi.** Pi creates a session file
+only once a user/assistant *message* exists, and pipe mode consumes the turn through the `input` hook,
+so it never writes one. A Pi session whose only turns were Antigravity therefore has no file for
+`pi -r` to restore, and nothing to bind. Antigravity's own session survives regardless — pick it with
+`/antigravity resume`, which lists `agy`'s sessions rather than Pi's. Sessions that also contain a
+normal Pi turn (including a first `antigravity_task` or Pi-model turn) do persist and resume normally.
+
+**Drift is reported, not repaired.** Antigravity owns the conversation; the Pi transcript only
+renders what it recorded, so the two can diverge — a turn run on the same session from another Pi
+process, a schedule, or the `agy` CLI. Once per Pi session, when pipe mode is armed and a binding
+exists, the wrapper compares Antigravity's `updatedAt` for the bound session (from `session/list`)
+with the newest `antigravity-turn` on the active branch and warns when Antigravity has moved on.
+
+The comparison is skew-proof by construction: the `session/list` response is stamped with the local
+clock as it arrives, so both sides are measured on one clock and only the quiet time between them is
+reported. Measured on `agy` 1.5.24, an ordinary turn settles within ~12 s of its `updatedAt`, so
+drift must exceed **60 s** to be reported — that keeps every normal resume silent while still
+catching turns run elsewhere. Nothing is replayed and nothing is repaired: Antigravity remains the
+source of truth, and the warning exists so a transcript that is missing turns does not read as
+complete. In the TUI the check runs detached (it must never delay a turn); headless runs await it so
+the warning is not lost when a short-lived process exits.
+
+**One-shot delegation stays one-shot.** `antigravity_task` reports its `sessionId` in the result
+details; it does not resume or extend a pipe-mode session, and pipe mode never adopts one of its
+sessions automatically.
 
 ## 5. What was removed
 
@@ -514,7 +609,8 @@ closed: the integration is back as a delegated tool plus pipe mode.
 Resolved by probing (see §3):
 
 - ~~Session resume~~ → `session/load`, `session/resume`, `session/fork`, `session/list` all work;
-  cross-process load verified.
+  cross-process resume verified, and **wired up** in pipe mode (§4.1). `session/resume` is preferred
+  over `session/load` because load replays history into the client's buffers.
 - ~~Per-turn usage~~ → `session/prompt` returns `usage` per turn on ACP; headless emits per-step usage.
 - ~~Permission shape~~ → captured; `deny` honored.
 - ~~Plan tier~~ → `session/new` `_meta.antigravity.tier`.
@@ -551,6 +647,11 @@ agy -p "/usage" --output-format json
 # ACP smoke test: initialize -> session/new -> session/prompt over stdio JSON-RPC
 # (transient script only; assert on session/new models, _meta.antigravity.tier, and prompt usage)
 
+# Session resume (transient, verified on agy 1.5.24):
+#   1. seed a persisted Pi session, run one pipe turn, then quit (binding is written)
+#   2. re-run with --continue / --session and ask for a token planted in turn 1
+#   3. /antigravity detach, then confirm the next turn starts a new Antigravity session
+#   4. attach a deleted id and confirm the warning, the cleared binding, and a fresh session
 # after implementation: transient checks only, no persisted test files
 npm run typecheck
 pi -e ./index.ts -p "use antigravity_task to report the current git branch"

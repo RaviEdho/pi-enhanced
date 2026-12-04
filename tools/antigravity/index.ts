@@ -11,15 +11,114 @@
  * say so — when the `agy` CLI is missing or not signed in.
  */
 
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerModelCatalog, loadCachedModels, refreshModels, AGY_PROVIDER_ID } from "./catalog.js";
 import { detectAgy } from "./detect.js";
 import { registerPipeRenderer } from "./entry-renderer.js";
-import { isPipeArmed, registerPipeMode } from "./pipe.js";
+import {
+  attachSession,
+  detachSession,
+  isPipeArmed,
+  pendingSessionResume,
+  registerPipeMode,
+} from "./pipe.js";
+import {
+  activeBinding,
+  formatAgySession,
+  isForkedSession,
+  listAgySessions,
+  looksLikeSessionId,
+  type AgySessionSummary,
+} from "./session-bindings.js";
 import { createAntigravityTaskToolDefinition } from "./tools.js";
 import type { AgyModelEntry } from "./catalog.js";
 
 export const ANTIGRAVITY_TOOL_NAME = "antigravity_task";
+
+function notify(ctx: ExtensionContext, message: string, type: "info" | "warning" | "error" = "info"): void {
+  if (ctx.hasUI) ctx.ui.notify(message, type);
+  else console.log(message);
+}
+
+/**
+ * Attach pipe mode to an existing Antigravity session.
+ *
+ * Without an argument this opens a picker over the sessions `agy` remembers for
+ * this workspace. With one, it accepts a full Antigravity session id (or a
+ * unique prefix of one), which is also what a binding recorded in another Pi
+ * session looks like.
+ */
+async function handleResume(pi: ExtensionAPI, args: string | undefined, ctx: ExtensionCommandContext): Promise<void> {
+  const requested = args?.trim();
+
+  if (!isPipeArmed()) {
+    notify(ctx, "Antigravity: select an Antigravity model in /model first, then /antigravity resume.", "warning");
+    return;
+  }
+
+  if (requested) {
+    if (looksLikeSessionId(requested)) {
+      attachSession(pi, ctx, requested);
+      notify(ctx, `Antigravity: the next turn continues session ${requested}.`, "info");
+      return;
+    }
+    const candidates = (await listAgySessions(ctx.cwd)).filter((session) =>
+      session.sessionId.toLowerCase().startsWith(requested.toLowerCase())
+    );
+    if (candidates.length === 1) {
+      attachSession(pi, ctx, candidates[0]!.sessionId);
+      notify(ctx, `Antigravity: the next turn continues session ${candidates[0]!.sessionId}.`, "info");
+      return;
+    }
+    notify(
+      ctx,
+      candidates.length === 0
+        ? `Antigravity: no session matches "${requested}".`
+        : `Antigravity: "${requested}" matches ${candidates.length} sessions. Pass a longer id.`,
+      "warning"
+    );
+    return;
+  }
+
+  const sessions = await listAgySessions(ctx.cwd);
+  if (sessions.length === 0) {
+    notify(ctx, "Antigravity: no sessions reported for this workspace, so there is nothing to resume.", "warning");
+    return;
+  }
+
+  if (!ctx.hasUI) {
+    // No selector outside the TUI: print the ids so they can be passed back in.
+    const boundId = pendingSessionResume();
+    const lines = sessions.map((session) =>
+      formatAgySession(session, { currentCwd: ctx.cwd, boundSessionId: boundId })
+    );
+    const ids = sessions.map((session) => `  ${session.sessionId}`);
+    notify(
+      ctx,
+      `Antigravity sessions:\n${lines.map((line, index) => `${line}\n${ids[index]}`).join("\n")}\n\n` +
+        "Attach one with /antigravity resume <session-id>.",
+      "info"
+    );
+    return;
+  }
+
+  const bound = pendingSessionResume();
+  const labels = sessions.map((session) => formatAgySession(session, { currentCwd: ctx.cwd, boundSessionId: bound }));
+  const selected = await ctx.ui.select("Resume an Antigravity session", labels);
+  if (selected === undefined) return;
+
+  const index = labels.indexOf(selected);
+  const session: AgySessionSummary | undefined = sessions[index];
+  if (!session) return;
+
+  const target = session.sessionId;
+  if (target === bound) {
+    notify(ctx, `Antigravity: already bound to session ${target}.`, "info");
+    return;
+  }
+  attachSession(pi, ctx, target);
+  notify(ctx, `Antigravity: the next turn continues session ${target}.`, "info");
+}
 
 function formatDetectionReport(
   detection: Awaited<ReturnType<typeof detectAgy>>,
@@ -68,9 +167,12 @@ export function registerAntigravity(pi: ExtensionAPI): void {
   }
 
   pi.registerCommand("antigravity", {
-    description: "Antigravity status; `refresh` re-discovers models (alias: /agy)",
+    description:
+      "Antigravity status; `refresh` re-discovers models; `resume [session-id]` continues an earlier Antigravity session; `detach` starts a new one; `sessions` lists them",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
-      if (args.trim() === "refresh") {
+      const [action = "", ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
+
+      if (action === "refresh") {
         const models = await refreshModels(ctx.cwd);
         registered = registerModelCatalog(pi, models, registered);
         const message =
@@ -82,8 +184,60 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         return;
       }
 
+      if (action === "resume") {
+        await handleResume(pi, rest[0], ctx);
+        return;
+      }
+
+      if (action === "detach") {
+        if (!isPipeArmed()) {
+          notify(ctx, "Antigravity: pipe mode is off. Select an Antigravity model in /model first.", "warning");
+          return;
+        }
+        const was = pendingSessionResume();
+        detachSession(pi);
+        notify(
+          ctx,
+          was
+            ? `Antigravity: detached from session ${was}. The next turn starts a new session.`
+            : "Antigravity: there was no session to detach. The next turn starts a new session.",
+          "info"
+        );
+        return;
+      }
+
+      if (action === "sessions") {
+        const sessions = await listAgySessions(ctx.cwd);
+        const bound = pendingSessionResume();
+        const lines = sessions.map((session) => formatAgySession(session, { currentCwd: ctx.cwd, boundSessionId: bound }));
+        notify(
+          ctx,
+          sessions.length > 0
+            ? `Antigravity sessions (${sessions.length}):\n${lines.join("\n")}`
+            : "Antigravity: no sessions reported for this workspace.",
+          sessions.length > 0 ? "info" : "warning"
+        );
+        return;
+      }
+
       const detection = await detectAgy();
       const report = formatDetectionReport(detection, loadCachedModels() ?? []);
+      const binding = activeBinding(ctx);
+      const next = pendingSessionResume();
+      report.push(
+        `Session: ${
+          next
+            ? `${next}${binding?.model ? ` (${binding.model})` : ""}`
+            : "none — the next turn starts one"
+        }`
+      );
+      if (isForkedSession(ctx)) {
+        report.push(
+          binding
+            ? "Fork: inherited the parent's Antigravity session; this fork starts its own (`/antigravity resume` to attach instead)."
+            : "Fork: starts its own Antigravity session; `/antigravity resume` attaches an existing one."
+        );
+      }
       if (detection.ok) {
         report.push("");
         report.push(
@@ -94,12 +248,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         report.push("");
         report.push("Install the Antigravity CLI and run `agy` once to sign in.");
       }
-      const text = report.join("\n");
-      if (ctx.hasUI) {
-        ctx.ui.notify(text, detection.ok ? "info" : "warning");
-      } else {
-        console.log(text);
-      }
+      notify(ctx, report.join("\n"), detection.ok ? "info" : "warning");
     },
   });
 }
