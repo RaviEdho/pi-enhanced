@@ -163,7 +163,7 @@ Also: `configId: "mode"` exists as a third alias for what `session/set_mode` doe
 | `sessionUpdate` | Payload |
 |---|---|
 | `usage_update` | `{ used, size }` — context window consumption, e.g. `used: 14364, size: 1048576` |
-| `tool_call` / `tool_call_update` | `toolCallId`, `name`, `args`, `kind`, `status`, `title`, `locations`, `rawInput`, `rawOutput` |
+| `tool_call` / `tool_call_update` | `toolCallId`, `name`, `args`, `kind`, `status`, `title`, `locations`, `rawInput`, `rawOutput`, `content` |
 | `agent_message_chunk` | `{ content: { type: "text", text } }` |
 | `agent_thought_chunk` | reasoning text |
 | `session_info_update` | `{ title }` |
@@ -198,6 +198,13 @@ Captured shape:
 Reply: `{"outcome":{"outcome":"selected","optionId":"deny"}}`. A `deny` was honored — the file
 was not written. Note the request carries a ready-made **diff** in `toolCall.content`, so Pi can
 render the change natively in its approval prompt.
+
+> **Field name:** the diff part lives in `content` (ACP `ToolCallContent`), *not* a `diffContent`
+> field — `agy` never emits that name. The diff is present on the initial `tool_call` as well as on
+> `tool_call_update`, and `content` on an update *replaces* the whole array, so a client that keys
+> off the first `tool_call` keeps the preview. `edit_file` itself sends only `Target`/`Replacement`
+> (`Edits: [{Target, Replacement}]` for multiple), which is what the header preview diffs against
+> the file on disk.
 
 **The catch, and it is the most important safety finding here:** whether the client is consulted at
 all is decided by the global `~/.gemini/antigravity-cli/settings.json` `toolPermission` preset. With
@@ -240,20 +247,44 @@ stdio JSON-RPC cannot be used. Accept that under headless, tier and context repo
 
 ## 4. Module layout
 
-Modeled on `tools/subagent/`. New directory, not a rewrite in place:
+Implemented under `tools/antigravity/` (with `/usage` in `ux/usage/antigravity.ts`):
 
 ```text
 tools/antigravity/
-  index.ts        registerTool(antigravity_task); registerCommand("antigravity")
-  detect.ts       locate agy, parse --version, probe `agy acp --help` for ACP support
-  spawn.ts        shared child-process helper: spawn, timeout, stdout/stderr capture
-  acp-client.ts   JSON-RPC: session/new, session/prompt, session/update,
-                  permission request -> approval callback, session/cancel
-  headless.ts     fallback: spawn agy -p --input-format stream-json; parse events
-  events.ts       normalise ACP updates and headless events to one internal shape
-  usage.ts        quota reporting via `agy -p "/usage" --output-format json`
-  catalog.ts      model list via `agy models`; active model via `agy -p "/model"`
-  types.ts        task options, event types, usage types
+  index.ts            registers `antigravity_task`, `/antigravity`, pipe mode, and entry renderers
+  detect.ts           locates `agy`, checks version and `agy acp --help`, reads `~/.gemini/antigravity-cli/settings.json`
+  catalog.ts          discovers models via ACP `session/new`, collapses effort variants, registers virtual models, clamps effort
+  acp-client.ts       minimal JSON-RPC 2.0 stdio transport for `agy acp`
+  acp-session.ts      `Conversation` (multi-turn pipe sessions) and `runTaskAcp` (one-shot delegation)
+  headless.ts         fallback `agy -p --output-format stream-json` runner for `antigravity_task`
+  run.ts              delegation facade choosing ACP or headless fallback
+  tools.ts            `antigravity_task` tool definition and permission-warning confirmation
+  pipe.ts             pipe-mode lifecycle, multi-turn `Conversation` orchestration, `input` hook, telemetry
+  entry-renderer.ts   TUI entry renderers for `antigravity-user`, `antigravity-thinking`, `antigravity-stream`, `antigravity-tool`, `antigravity-turn`
+  thinking-block.ts   live mutable Markdown thinking blocks per reasoning segment (never truncated)
+  stream-block.ts     live mutable Markdown response segments updated in place as `agent_message_chunk` streams
+  tool-components.ts  live mutable `ToolExecutionComponent` per tool call (mutated in place on `tool_call_update`);
+                      headers mirror native Pi colours — tool name in bold `toolTitle`, primary
+                      parameter in `accent`, except shell commands which are bold `toolTitle` like
+                      Pi's `bash` header; extras in `toolOutput`, line range in `warning`. A call that
+                      carries a whole new file body (`write_file`'s `Content`) previews it under the
+                      call line exactly like Pi's `write` renderer, blank line and all, ending in
+                      `... (N more lines, M total, <key> to expand)`; an `edit_file` call previews Pi's
+                      `edit` hunk instead — `Target`/`Replacement` pairs are located in the file on
+                      disk and diffed with Pi's own `generateDiffString` at 4 context lines, so line
+                      numbers, global number width, and the ` ...` skip marker match `edit` exactly, and
+                      the diff is never capped. The result then omits the change so it is never shown
+                      twice. `agy`'s `toolSummary` / `toolAction` intent annotations are dropped: they
+                      describe the call for `agy`'s UI rather than parametrise the tool;
+                      collapsed previews reuse Pi's hint wording — shell-like output keeps the trailing
+                      5 lines under `... (N earlier lines, <key> to expand)`, everything else keeps the
+                      leading 10 under `... (N more lines, <key> to expand)`. No custom middle
+                      `lines omitted` marker, so collapsed and expanded views match native Pi exactly.
+  normalize.ts        strips `run_command`'s timestamp/exit/truncation envelope to raw output + full-output path
+  border-spinner.ts   embedded top-border working spinner during pipe turns, inheriting/clamping border colour
+  loader.ts           widget loader fallback when the editor surface is unavailable
+  live-ui.ts          captures live `TUI` for in-place component repaints
+  types.ts            ACP wire types, tool-call records, detection/task shapes
 ```
 
 `session/new` also reports available modes and config options, which feed Pi's model/effort
@@ -272,25 +303,40 @@ Expose **model family** and **thinking level** as two separate controls. Never s
 `-low`/`-xhigh` variant ids as selectable models; `session/set_config_option` accepts only the base
 id and silently ignores a variant.
 
-### Flow
+### Flows
+
+**One-shot delegation (`antigravity_task`):**
 
 ```text
 antigravity_task({ task, cwd, model?, effort?, signal })
-  -> detect.ts           agy present? authenticated? ACP available?
-  -> acp-client.ts       spawn `agy acp`, initialize, session/new
-  -> apply model / effort via session/set_config_option (validate against configOptions)
-  -> stream session/update
-       agent_message_chunk  -> tool progress output
-       agent_thought_chunk  -> thinking display
-       tool_call(_update)   -> progress line
-       usage_update         -> context/pressure reporting
-       permission req       -> plan-mode gate / ctx.ui.confirm -> response back to agy
-  -> result              -> tool result: response text + usage
+  -> detect.ts           agy present? ACP available? read effective policy
+  -> run.ts              ACP primary (`acp-session.ts:runTaskAcp`), headless fallback (`headless.ts`)
+  -> session/new + session/set_config_option (validated against advertised configOptions)
+  -> stream session/update (text, thought, normalized tool calls, context usage, permission prompts)
+  -> tool result: response text + usage
 ```
 
-Headless fallback mirrors the same `events.ts` shape so the tool's observable behaviour does not
-depend on which transport is active. Under headless, model is chosen with `--model` and effort with
-`--effort`, and tier/context reporting is lost.
+**Pipe mode (selecting `google-antigravity/*` in `/model`):**
+
+```text
+user input -> input hook returns { action: "handled" } (Pi's agent loop never starts)
+  -> pipe.ts             keeps one multi-turn `Conversation` while the same model stays selected;
+                         effort changes reconfigure in place via `session/set_config_option`;
+                         switching to another model closes the conversation
+  -> live transcript:
+       antigravity-user      user prompt bubble
+       antigravity-thinking  appended per reasoning segment, updated in place as `agent_thought_chunk` streams
+       antigravity-stream    appended per response segment, updated in place as `agent_message_chunk` streams
+       antigravity-tool      appended on `tool_call`, mutated in place via `ToolExecutionComponent.updateResult()`
+                             on `tool_call_update` (with `normalize.ts` stripping `run_command` envelopes)
+       antigravity-turn      persisted turn record + summary (TTFT/TPS/tokens); suppressed live when already
+                             streamed via `antigravity-stream`, rendered normally on session resume (`pi -r`)
+  -> border-spinner.ts   embeds a working spinner in the editor's top border for the turn, reusing the
+                         active custom editor (e.g. `PlanModeEditor`) and matching the clamped effort colour
+```
+
+Under headless fallback (`antigravity_task` when `agy acp` is unavailable), model is chosen with
+`--model` and effort with `--effort`, and tier/context/approval reporting is lost.
 
 ## 5. What was removed
 

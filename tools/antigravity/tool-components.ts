@@ -1,0 +1,842 @@
+/**
+ * Live tool-call components for Antigravity pipe-mode turns.
+ *
+ * Native Pi mutates one `ToolExecutionComponent` from "in progress" to its
+ * result. Custom entries cannot be rewritten, but the *component* a renderer
+ * returns can: it is re-rendered for as long as it lives in the transcript. So
+ * this keeps one exported `ToolExecutionComponent` per `toolCallId` and calls
+ * `updateResult()` when ACP reports the settled result — the same mutation the
+ * native flow performs.
+ *
+ * The component needs a `TUI` only for `requestRender()`. One is captured from
+ * `setWidget`'s factory (the only documented way to obtain it); until then a
+ * render-only stub is used so nothing throws.
+ */
+
+import { homedir } from "node:os";
+import { readFileSync } from "node:fs";
+import { isAbsolute, resolve as resolvePath } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { ExtensionContext, ThemeColor, ToolRenderers } from "@earendil-works/pi-coding-agent";
+import {
+  ToolExecutionComponent,
+  formatReadLineRange,
+  generateDiffString,
+  getLanguageFromPath,
+  highlightCode,
+  keyText,
+  renderDiff,
+} from "@earendil-works/pi-coding-agent";
+import { Spacer, Text, getCapabilities, hyperlink, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { activeTui, repaint } from "./live-ui.js";
+import type { ToolCallRecord } from "./types.js";
+
+type Theme = ExtensionContext["ui"]["theme"];
+
+const GLOBAL_THEME_SYMBOL = Symbol.for("@earendil-works/pi-coding-agent:theme");
+
+interface Entry {
+  call: ToolCallRecord;
+  component?: ToolExecutionComponent;
+}
+
+const registry = new Map<string, Entry>();
+
+function keyOf(call: ToolCallRecord): string {
+  return call.id ?? `${call.name}:${call.title}`;
+}
+
+export function isToolCallSettled(call: ToolCallRecord): boolean {
+  const status = call.status?.toLowerCase() ?? "";
+  return status.includes("complet") || status === "failed" || status === "cancelled";
+}
+
+function resultOf(call: ToolCallRecord) {
+  const content: Array<{ type: string; text?: string }> = [];
+  if (call.output?.trim()) content.push({ type: "text", text: call.output });
+  if (call.error?.trim()) content.push({ type: "text", text: call.error });
+  return {
+    content,
+    details: { call },
+    isError: Boolean(call.error) || (call.exitCode !== undefined && call.exitCode !== 0) || call.status === "failed",
+    durationMs: call.durationMs,
+  };
+}
+
+const PREVIEW_LINES = 10;
+const TAIL_PREVIEW_LINES = 5;
+
+/** Header parameter keys, per Antigravity tool family (mixed-case on the wire). */
+const COMMAND_KEYS = ["CommandLine", "command", "cmd"];const QUERY_KEYS = ["Query", "query", "Pattern", "pattern"];
+const URL_KEYS = ["Url", "url", "URL", "uri", "Uri"];
+const PATH_KEYS = [
+  "Path",
+  "path",
+  "file_path",
+  "TargetFile",
+  "AbsolutePath",
+  "DirectoryPath",
+  "directory_path",
+  "Directory",
+  "directory",
+  "dir",
+  "file",
+  "File",
+];
+/** Bulky or noisy arguments that never belong on a one-line header. */
+const HEADER_SKIP_KEYS = new Set([
+  "content",
+  "codecontent",
+  "oldtext",
+  "newtext",
+  "diff",
+  "explanation",
+  "blocking",
+  "waitmsbeforeasync",
+  "targetdirectories",
+  // `agy`'s own intent annotations: injected by a tool decorator and stripped
+  // before the tool runs, so they describe the call rather than parametrise it.
+  "toolsummary",
+  "toolaction",
+]);
+
+/**
+ * New-file body arguments. Pi's `write` renderer previews the content under its
+ * call header, so `write_file` mirrors that instead of printing `(Content=…)`.
+ */
+const CONTENT_KEYS = ["Content", "content"];
+
+/** `edit_file`'s replacement pairs, in either single or `Edits[]` form. */
+const EDIT_TARGET_KEYS = ["Target", "target", "OldText", "oldText"];
+const EDIT_REPLACEMENT_KEYS = ["Replacement", "replacement", "NewText", "newText"];
+
+/** Collapse whitespace and clip long argument values to one header line. */
+function clip(text: string, max = 100): string {
+  const single = text.replace(/\s+/g, " ").trim();
+  return single.length > max ? `${single.slice(0, Math.max(0, max - 1))}…` : single;
+}
+
+function shortenHome(value: string): string {
+  const home = homedir();
+  if (home && (value === home || value.startsWith(`${home}/`) || value.startsWith(`${home}\\`))) {
+    return `~${value.slice(home.length)}`;
+  }
+  return value;
+}
+
+/** Accent + hyperlink path, matching Pi's own `renderToolPath`. */
+function styledPath(rawPath: string, theme: Theme, cwd: string): string {
+  const styled = theme.fg("accent", shortenHome(rawPath));
+  try {
+    if (!getCapabilities().hyperlinks) return styled;
+    const absolute = isAbsolute(rawPath) ? rawPath : resolvePath(cwd, rawPath);
+    return hyperlink(styled, pathToFileURL(absolute).href);
+  } catch {
+    return styled;
+  }
+}
+
+/** Case-insensitive argument lookup; Antigravity mixes `Query`/`query`. */
+function pickArg(args: Record<string, unknown>, keys: readonly string[]): { key: string; value: string } | undefined {
+  for (const key of keys) {
+    const value = args[key];
+    if (typeof value === "string" && value.trim()) return { key, value: value.trim() };
+  }
+  const lowered = new Map(Object.entries(args).map(([key, value]) => [key.toLowerCase(), key]));
+  for (const key of keys) {
+    const actual = lowered.get(key.toLowerCase());
+    const value = actual !== undefined ? args[actual] : undefined;
+    if (actual !== undefined && typeof value === "string" && value.trim()) {
+      return { key: actual, value: value.trim() };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The same lookup, but for a body argument whose value must stay unsplit: unlike
+ * {@link pickArg} this trims only the surrounding whitespace, so a multi-line
+ * file body reaches the preview with its own lines and indentation intact.
+ */
+function pickRawArg(
+  args: Record<string, unknown>,
+  keys: readonly string[]
+): { key: string; value: string } | undefined {
+  const lookup = (key: string) => {
+    const value = args[key];
+    return typeof value === "string" && value.trim() ? value : undefined;
+  };
+  for (const key of keys) {
+    const value = lookup(key);
+    if (value !== undefined) return { key, value };
+  }
+  const lowered = new Map(Object.keys(args).map((key) => [key.toLowerCase(), key]));
+  for (const key of keys) {
+    const actual = lowered.get(key.toLowerCase());
+    const value = actual !== undefined ? lookup(actual) : undefined;
+    if (actual !== undefined && value !== undefined) return { key: actual, value };
+  }
+  return undefined;
+}
+
+/** `:12-30` / `:12` in warning colour, like the native read tool's line range. */
+function styledLineRange(
+  call: ToolCallRecord,
+  theme: Theme
+): { text: string; keys: string[] } {
+  const args = call.args ?? {};
+  const numberOf = (...keys: string[]): { key: string; value: number } | undefined => {
+    for (const key of keys) {
+      const value = args[key];
+      const parsed = typeof value === "string" ? Number(value) : value;
+      if (typeof parsed === "number" && Number.isFinite(parsed)) return { key, value: parsed };
+    }
+    return undefined;
+  };
+
+  const start = numberOf("StartLine", "startLine", "start_line");
+  const end = numberOf("EndLine", "endLine", "end_line");
+  if (start) {
+    const keys = [start.key, ...(end ? [end.key] : [])];
+    const range = end && end.value >= start.value ? `:${start.value}-${end.value}` : `:${start.value}`;
+    return { text: theme.fg("warning", range), keys };
+  }
+
+  const offset = numberOf("offset", "Offset");
+  const limit = numberOf("limit", "Limit");
+  if (!offset && !limit) return { text: "", keys: [] };
+  const range = formatReadLineRange(offset?.value ?? null, limit?.value ?? null);
+  return {
+    text: range ? theme.fg("warning", range) : "",
+    keys: [offset?.key, limit?.key].filter((key): key is string => Boolean(key)),
+  };
+}
+
+/** `edit_file` replacement keys, consumed by the diff preview instead. */
+function isEditReplacementKey(key: string): boolean {
+  const lowered = key.toLowerCase();
+  return (
+    lowered === "edits" ||
+    EDIT_TARGET_KEYS.some((candidate) => lowered === candidate.toLowerCase()) ||
+    EDIT_REPLACEMENT_KEYS.some((candidate) => lowered === candidate.toLowerCase())
+  );
+}
+
+/**
+ * The replacement pairs an `edit_file` call carries: either a single
+ * `Target`/`Replacement` pair or the `Edits: [{Target, Replacement}, …]` array.
+ * ACP delivers these JSON-encoded, so quoted strings are decoded here.
+ */
+function editReplacements(args: Record<string, unknown>): Array<{ oldText: string; newText: string }> {
+  const decode = (value: unknown): unknown => {
+    if (typeof value !== "string") return value;
+    const trimmed = value.trim();
+    if (!/^[[{"]/.test(trimmed)) return value;
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return value;
+    }
+  };
+  const pairs: Array<{ oldText: string; newText: string }> = [];
+  const push = (oldText: unknown, newText: unknown) => {
+    if (typeof oldText === "string" && typeof newText === "string") {
+      pairs.push({ oldText, newText });
+    }
+  };
+  const edits = decode(args.Edits ?? args.edits);
+  if (Array.isArray(edits)) {
+    for (const edit of edits) {
+      if (!edit || typeof edit !== "object") continue;
+      const entry = edit as Record<string, unknown>;
+      push(
+        entry.Target ?? entry.target ?? entry.OldText ?? entry.oldText,
+        entry.Replacement ?? entry.replacement ?? entry.NewText ?? entry.newText
+      );
+    }
+    return pairs;
+  }
+  push(pickRawArg(args, EDIT_TARGET_KEYS)?.value, pickRawArg(args, EDIT_REPLACEMENT_KEYS)?.value);
+  return pairs;
+}
+
+/**
+ * Pi's `edit` renders a real hunk diff computed against the file on disk, and does
+ * not cap it. Antigravity only sends the `Target`/`Replacement` pairs, so the
+ * surrounding context lines have to come from the file itself: locate each
+ * target, then diff that region with Pi's own `generateDiffString` at the same
+ * 4-line context, so line numbers, the global number width, and the ` ...` skip
+ * marker read exactly like Pi's `edit`.
+ */
+function formatEditPreview(
+  path: string | undefined,
+  pairs: Array<{ oldText: string; newText: string }>,
+  cwd: string,
+  theme: Theme
+): string | undefined {
+  if (!path || pairs.length === 0) return undefined;
+  const absolute = isAbsolute(path) ? path : resolvePath(cwd, path);
+  let content: string | undefined;
+  try {
+    content = readFileSync(absolute, "utf-8");
+  } catch {
+    content = undefined;
+  }
+  if (content === undefined) {
+    // The file may be unreadable from here; a plain target/replacement diff still
+    // shows what is changing, just without file line numbers.
+    const fallback = pairs.map(({ oldText, newText }) => generateDiffString(oldText, newText).diff).filter(Boolean).join("\n");
+    return fallback ? formatDiffText(fallback, path, theme) : undefined;
+  }
+  const lines = content.split("\n");
+  // Pi pads every line number to the width of the file's last line, across all
+  // hunks, so columns stay aligned.
+  const width = String(lines.length).length;
+  const hunks: string[] = [];
+  for (const { oldText, newText } of pairs) {
+    const target = oldText.replace(/\s+$/, "");
+    const targetLines = target.split("\n").length;
+    const at = lines.findIndex((_, start) => {
+      const slice = lines.slice(start, start + targetLines).join("\n").replace(/\s+$/, "");
+      return slice === target;
+    });
+    if (at === -1) {
+      const fallback = generateDiffString(oldText, newText).diff;
+      if (fallback) hunks.push(fallback);
+      continue;
+    }
+    const start = Math.max(0, at - EDIT_CONTEXT_LINES);
+    const end = Math.min(lines.length, at + targetLines + EDIT_CONTEXT_LINES);
+    const head = lines.slice(start, at).join("\n");
+    const tail = lines.slice(at + targetLines, end).join("\n");
+    const region = lines.slice(start, end).join("\n");
+    const replaced = [head, newText.replace(/\s+$/, ""), tail].filter(Boolean).join("\n");
+    const { diff: diffText } = generateDiffString(region, replaced, EDIT_CONTEXT_LINES);
+    if (!diffText) continue;
+    hunks.push(
+      diffText
+        .split("\n")
+        .map((line) => {
+          // `generateDiffString` numbers from 1 within the region; shift to the
+          // file's real 1-based line numbers and its width.
+          const match = /^([-+ ])(\s*)(\d+)(.*)$/.exec(line);
+          if (!match) return line;
+          return `${match[1]}${String(Number(match[3]) + start).padStart(width, " ")}${match[4]}`;
+        })
+        .join("\n")
+    );
+  }
+  if (hunks.length === 0) return undefined;
+  // Pi separates non-adjacent hunks with a bare ` ...` marker in the same column.
+  const skipMarker = ` ${"".padStart(width, " ")} ...`;
+  const joined: string[] = [];
+  for (const hunk of hunks) {
+    if (joined.length > 0 && joined.at(-1) !== skipMarker) joined.push(skipMarker);
+    joined.push(hunk);
+  }
+  return formatDiffText(joined.join("\n"), path, theme);
+}
+
+/** Context lines around a changed hunk, matching Pi's `generateEditDiff`. */
+const EDIT_CONTEXT_LINES = 4;
+
+
+/**
+ * One-line call header in Pi's native tool style: bold `toolTitle` name, the
+ * primary argument in `accent` — or, for shell commands, bold `toolTitle` like
+ * Pi's `bash` header — extra arguments in `toolOutput`, and a read line range
+ * in `warning`.
+ *
+ * Mirrors the built-in renderers (`read`, `bash`, `grep`, `find`), which colour
+ * the parameter separately from the tool name instead of dimming the whole
+ * detail to `muted`. `agy`'s `toolSummary`/`toolAction` intent annotations are
+ * dropped from the header: they describe the call for `agy`'s own UI rather
+ * than parametrise it, and `jsonschema:"-"` keeps them out of the tool schema.
+ *
+ * With `body: true`, a call that carries a whole new file body (`write_file`'s
+ * `Content`) also gets Pi's `write` content preview underneath, blank line and
+ * all — `... (N more lines, M total, <key> to expand)` — and an `edit_file` call
+ * gets Pi's `edit` hunk preview, numbered against the file on disk.
+ */
+export function formatCallHeader(
+  call: ToolCallRecord,
+  theme: Theme,
+  cwd: string,
+  options: {
+    expanded?: boolean;
+    body?: boolean;
+    keyText?: (id: "app.tools.expand") => string;
+  } = {}
+): string {
+  const name = clip(call.name || "tool", 40);
+  const header = theme.fg("toolTitle", theme.bold(name));
+  const args = call.args ?? {};
+  const kind = (call.kind ?? "").toLowerCase();
+
+  const command = pickArg(args, COMMAND_KEYS);
+  const query = pickArg(args, QUERY_KEYS);
+  const urlArg = pickArg(args, URL_KEYS);
+  const pathArg = pickArg(args, PATH_KEYS);
+
+  let consumedKey: string | undefined;
+  let consumedPathKey: string | undefined;
+  let inPathText = "";
+  let primary: string | undefined;
+  let primaryStyled: string | undefined;
+  let isPathPrimary = false;
+
+  if (kind === "execute") {
+    consumedKey = command?.key;
+    primary = command?.value ?? call.title;
+  } else if (query) {
+    consumedKey = query.key;
+    primary = query.value;
+    // Native `grep`/`find` put the scope after the pattern: `<pattern> in <path>`.
+    if (pathArg) {
+      consumedPathKey = pathArg.key;
+      inPathText = theme.fg("toolOutput", ` in ${shortenHome(pathArg.value)}`);
+    }
+  } else if (urlArg) {
+    consumedKey = urlArg.key;
+    primary = urlArg.value;
+  } else if (pathArg) {
+    consumedKey = pathArg.key;
+    primary = pathArg.value;
+    isPathPrimary = true;
+  } else if (command) {
+    consumedKey = command.key;
+    primary = command.value;
+  } else {
+    primary = call.diff?.path ?? call.title;
+    isPathPrimary = Boolean(call.diff?.path);
+  }
+
+  if (primary) {
+    const shown = clip(primary, 100);
+    // Paths keep the native `read`/`ls` accent styling. A shell command matches
+    // Pi's `bash` header exactly (`$ <command>`): bold `toolTitle`, not accent.
+    primaryStyled = isPathPrimary
+      ? styledPath(shown, theme, cwd)
+      : kind === "execute"
+        ? theme.fg("toolTitle", theme.bold(shown))
+        : theme.fg("accent", shown);
+  }
+
+  // Extra scalar arguments, native style: ` (limit 20)` in toolOutput.
+  const range = isPathPrimary ? styledLineRange(call, theme) : { text: "", keys: [] };
+  const consumed = new Set<string>([range.keys, consumedKey, consumedPathKey].flat().filter(Boolean) as string[]);
+  const extras: string[] = [];
+  for (const [key, value] of Object.entries(args)) {
+    if (consumed.has(key)) continue;
+    if (HEADER_SKIP_KEYS.has(key.toLowerCase())) continue;
+    // Rendered as the diff preview under the call line, not as `key=value`.
+    if (isEditReplacementKey(key)) continue;
+    if (key === "Cwd" || key === "cwd") {
+      if (typeof value === "string" && value.trim() && value !== cwd) {
+        extras.push(`${key} ${shortenHome(value)}`);
+      }
+      continue;
+    }
+    if (typeof value === "boolean") {
+      if (value) extras.push(`${key}=true`);
+      continue;
+    }
+    if (typeof value === "number" && Number.isFinite(value)) {
+      extras.push(`${key}=${value}`);
+      continue;
+    }
+    if (typeof value === "string" && value.trim() && value.length <= 40) {
+      extras.push(`${key}=${clip(value, 40)}`);
+    }
+  }
+  const extraText = extras.length > 0 ? theme.fg("toolOutput", ` (${extras.join(", ")})`) : "";
+
+  const line = primaryStyled
+    ? `${header} ${primaryStyled}${range.text}${inPathText}${extraText}`
+    : `${header}${extraText}`;
+  if (!options.body) return line;
+  // Pi's `write` renderer prints the new body under the call line, separated by
+  // a blank line, so a large write reads the same in both harnesses.
+  const body = pickRawArg(args, CONTENT_KEYS);
+  if (body) {
+    const preview = formatNewText(body.value, pathArg?.value ?? call.diff?.path, options.expanded ?? false, theme, options.keyText);
+    return preview ? `${line}\n\n${preview}` : line;
+  }
+  // Pi's `edit` renderer likewise shows the changed hunks under the call line.
+  const editPreview = formatEditPreview(pathArg?.value ?? call.diff?.path, editReplacements(args), cwd, theme);
+  return editPreview ? `${line}\n\n${editPreview}` : line;
+}
+
+/**
+ * True when the call header already previewed the change, so the result must not
+ * repeat it: `write_file`'s `Content` body, or an `edit_file` replacement pair.
+ * Pi's own `write`/`edit` results likewise stay empty on success.
+ */
+function changeShownInHeader(call: ToolCallRecord): boolean {
+  const args = call.args ?? {};
+  return pickRawArg(args, CONTENT_KEYS) !== undefined || editReplacements(args).length > 0;
+}
+
+export function sanitizeToolText(raw: string): string {
+  return stripTerminalSequences(raw)
+    .replace(/\r/g, "")
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFF9-\uFFFB]/g, "")
+    .replace(/\t/g, "   ")
+    .replace(/\s+$/, "");
+}
+
+export function styleLines(theme: Theme, color: ThemeColor, text: string): string {
+  return text
+    .split("\n")
+    .map((line) => theme.fg(color, line))
+    .join("\n");
+}
+
+function hasGlobalTheme(): boolean {
+  return Boolean((globalThis as Record<symbol, unknown>)[GLOBAL_THEME_SYMBOL]);
+}
+
+function formatExpandHint(theme: Theme, keyTextFn?: (id: "app.tools.expand") => string): string {
+  try {
+    const key = keyTextFn?.("app.tools.expand") || keyText("app.tools.expand");
+    if (key) return `${theme.fg("dim", key)}${theme.fg("muted", " to expand")}`;
+  } catch {
+    // Fall back when keybindings are unavailable.
+  }
+  return theme.fg("muted", "to expand");
+}
+
+export function formatMoreLinesHint(
+  theme: Theme,
+  remaining: number,
+  label: "more lines" | "earlier lines" | string,
+  keyTextFn?: (id: "app.tools.expand") => string
+): string {
+  return (
+    theme.fg("muted", `... (${remaining} ${label}, `) +
+    formatExpandHint(theme, keyTextFn) +
+    theme.fg("muted", ")")
+  );
+}
+
+/**
+ * Format collapsed/expanded output using base Pi's tool colors (`toolOutput`,
+ * `error`, `muted` + `dim` expand hint) and Pi's native hint wording:
+ * - Shell-like tools keep the trailing 5 lines with
+ *   `... (N earlier lines, <key> to expand)` above them, exactly like Pi's
+ *   `bash` renderer; the final output/exit lines stay visible.
+ * - Other tools keep the leading 10 lines and append
+ *   `... (N more lines, <key> to expand)`, exactly like Pi's `read`/`grep`/
+ *   `find`/`ls` renderers.
+ *   With `total`, the hint also names the full line count
+ *   (`... (N more lines, M total, <key> to expand)`), exactly like Pi's
+ *   `write` renderer's content preview.
+ */
+export function formatStyledPreview(
+  body: string,
+  options: {
+    theme: Theme;
+    color: ThemeColor;
+    expanded: boolean;
+    headTail?: boolean;
+    maxLines?: number;
+    tailLines?: number;
+    total?: boolean;
+    keyText?: (id: "app.tools.expand") => string;
+  }
+): string {
+  const {
+    theme,
+    color,
+    expanded,
+    headTail = false,
+    maxLines = PREVIEW_LINES,
+    tailLines = TAIL_PREVIEW_LINES,
+    total = false,
+  } = options;
+  const clean = sanitizeToolText(body);
+  if (!clean) return "";
+  const lines = clean.split("\n");
+  const styled = (subset: string[]) => subset.map((line) => theme.fg(color, line));
+  const moreLinesHint = (remaining: number) =>
+    total
+      ? formatMoreLinesHint(theme, remaining, `more lines, ${lines.length} total`, options.keyText)
+      : formatMoreLinesHint(theme, remaining, "more lines", options.keyText);
+  if (expanded) return styled(lines).join("\n");
+  if (headTail) {
+    if (lines.length <= tailLines) return styled(lines).join("\n");
+    const hidden = lines.length - tailLines;
+    return [
+      formatMoreLinesHint(theme, hidden, "earlier lines", options.keyText),
+      ...styled(lines.slice(-tailLines)),
+    ].join("\n");
+  }
+  if (lines.length <= maxLines) return styled(lines).join("\n");
+  const shown = lines.slice(0, maxLines);
+  return [...styled(shown), moreLinesHint(lines.length - shown.length)].join("\n");
+}
+
+function formatDiffText(diffText: string, filePath: string | undefined, theme: Theme): string {
+  if (hasGlobalTheme()) {
+    try {
+      return renderDiff(diffText, { filePath });
+    } catch {
+      // Fall back to direct theme token coloring below.
+    }
+  }
+  return diffText
+    .split("\n")
+    .map((line) => {
+      if (line.startsWith("+")) return theme.fg("toolDiffAdded", line);
+      if (line.startsWith("-")) return theme.fg("toolDiffRemoved", line);
+      return theme.fg("toolDiffContext", line);
+    })
+    .join("\n");
+}
+
+function formatNewText(
+  newText: string,
+  filePath: string | undefined,
+  expanded: boolean,
+  theme: Theme,
+  keyTextFn?: (id: "app.tools.expand") => string
+): string {
+  const clean = sanitizeToolText(newText);
+  if (!clean) return "";
+  const lang = filePath ? getLanguageFromPath(filePath) : undefined;
+  let lines: string[] | undefined;
+  if (lang && hasGlobalTheme()) {
+    try {
+      lines = highlightCode(clean, lang);
+    } catch {
+      lines = undefined;
+    }
+  }
+  if (!lines) {
+    return formatStyledPreview(clean, {
+      theme,
+      color: "toolOutput",
+      expanded,
+      total: true,
+      keyText: keyTextFn,
+    });
+  }
+  if (expanded || lines.length <= PREVIEW_LINES) {
+    return lines.join("\n");
+  }
+  const shown = lines.slice(0, PREVIEW_LINES);
+  const remaining = lines.length - shown.length;
+  return [
+    ...shown,
+    // New-file content mirrors Pi's `write` header: `... (N more lines, M total, …)`.
+    formatMoreLinesHint(theme, remaining, `more lines, ${lines.length} total`, keyTextFn),
+  ].join("\n");
+}
+
+function formatCallDiff(
+  diff: NonNullable<ToolCallRecord["diff"]>,
+  expanded: boolean,
+  theme: Theme,
+  keyTextFn?: (id: "app.tools.expand") => string
+): string {
+  if (typeof diff.oldText === "string" && typeof diff.newText === "string") {
+    const { diff: diffText } = generateDiffString(diff.oldText, diff.newText);
+    if (!diffText) return "";
+    return formatDiffText(diffText, diff.path, theme);
+  }
+  if (typeof diff.newText === "string") {
+    return formatNewText(diff.newText, diff.path, expanded, theme, keyTextFn);
+  }
+  return "";
+}
+
+/**
+ * Format a `ToolCallRecord`'s output, diff, error, and truncation notice using
+ * base Pi's tool color tokens (`toolOutput`, `error`, `warning`, `muted`, `dim`,
+ * and `toolDiff*`).
+ */
+export function formatToolRecordResult(
+  call: ToolCallRecord,
+  expanded: boolean,
+  theme: Theme,
+  options: { keyText?: (id: "app.tools.expand") => string; maxOutputChars?: number } = {}
+): string {
+  const sections: string[] = [];
+  let rawOutput = call.output ? sanitizeToolText(call.output) : "";
+  let outputClipped = false;
+  if (options.maxOutputChars !== undefined && rawOutput.length > options.maxOutputChars) {
+    rawOutput = rawOutput.slice(0, options.maxOutputChars).trimEnd();
+    outputClipped = true;
+  }
+  const errorText = call.error ? sanitizeToolText(call.error) : "";
+
+  if (call.diff?.oldText !== undefined && call.diff?.newText !== undefined) {
+    const diffView = formatCallDiff(call.diff, expanded, theme, options.keyText);
+    if (diffView) {
+      sections.push(diffView);
+    } else if (rawOutput) {
+      sections.push(
+        formatStyledPreview(rawOutput, {
+          theme,
+          color: "toolOutput",
+          expanded,
+          headTail: call.kind === "execute",
+          keyText: options.keyText,
+        })
+      );
+    }
+  } else if (rawOutput) {
+    const styled = formatStyledPreview(rawOutput, {
+      theme,
+      color: "toolOutput",
+      expanded,
+      headTail: call.kind === "execute",
+      keyText: options.keyText,
+    });
+    sections.push(outputClipped ? `${styled}${theme.fg("muted", "…")}` : styled);
+  } else if (call.diff?.newText !== undefined && !changeShownInHeader(call)) {
+    // The change is already previewed under the call header (`write_file`'s
+    // `Content`, `edit_file`'s replacement pairs), so repeating it would double
+    // the block.
+    const diffView = formatCallDiff(call.diff, expanded, theme, options.keyText);
+    if (diffView) sections.push(diffView);
+  }
+
+  if (errorText) {
+    sections.push(
+      formatStyledPreview(errorText, {
+        theme,
+        color: "error",
+        expanded,
+        keyText: options.keyText,
+      })
+    );
+  }
+
+  if (call.fullOutputPath) {
+    sections.push(theme.fg("warning", `[Full output: ${call.fullOutputPath}]`));
+  } else if (call.truncated) {
+    sections.push(theme.fg("warning", "[Truncated]"));
+  }
+
+  return sections.filter(Boolean).join("\n");
+}
+
+/**
+ * Renderers for Antigravity's tools. These only draw the content; Pi's
+ * `ToolExecutionComponent` supplies the status-tinted shell, padding, and
+ * expand behaviour.
+ */
+const antigravityRenderers: ToolRenderers = {
+  renderCall: (args: unknown, theme: Theme, context) => {
+    const recordArgs = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+    const call = currentCall(context.toolCallId);
+    const record: ToolCallRecord = call ?? {
+      name: "tool",
+      title: "",
+      kind: undefined,
+      args: recordArgs,
+    };
+    return new Text(
+      formatCallHeader(record, theme, context.cwd ?? process.cwd(), {
+        expanded: context.expanded,
+        body: true,
+        keyText: context.keyText,
+      }),
+      0,
+      0
+    );
+  },
+  renderResult: (result, options, theme, context) => {
+    const details = result.details as { call?: ToolCallRecord } | undefined;
+    const call = details?.call ?? currentCall(context?.toolCallId);
+    if (call) {
+      const rendered = formatToolRecordResult(call, options.expanded, theme, {
+        keyText: context?.keyText,
+      });
+      return new Text(rendered, 0, 0);
+    }
+    const raw = result.content
+      .filter((part): part is { type: "text"; text: string } => part.type === "text" && Boolean(part.text))
+      .map((part) => part.text)
+      .join("\n");
+    if (!raw.trim()) return new Text("", 0, 0);
+    return new Text(
+      formatStyledPreview(raw, {
+        theme,
+        color: context?.isError ? "error" : "toolOutput",
+        expanded: options.expanded,
+        keyText: context?.keyText,
+      }),
+      0,
+      0
+    );
+  },
+};
+
+/** The record currently being rendered, for `renderCall`. */
+function currentCall(toolCallId: string | undefined): ToolCallRecord | undefined {
+  if (!toolCallId) return undefined;
+  for (const entry of registry.values()) {
+    if ((entry.call.id ?? "") === toolCallId) return entry.call;
+  }
+  return undefined;
+}
+
+/** Build the component for a tool call, marked as started. */
+function build(call: ToolCallRecord): ToolExecutionComponent {
+  const component = new ToolExecutionComponent(
+    call.name,
+    call.id ?? "",
+    call.args ?? {},
+    undefined,
+    antigravityRenderers,
+    activeTui(),
+    process.cwd()
+  );
+  component.markExecutionStarted();
+  component.setArgsComplete();
+  // Pi's tool component opens with its own Spacer(1). Custom entries already get
+  // one from the host, so that would double the gap between tool blocks.
+  const [first] = component.children;
+  if (first instanceof Spacer) component.removeChild(first);
+  return component;
+}
+
+/**
+ * Register or update a call. Called from the ACP notification handler twice:
+ * on `tool_call` (pending) and on `tool_call_update` (settled).
+ */
+export function trackToolCall(call: ToolCallRecord, settled: boolean): void {
+  const key = keyOf(call);
+  const entry = registry.get(key) ?? { call };
+  entry.call = call;
+  registry.set(key, entry);
+  if (settled && entry.component) {
+    entry.component.updateResult(resultOf(call), false);
+    repaint();
+  }
+}
+
+/** Renderer for the `antigravity-tool` entry: the live component, once. */
+export function renderToolEntry(call: ToolCallRecord, expanded: boolean, _theme: Theme): ToolExecutionComponent {
+  const key = keyOf(call);
+  const entry = registry.get(key) ?? { call };
+  entry.call = call;
+  registry.set(key, entry);
+  if (!entry.component) {
+    entry.component = build(call);
+    // A call that was already settled before its first render shows its result
+    // immediately.
+    if (isToolCallSettled(call)) {
+      entry.component.updateResult(resultOf(call), false);
+    }
+  }
+  entry.component.setExpanded(expanded);
+  return entry.component;
+}
+
+/** Drop all live components (session reset). */
+export function clearToolComponents(): void {
+  registry.clear();
+}

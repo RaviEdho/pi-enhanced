@@ -6,11 +6,17 @@
  * Entries are append-only and never enter LLM context.
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { formatTurnSummary, type TurnSummary } from "../../ux/timer/index.js";
 import type { PipeTurnEntry } from "./pipe.js";
+import type { ToolCallRecord } from "./types.js";
+import { formatCallHeader, formatToolRecordResult, renderToolEntry, styleLines } from "./tool-components.js";
+import { renderThinkingEntry } from "./thinking-block.js";
+import { isLiveStreamedTurn, isLiveStreamTextOnly, renderStreamEntry } from "./stream-block.js";
+
+type Theme = ExtensionContext["ui"]["theme"];
 
 /**
  * Turn telemetry in the same shape as Pi-enhanced's settled-run summary:
@@ -42,26 +48,29 @@ export function buildSummary(entry: PipeTurnEntry): TurnSummary {
 }
 
 /** Body of a pipe-mode entry, shown expanded. */
-function body(entry: PipeTurnEntry): Container {
+function body(entry: PipeTurnEntry, theme: Theme): Container {
   const container = new Container();
   if (entry.tools && entry.tools.length > 0) {
     const names = [...new Set(entry.tools.map((tool) => tool.name))];
     container.addChild(
-      new Text(`Tools: ${names.join(", ")} (${entry.tools.length} ${entry.tools.length === 1 ? "call" : "calls"})`)
+      new Text(
+        `${theme.fg("toolTitle", theme.bold("Tools:"))} ${theme.fg(
+          "muted",
+          `${names.join(", ")} (${entry.tools.length} ${entry.tools.length === 1 ? "call" : "calls"})`
+        )}`,
+        1,
+        0
+      )
     );
     for (const tool of entry.tools) {
-      container.addChild(new Text(`  · ${tool.title || tool.name}`));
-      if (tool.output) {
-        const output = tool.output.length > 600 ? `${tool.output.slice(0, 600)}…` : tool.output;
-        container.addChild(new Text(output.trim()));
+      container.addChild(
+        new Text(`${theme.fg("muted", "  · ")}${formatCallHeader(tool, theme, process.cwd())}`, 1, 0)
+      );
+      const formatted = formatToolRecordResult(tool, true, theme, { maxOutputChars: 600 });
+      if (formatted) {
+        container.addChild(new Text(formatted, 1, 0));
       }
     }
-    container.addChild(new Spacer(1));
-  }
-  if (entry.thought) {
-    container.addChild(new Text("Thinking:"));
-    container.addChild(new Text(entry.thought.trim()));
-    container.addChild(new Spacer(1));
   }
   return container;
 }
@@ -86,30 +95,64 @@ export function registerPipeRenderer(pi: ExtensionAPI): void {
     );
   });
 
+  // Reasoning streamed by the agent, one live segment per reasoning run.
+  pi.registerEntryRenderer("antigravity-thinking", (entry, { expanded }, theme) => {
+    const data = (entry.data ?? {}) as { segmentId?: string; turnId?: string };
+    return renderThinkingEntry(expanded, theme, data.segmentId ?? data.turnId);
+  });
+
+  // Live streaming assistant response segment, updated in place as chunks arrive.
+  pi.registerEntryRenderer("antigravity-stream", (entry, { expanded }, theme) => {
+    const data = (entry.data ?? {}) as { segmentId?: string };
+    return renderStreamEntry(data.segmentId, expanded, theme);
+  });
+
+  // One entry per tool call, appended on tool_call and updated in place when
+  // tool_call_update arrives so the transcript shows activity live during the turn.
+  pi.registerEntryRenderer("antigravity-tool", (entry, { expanded }, theme) => {
+    const data = entry.data as { call?: ToolCallRecord };
+    if (!data.call) return undefined;
+    // Live component: it is mutated to its result in place when the call settles.
+    return renderToolEntry(data.call, expanded, theme);
+  });
+
   // Antigravity's answer: plain Markdown like a native assistant message.
+  // When the turn was already streamed live via `antigravity-stream`, return
+  // `undefined` so the host adds neither duplicate text nor an extra Spacer;
+  // when text streamed before a trailing tool call, render only the summary /
+  // error at the bottom; on session resume (`pi -r`), live blocks are empty and
+  // this renders the persisted answer + summary normally.
   pi.registerEntryRenderer("antigravity-turn", (entry, { expanded }, theme) => {
     const data = entry.data as PipeTurnEntry;
+    if (isLiveStreamedTurn(data.liveTurnId)) return undefined;
+
+    if (isLiveStreamTextOnly(data.liveTurnId)) {
+      const summaryLine = formatTurnSummary(buildSummary(data));
+      if (!summaryLine && !data.error) return undefined;
+      const container = new Container();
+      if (summaryLine) {
+        container.addChild(new Text(theme.fg("dim", summaryLine), 1, 0));
+      }
+      if (data.error) {
+        if (summaryLine) container.addChild(new Spacer(1));
+        container.addChild(new Text(styleLines(theme, "error", data.error), 1, 0));
+      }
+      return container;
+    }
 
     if (data.error && !data.text) {
-      const box = new Box(1, 1, (text) => text);
-      box.addChild(new Text(data.error, 0, 0));
-      return box;
+      return new Text(styleLines(theme, "error", data.error), 1, 0);
     }
 
     const container = new Container();
     container.addChild(new Markdown(data.text.trim() || "(no response)", 1, 0, getMarkdownTheme()));
 
     if (expanded) {
-      const extra = body(data);
+      const extra = body(data, theme);
       if (extra.children.length > 0) {
         container.addChild(new Spacer(1));
         for (const child of extra.children) container.addChild(child);
       }
-    } else if (data.tools && data.tools.length > 0) {
-      const names = [...new Set(data.tools.map((tool) => tool.name))];
-      container.addChild(
-        new Text(`Tools: ${names.join(", ")} (${data.tools.length} ${data.tools.length === 1 ? "call" : "calls"})`)
-      );
     }
 
     // Same dim/faded styling as Pi's own settled-run turn summary.
@@ -122,7 +165,10 @@ export function registerPipeRenderer(pi: ExtensionAPI): void {
       container.addChild(new Text(theme.fg("dim", summaryLine), 1, 0));
     }
 
-    if (data.error && data.text) container.addChild(new Text(data.error));
+    if (data.error && data.text) {
+      container.addChild(new Spacer(1));
+      container.addChild(new Text(styleLines(theme, "error", data.error), 1, 0));
+    }
 
     return container;
   });

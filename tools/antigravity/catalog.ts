@@ -175,17 +175,44 @@ export function isAgyModel(model: { provider?: string } | undefined): boolean {
   return model?.provider === AGY_PROVIDER_ID;
 }
 
+/**
+ * Clamp a requested thinking level to one this model actually offers.
+ *
+ * Pi can hold a level the model does not advertise (for example `max` on a
+ * model whose catalog stops at `xhigh`). Both the color and the value sent to
+ * `agy` must use the same clamped level, or the spinner would show one tier
+ * while the agent runs at another.
+ */
+export function clampEffort(
+  level: string | undefined,
+  efforts: readonly AgyEffort[] | undefined
+): AgyEffort | undefined {
+  if (!efforts || efforts.length === 0) return undefined;
+  if (level && efforts.includes(level as AgyEffort)) return level as AgyEffort;
+  if (!level) return undefined;
+  // Nearest supported level at or below the request, else the highest offered.
+  const order = EFFORT_ORDER;
+  const requested = order.indexOf(level as AgyEffort);
+  if (requested >= 0) {
+    for (let i = requested; i >= 0; i -= 1) {
+      const candidate = order[i]!;
+      if (efforts.includes(candidate)) return candidate;
+    }
+  }
+  for (let i = order.length - 1; i >= 0; i -= 1) {
+    const candidate = order[i]!;
+    if (efforts.includes(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 /** Map the agent's two axes from a selectable model plus Pi's thinking level. */
 export function toAgentConfig(
   entry: AgyModelEntry | undefined,
   thinkingLevel?: string
 ): { model?: string; effort?: string } {
   if (!entry) return {};
-  const effort =
-    thinkingLevel && entry.efforts.includes(thinkingLevel as AgyEffort)
-      ? thinkingLevel
-      : undefined;
-  return { model: entry.id, effort };
+  return { model: entry.id, effort: clampEffort(thinkingLevel, entry.efforts) };
 }
 
 /**

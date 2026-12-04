@@ -76,8 +76,12 @@ export interface SessionUpdate {
   /** usage_update */
   used?: number;
   size?: number;
-  /** agent_message_chunk / agent_thought_chunk */
-  content?: { type?: string; text?: string };
+  /**
+   * `agent_message_chunk` / `agent_thought_chunk`: `{ type: "text", text }`.
+   * `tool_call` / `tool_call_update`: an array of `ToolCallContent` parts, whose
+   * `diff` entries carry the edited file (`path`, optional `oldText`, `newText`).
+   */
+  content?: SessionContent | SessionContent[];
   /** tool_call / tool_call_update */
   toolCallId?: string;
   name?: string;
@@ -86,7 +90,47 @@ export interface SessionUpdate {
   kind?: string;
   title?: string;
   locations?: Array<{ path?: string }>;
-  rawOutput?: { output?: string } & Record<string, unknown>;
+  rawOutput?: { output?: string; exit_code?: number; exitCode?: number } & Record<string, unknown>;
+  /**
+   * Diff parts for edit/write calls. ACP names this `content`; `diffContent` is
+   * tolerated as a legacy alias so a harness that sends either is understood.
+   */
+  diffContent?: SessionContent[];
+  error?: { type?: string; message?: string };
+}
+
+/** One `ContentBlock` / `ToolCallContent` entry, covering text and file diffs. */
+export interface SessionContent {
+  type?: string;
+  text?: string;
+  path?: string;
+  oldText?: string;
+  newText?: string;
+}
+
+/** One tool invocation observed during an ACP turn. */
+export interface ToolCallRecord {
+  id?: string;
+  /** Canonical agent tool name, e.g. `run_command`. */
+  name: string;
+  /** `execute` | `edit` | `read` | …; drives the header format. */
+  kind?: string;
+  /** Human title from the agent, e.g. the command line or file path. */
+  title: string;
+  args?: Record<string, unknown>;
+  status?: string;
+  output?: string;
+  exitCode?: number;
+  /** Diff payload for edit calls, when the agent supplies one.
+   *  Note: ACP typically sends only `newText` (not `oldText`), so line counts
+   *  are omitted unless a true diff can be computed. */
+  diff?: { path?: string; oldText?: string; newText?: string };
+  error?: string;
+  /** Antigravity spilled the full output to a file in its own workspace. */
+  truncated?: boolean;
+  fullOutputPath?: string;
+  /** Milliseconds between the call starting and completing. */
+  durationMs?: number;
 }
 
 export interface PermissionOption {
@@ -153,7 +197,7 @@ export interface AntigravityProgress {
   /** Cumulative reasoning text, when the model emits it. */
   thought: string;
   /** Completed tool calls, in order. */
-  tools: Array<{ name: string; title: string; output?: string }>;
+  tools: ToolCallRecord[];
   /** Context window consumption, when reported. */
   context?: { used: number; size: number };
 }
@@ -161,7 +205,7 @@ export interface AntigravityProgress {
 export interface AntigravityTaskResult {
   text: string;
   thought: string;
-  tools: Array<{ name: string; title: string; output?: string }>;
+  tools: ToolCallRecord[];
   usage?: PromptUsage;
   stopReason?: string;
   sessionId?: string;

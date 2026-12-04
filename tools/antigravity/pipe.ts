@@ -13,21 +13,37 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { openConversation, PROMPT_TIMEOUT_FLOOR_MS, type Conversation } from "./acp-session.js";
-import { AGY_PROVIDER_ID, isAgyModel, loadCachedModels, toAgentConfig, type AgyModelEntry } from "./catalog.js";
+import {
+  AGY_PROVIDER_ID, clampEffort, isAgyModel, loadCachedModels, toAgentConfig, type AgyModelEntry,
+} from "./catalog.js";
 import { detectAgy } from "./detect.js";
 import { PipeLoader } from "./loader.js";
 import { clearExternalTurnStats, recordExternalTurn } from "../../ux/usage/external-stats.js";
-import type { AgyDetection } from "./types.js";
+import { clearToolComponents, isToolCallSettled, trackToolCall } from "./tool-components.js";
+import { ensureTuiProbed, setUiContext } from "./live-ui.js";
+import { hideBorderSpinner, showBorderSpinner } from "./border-spinner.js";
+import { flushThinking, setThinking, resetThinking } from "./thinking-block.js";
+import {
+  clearStreamBlocks,
+  finalizeStreamTurn,
+  flushStreamSegment,
+  markStreamTextRendered,
+  updateStreamSegment,
+} from "./stream-block.js";
+import { formatTurnSummary } from "../../ux/timer/index.js";
+import { buildSummary } from "./entry-renderer.js";
+import type { AgyDetection, ToolCallRecord } from "./types.js";
 
 export const PIPE_ENTRY_TYPE = "antigravity-turn";
 export const PIPE_USER_ENTRY_TYPE = "antigravity-user";
+export const STREAM_ENTRY_TYPE = "antigravity-stream";
 const LOADER_KEY = "antigravity-working";
 
 export interface PipeTurnEntry {
   prompt: string;
   text: string;
   thought?: string;
-  tools?: Array<{ name: string; title: string; output?: string }>;
+  tools?: ToolCallRecord[];
   model?: string;
   tier?: { name?: string; id?: string };
   usage?: { inputTokens?: number; outputTokens?: number; thoughtTokens?: number; totalTokens?: number };
@@ -37,11 +53,15 @@ export interface PipeTurnEntry {
   ttftMs?: number;
   /** Milliseconds spanned by streamed output, for throughput. */
   decodeMs?: number;
+  /** Live turn identifier used to avoid duplicating streamed blocks in the active session. */
+  liveTurnId?: string;
   error?: string;
 }
 
 interface PipeState {
   armed: boolean;
+  /** Clamped effort the live conversation was configured with. */
+  conversationEffort?: string;
   conversation?: Conversation;
   /** Id of the model the live conversation was configured with. */
   conversationModelId?: string;
@@ -63,6 +83,16 @@ export function isPipeArmed(): boolean {
   return state.armed;
 }
 
+/**
+ * The thinking level the currently running turn was configured with, clamped to
+ * what the model offers. Only defined while a turn is actively running — once
+ * idle, callers should follow live `ctx.thinkingLevel` (clamped) so `/thinking`
+ * and Shift+Tab immediately update the editor border colour.
+ */
+export function currentPipeEffort(): string | undefined {
+  return state.running ? state.conversationEffort : undefined;
+}
+
 function lookupModel(model: Model<Api> | undefined): AgyModelEntry | undefined {
   if (!model) return undefined;
   return loadCachedModels()?.find((entry) => entry.id === model.id);
@@ -72,6 +102,7 @@ async function closeConversation(): Promise<void> {
   const current = state.conversation;
   state.conversation = undefined;
   state.conversationModelId = undefined;
+  state.conversationEffort = undefined;
   current?.close();
 }
 
@@ -92,6 +123,7 @@ async function ensureConversation(
   // only the effort changed, so effort switches keep the conversation.
   if (state.conversation && state.conversationModelId === entry.id) {
     try {
+      state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
       await state.conversation.configure(toAgentConfig(entry, ctx.thinkingLevel));
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
@@ -106,8 +138,52 @@ async function ensureConversation(
   }
   state.conversation = conversation;
   state.conversationModelId = entry.id;
+  state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
 
   return { conversation };
+}
+
+export const TOOL_ENTRY_TYPE = "antigravity-tool";
+export const THINKING_ENTRY_TYPE = "antigravity-thinking";
+
+/** Tool calls already written to the transcript in the current turn. */
+let emittedToolCalls = new Set<string>();
+
+function toolKey(call: { id?: string; name: string; title: string }): string {
+  return call.id ?? `${call.name}:${call.title}`;
+}
+
+/**
+ * Append one live tool-call entry on first sighting (`tool_call`) and update
+ * its mutable component in place when the settled result (`tool_call_update`)
+ * arrives.
+ */
+function emitToolCalls(
+  pi: ExtensionAPI,
+  calls: ToolCallRecord[],
+  ctx: ExtensionContext
+): void {
+  if (!ctx.hasUI) return;
+  for (const call of calls) {
+    const settled = isToolCallSettled(call);
+    const key = toolKey(call);
+
+    if (!emittedToolCalls.has(key)) {
+      // First sighting: create the box in its pending state and let its live
+      // component be updated in place when the result arrives.
+      emittedToolCalls.add(key);
+      trackToolCall(call, false);
+      try {
+        pi.appendEntry(TOOL_ENTRY_TYPE, { call });
+      } catch {
+        // Transcript rendering is best-effort.
+      }
+      if (settled) trackToolCall(call, true);
+      continue;
+    }
+
+    if (settled) trackToolCall(call, true);
+  }
 }
 
 function reportTurn(pi: ExtensionAPI, entry: PipeTurnEntry, ctx: ExtensionContext): void {
@@ -135,6 +211,38 @@ async function runPipeTurn(
   if (state.running) return;
   state.running = true;
   const startedAt = Date.now();
+  emittedToolCalls = new Set<string>();
+  const turnId = `${startedAt}-${Math.random().toString(36).slice(2, 8)}`;
+  let segmentSeq = 0;
+  let thoughtCursor = 0;
+  let textCursor = 0;
+  let activeThoughtId: string | undefined;
+  let activeThoughtText = "";
+  let activeThoughtEmitted = false;
+  let activeTextId: string | undefined;
+  let activeText = "";
+  let activeTextEmitted = false;
+  let lastEmittedKind: "thought" | "text" | "tool" | undefined;
+  let streamedAnyText = false;
+
+  const closeActiveThought = () => {
+    if (!activeThoughtId) return;
+    flushThinking(activeThoughtId);
+    activeThoughtId = undefined;
+    activeThoughtText = "";
+    activeThoughtEmitted = false;
+  };
+
+  const closeActiveText = () => {
+    if (!activeTextId) return;
+    flushStreamSegment(activeTextId);
+    activeTextId = undefined;
+    activeText = "";
+    activeTextEmitted = false;
+  };
+
+  setUiContext(ctx.ui);
+  ensureTuiProbed(ctx);
 
   // Echo the prompt as its own entry so the transcript reads user → answer,
   // matching native Pi. TUI only; print mode already shows the prompt.
@@ -147,22 +255,24 @@ async function runPipeTurn(
   }
 
   // Pi's built-in spinner is tied to `turn_start`, which never fires here.
-  let loader: PipeLoader | undefined;
+  let usingNativeWorking = false;
   let aborted = false;
   const controller = new AbortController();
   if (ctx.hasUI) {
-    const message = `Antigravity is working…`;
-    ctx.ui.setWidget(
-      LOADER_KEY,
-      (tui, theme) => {
-        loader = new PipeLoader(tui, theme, message, () => {
-          aborted = true;
-          controller.abort();
-        });
-        return loader;
-      },
-      { placement: "aboveEditor" }
-    );
+    // Preferred: spinner embedded in the editor's top border (Pi's own slot),
+    // reached through the documented editor factory.
+    usingNativeWorking = showBorderSpinner(ctx);
+    if (!usingNativeWorking) {
+      ctx.ui.setWidget(
+        LOADER_KEY,
+        (tui, theme) =>
+          new PipeLoader(tui, theme, "Working", () => {
+            aborted = true;
+            controller.abort();
+          }),
+        { placement: "aboveEditor" }
+      );
+    }
   }
 
   try {
@@ -198,15 +308,66 @@ async function runPipeTurn(
       timeoutMs: PROMPT_TIMEOUT_FLOOR_MS,
       signal: controller.signal,
       onProgress: (progress) => {
-        if (!loader) return;
-        const lastTool = progress.tools[progress.tools.length - 1];
-        if (lastTool) {
-          const title = lastTool.title || lastTool.name;
-          loader.setMessage(`Antigravity is working… ${title.length > 60 ? `${title.slice(0, 60)}…` : title}`);
-        } else if (progress.context) {
-          loader.setMessage(
-            `Antigravity is working… ${progress.text.trim().length} chars written`
-          );
+        if (ctx.hasUI) {
+          const thoughtDelta =
+            progress.thought.length > thoughtCursor ? progress.thought.slice(thoughtCursor) : "";
+          thoughtCursor = progress.thought.length;
+
+          const textDelta =
+            progress.text.length > textCursor ? progress.text.slice(textCursor) : "";
+          textCursor = progress.text.length;
+
+          if (thoughtDelta) {
+            closeActiveText();
+            if (!activeThoughtId) {
+              activeThoughtId = `${turnId}:th:${segmentSeq++}`;
+              activeThoughtText = "";
+              activeThoughtEmitted = false;
+              resetThinking(activeThoughtId);
+            }
+            activeThoughtText += thoughtDelta;
+            setThinking(activeThoughtText, activeThoughtId);
+            if (!activeThoughtEmitted && activeThoughtText.trim().length > 0) {
+              activeThoughtEmitted = true;
+              lastEmittedKind = "thought";
+              try {
+                pi.appendEntry(THINKING_ENTRY_TYPE, { segmentId: activeThoughtId });
+              } catch {
+                // Transcript rendering is best-effort.
+              }
+            }
+          }
+
+          if (textDelta) {
+            closeActiveThought();
+            if (!activeTextId) {
+              activeTextId = `${turnId}:txt:${segmentSeq++}`;
+              activeText = "";
+              activeTextEmitted = false;
+            }
+            activeText += textDelta;
+            updateStreamSegment(turnId, activeTextId, activeText);
+            if (!activeTextEmitted && activeText.trim().length > 0) {
+              activeTextEmitted = true;
+              streamedAnyText = true;
+              lastEmittedKind = "text";
+              try {
+                pi.appendEntry(STREAM_ENTRY_TYPE, { turnId, segmentId: activeTextId });
+              } catch {
+                // Transcript rendering is best-effort.
+              }
+            }
+          }
+
+          if (progress.tools.length > 0) {
+            const hasNewTool = progress.tools.some((call) => !emittedToolCalls.has(toolKey(call)));
+            if (hasNewTool) {
+              closeActiveThought();
+              closeActiveText();
+              lastEmittedKind = "tool";
+            }
+            emitToolCalls(pi, progress.tools, ctx);
+          }
         }
       },
       onPermission: async (request) => {
@@ -230,6 +391,9 @@ async function runPipeTurn(
       },
     });
 
+    closeActiveThought();
+    closeActiveText();
+
     // Tally into the footer's external-loop telemetry (Pi records nothing here,
     // because its own agent never ran).
     recordExternalTurn(AGY_PROVIDER_ID, {
@@ -239,38 +403,59 @@ async function runPipeTurn(
       context: turn.context,
     });
 
-    reportTurn(
-      pi,
-      {
-        prompt,
-        text: turn.text,
-        thought: turn.thought || undefined,
-        tools: turn.tools.length > 0 ? turn.tools : undefined,
-        model: conversation.model,
-        tier: conversation.tier,
-        usage: turn.usage,
-        context: turn.context,
-        durationMs: Date.now() - startedAt,
-        ttftMs: turn.ttftMs,
-        decodeMs: turn.decodeMs,
-      },
-      ctx
-    );
+    const turnEntry: PipeTurnEntry = {
+      prompt,
+      text: turn.text,
+      thought: turn.thought || undefined,
+      tools: turn.tools.length > 0 ? turn.tools : undefined,
+      model: conversation.model,
+      tier: conversation.tier,
+      usage: turn.usage,
+      context: turn.context,
+      durationMs: Date.now() - startedAt,
+      ttftMs: turn.ttftMs,
+      decodeMs: turn.decodeMs,
+    };
+
+    if (ctx.hasUI && streamedAnyText) {
+      const summaryLine = formatTurnSummary(buildSummary(turnEntry)) || undefined;
+      if (lastEmittedKind === "text") {
+        if (finalizeStreamTurn(turnId, { summaryLine })) {
+          turnEntry.liveTurnId = turnId;
+        }
+      } else if (markStreamTextRendered(turnId)) {
+        turnEntry.liveTurnId = turnId;
+      }
+    }
+
+    reportTurn(pi, turnEntry, ctx);
   } catch (error) {
+    closeActiveThought();
+    closeActiveText();
     await closeConversation();
-    reportTurn(
-      pi,
-      {
-        prompt,
-        text: "",
-        durationMs: Date.now() - startedAt,
-        error: aborted ? "Cancelled." : error instanceof Error ? error.message : String(error),
-      },
-      ctx
-    );
+    const errorMessage = aborted ? "Cancelled." : error instanceof Error ? error.message : String(error);
+    const errorEntry: PipeTurnEntry = {
+      prompt,
+      text: "",
+      durationMs: Date.now() - startedAt,
+      error: errorMessage,
+    };
+    if (ctx.hasUI && streamedAnyText) {
+      if (lastEmittedKind === "text") {
+        if (finalizeStreamTurn(turnId, { error: errorMessage })) {
+          errorEntry.liveTurnId = turnId;
+        }
+      } else if (markStreamTextRendered(turnId)) {
+        errorEntry.liveTurnId = turnId;
+      }
+    }
+    reportTurn(pi, errorEntry, ctx);
   } finally {
     state.running = false;
-    if (ctx.hasUI) ctx.ui.setWidget(LOADER_KEY, undefined);
+    if (ctx.hasUI) {
+      if (usingNativeWorking) hideBorderSpinner(ctx);
+      else ctx.ui.setWidget(LOADER_KEY, undefined);
+    }
     void aborted;
   }
 }
@@ -297,7 +482,11 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     state.cwd = ctx.cwd;
     state.detection = undefined;
     bypassNotified = false;
+    emittedToolCalls = new Set<string>();
     clearExternalTurnStats(AGY_PROVIDER_ID);
+    clearToolComponents();
+    clearStreamBlocks();
+    resetThinking();
     await closeConversation();
     syncModel(ctx.model);
   });
@@ -307,6 +496,9 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     state.armed = false;
     state.running = false;
     bypassNotified = false;
+    clearToolComponents();
+    clearStreamBlocks();
+    resetThinking();
     clearExternalTurnStats(AGY_PROVIDER_ID);
   });
 

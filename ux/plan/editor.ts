@@ -10,6 +10,8 @@ import {
   type EditorTheme,
   type TUI,
 } from "@earendil-works/pi-tui";
+import { clampEffort, isAgyModel, loadCachedModels } from "../../tools/antigravity/catalog.js";
+import { currentPipeEffort } from "../../tools/antigravity/pipe.js";
 import { PlanModeManager } from "./manager.js";
 
 type EditorStatus = Parameters<CustomEditor["setWorkingStatusIndicator"]>[0];
@@ -42,6 +44,32 @@ function renderTitle(name: string, width: number): string {
   return title && title !== "…" ? ` ${title} ${TRAILING_BORDER}` : "";
 }
 
+function effectiveThinkingLevel(ctx: ExtensionContext | undefined): string {
+  const raw = ctx?.thinkingLevel || "off";
+  if (isAgyModel(ctx?.model)) {
+    const active = currentPipeEffort();
+    if (active) return active;
+    const entry = loadCachedModels()?.find((m) => m.id === ctx?.model?.id);
+    return clampEffort(raw, entry?.efforts) ?? raw;
+  }
+  return raw;
+}
+
+function resolveThinkingBorderColor(level: string): ((s: string) => string) | undefined {
+  const globals = globalThis as Record<symbol, { getThinkingBorderColor?: (lvl: string) => (s: string) => string } | undefined>;
+  const theme =
+    globals[Symbol.for("@earendil-works/pi-coding-agent:theme")] ??
+    globals[Symbol.for("@mariozechner/pi-coding-agent:theme")];
+  if (typeof theme?.getThinkingBorderColor === "function") {
+    try {
+      return theme.getThinkingBorderColor(level);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 /** Preserve Pi's editor controls and spinner, with responsive top-border labels. */
 export class PlanModeEditor extends CustomEditor {
   private _nativeBorderColor?: (s: string) => string;
@@ -62,12 +90,24 @@ export class PlanModeEditor extends CustomEditor {
     this._nativeBorderColor = this.borderColor;
 
     // Dynamically intercept borderColor property so both border drawing
-    // and working status indicator ("⠏ Working (...)") use Plan Mode colors
+    // and working status indicator ("⠏ Working (...)") stay consistent:
+    // - Plan mode uses the Plan Mode palette (clamped for Antigravity models)
+    // - Bash mode (`!…`) keeps Pi's bashMode border color
+    // - Otherwise, compute from the live theme and effective thinking level so
+    //   stale `defaultEditor.borderColor` copies on editor swaps and unclamped
+    //   levels on virtual Antigravity models never produce a wrong/two-tone border.
     Object.defineProperty(this, "borderColor", {
       get: () => {
         if (PlanModeManager.getInstance().isEnabled()) {
-          const thinking = this.ctx?.thinkingLevel || "off";
+          const thinking = effectiveThinkingLevel(this.ctx);
           return (s: string) => PlanModeManager.getInstance().formatPlanText(s, thinking);
+        }
+        if (this.getText().trimStart().startsWith("!")) {
+          return this._nativeBorderColor || ((s: string) => s);
+        }
+        if (this.ctx) {
+          const themed = resolveThinkingBorderColor(effectiveThinkingLevel(this.ctx));
+          if (themed) return themed;
         }
         return this._nativeBorderColor || ((s: string) => s);
       },

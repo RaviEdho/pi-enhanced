@@ -10,19 +10,39 @@
  */
 
 import { AcpClient, AcpError } from "./acp-client.js";
+import { normalizeCommandOutput } from "./normalize.js";
 import type {
   AntigravityProgress,
+  ToolCallRecord,
   AntigravityTaskOptions,
   AntigravityTaskResult,
   ConfigOption,
   PermissionRequest,
   PromptResult,
   PromptUsage,
+  SessionContent,
   SessionNewResult,
   SessionUpdate,
 } from "./types.js";
 
 const INITIALIZE_TIMEOUT_MS = 30_000;
+
+/**
+ * Text of a message/thought chunk. ACP puts a single content block on chunks
+ * and an array of `ToolCallContent` parts on tool calls, so both shapes appear
+ * on the same field.
+ */
+function textContent(content: SessionUpdate["content"]): string {
+  if (!content) return "";
+  if (Array.isArray(content)) return content.map((part) => part?.text ?? "").join("");
+  return content.text ?? "";
+}
+
+/** First `diff` part of a tool call, which carries the edited file's contents. */
+function diffPart(content: SessionUpdate["content"]): SessionContent | undefined {
+  if (!Array.isArray(content)) return undefined;
+  return content.find((part) => part?.type === "diff");
+}
 const HANDSHAKE_TIMEOUT_MS = 30_000;
 export const PROMPT_TIMEOUT_FLOOR_MS = 600_000;
 
@@ -66,7 +86,7 @@ export interface TurnHandlers {
 export interface TurnResult {
   text: string;
   thought: string;
-  tools: Array<{ name: string; title: string; output?: string }>;
+  tools: ToolCallRecord[];
   usage?: PromptUsage;
   stopReason?: string;
   context?: { used: number; size: number };
@@ -156,7 +176,7 @@ export class Conversation {
       firstTokenAt ??= now;
       lastTokenAt = now;
     };
-    const toolIndex = new Map<string, { name: string; title: string; output?: string }>();
+    const toolIndex = new Map<string, ToolCallRecord & { startedAt?: number }>();
     const timeoutMs =
       handlers.timeoutMs && handlers.timeoutMs > 0 ? handlers.timeoutMs : PROMPT_TIMEOUT_FLOOR_MS;
 
@@ -180,31 +200,81 @@ export class Conversation {
           return;
         case "agent_message_chunk":
           markToken();
-          progress.text += update.content?.text ?? "";
+          progress.text += textContent(update.content);
           emit();
           return;
         case "agent_thought_chunk":
           markToken();
-          progress.thought += update.content?.text ?? "";
+          progress.thought += textContent(update.content);
           emit();
           return;
         case "tool_call": {
-          const entry = { name: update.name ?? "tool", title: update.title ?? "" };
+          // The pending call already carries the intended diff (ACP sends it with
+          // the permission request), so an edit previews before it settles.
+          const pendingDiff = diffPart(update.content) ?? update.diffContent?.find((part) => part.type === "diff");
+          const entry: ToolCallRecord & { startedAt?: number } = {
+            id: update.toolCallId,
+            name: update.name ?? "tool",
+            title: update.title ?? "",
+            kind: update.kind,
+            args: update.args,
+            status: update.status,
+            startedAt: Date.now(),
+            diff: pendingDiff
+              ? { path: pendingDiff.path, oldText: pendingDiff.oldText, newText: pendingDiff.newText }
+              : undefined,
+          };
           if (update.toolCallId) toolIndex.set(update.toolCallId, entry);
           progress.tools.push(entry);
           emit();
           return;
         }
         case "tool_call_update": {
-          const output = update.rawOutput?.output;
-          if (output === undefined) return;
           const entry = update.toolCallId ? toolIndex.get(update.toolCallId) : undefined;
-          if (entry) entry.output = output;
-          else {
-            const fallback = { name: update.name ?? "tool", title: update.title ?? "", output };
-            if (update.toolCallId) toolIndex.set(update.toolCallId, fallback);
-            progress.tools.push(fallback);
+          const rawOutput = update.rawOutput?.output;
+          // run_command returns an envelope, not raw stdout. `exit_code` is the
+          // snake_case field the agent actually sends.
+          const normalized =
+            update.name === "run_command" || update.kind === "execute"
+              ? normalizeCommandOutput(rawOutput)
+              : { output: rawOutput ?? "" };
+          const output = normalized.output;
+          const exitCode = update.rawOutput?.exit_code ?? update.rawOutput?.exitCode;
+          const diff = diffPart(update.content) ?? update.diffContent?.find((part) => part.type === "diff");
+          if (output === undefined && diff === undefined && update.error === undefined && entry === undefined) {
+            return;
           }
+          const target: ToolCallRecord & { startedAt?: number } = entry ?? {
+            id: update.toolCallId,
+            name: update.name ?? "tool",
+            title: update.title ?? "",
+            kind: update.kind,
+            args: update.args,
+            startedAt: Date.now(),
+          };
+          if (!entry) {
+            if (update.toolCallId) toolIndex.set(update.toolCallId, target);
+            progress.tools.push(target);
+          }
+          if (update.status) target.status = update.status;
+          if (output !== undefined) target.output = output;
+          if (typeof exitCode === "number") target.exitCode = exitCode;
+          else if ("exitCode" in normalized && typeof normalized.exitCode === "number") {
+            target.exitCode = normalized.exitCode;
+          }
+          if (normalized.truncated) {
+            target.truncated = true;
+            target.fullOutputPath = normalized.fullOutputPath;
+          }
+          if (update.error?.message) target.error = update.error.message;
+          if (diff) {
+            target.diff = {
+              path: diff.path,
+              oldText: diff.oldText,
+              newText: diff.newText,
+            };
+          }
+          if (target.startedAt !== undefined) target.durationMs = Date.now() - target.startedAt;
           emit();
           return;
         }

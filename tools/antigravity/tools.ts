@@ -10,6 +10,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { detectAgy } from "./detect.js";
 import { runAntigravityTask } from "./run.js";
+import { formatStyledPreview } from "./tool-components.js";
 import type { AntigravityEffort, AntigravityProgress, AntigravityTaskResult } from "./types.js";
 
 const AntigravityTaskParametersSchema = Type.Object({
@@ -214,10 +215,43 @@ export function createAntigravityTaskToolDefinition(): ToolDefinition<
         } satisfies AntigravityTaskDetails,
       };
     },
-    renderResult(result, _options, theme) {
-      const text = result.content[0];
-      const body = text && text.type === "text" ? String(text.text) : "";
-      return new Text(theme.fg(result.isError ? "error" : "toolOutput", body), 0, 0);
+    renderCall(args, theme, context) {
+      // Native Pi header shape: bold tool name, the primary parameter in
+      // `accent`, secondary parameters in `toolOutput` (see `read`, `bash`).
+      const params = (args ?? {}) as Record<string, unknown>;
+      const clip = (value: string, max: number): string => {
+        const single = value.replace(/\s+/g, " ").trim();
+        return single.length > max ? `${single.slice(0, max - 1)}…` : single;
+      };
+      const header = theme.fg("toolTitle", theme.bold("antigravity_task"));
+      const extras: string[] = [];
+      if (typeof params.cwd === "string" && params.cwd.trim()) extras.push(`cwd ${params.cwd.trim()}`);
+      if (typeof params.model === "string" && params.model.trim()) extras.push(`model ${params.model.trim()}`);
+      if (typeof params.effort === "string" && params.effort.trim()) extras.push(`effort ${params.effort.trim()}`);
+      if (typeof params.timeoutMs === "number" && params.timeoutMs > 0) {
+        extras.push(`timeout ${Math.round(params.timeoutMs / 1000)}s`);
+      }
+      const suffix = extras.length > 0 ? theme.fg("toolOutput", ` (${extras.join(", ")})`) : "";
+      const task = typeof params.task === "string" ? clip(params.task, 100) : "";
+      if (!task) return new Text(`${header}${suffix}`, 0, 0);
+      return new Text(`${header} ${theme.fg("accent", task)}${suffix}`, 0, 0);
+    },
+    renderResult(result, options, theme, context) {
+      const body = result.content
+        .filter((part): part is { type: "text"; text: string } => part.type === "text" && Boolean(part.text))
+        .map((part) => part.text)
+        .join("\n");
+      if (!body.trim()) return new Text("", 0, 0);
+      return new Text(
+        formatStyledPreview(body, {
+          theme,
+          color: result.isError ? "error" : "toolOutput",
+          expanded: options.expanded || options.isPartial,
+          keyText: context?.keyText,
+        }),
+        0,
+        0
+      );
     },
   };
 }
