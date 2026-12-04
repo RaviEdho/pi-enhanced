@@ -10,11 +10,12 @@ Upstream review checkpoints for the RTK-inspired compressor and FFF-inspired Sco
 
 ### Main subsystems
 
-- **Accounts (`accounts/`)**: `accounts.json` storage, `auth.json` sync, session affinity, token refresh, quota pace balancing, and transparent streaming 429 failover.
+- **Accounts (`accounts/`)**: `accounts.json` storage, `auth.json` sync, session affinity, token refresh, quota pace balancing, and transparent streaming 429/402 failover (OpenKodo policy).
 - **Providers (`providers/`)**:
   - **Command Code**: `https://api.commandcode.ai/provider/v1`, loopback OAuth (`/login commandcode`) or `COMMANDCODE_API_KEY`, dynamic models, Anthropic/OpenAI protocol routing, plan gating/credit bypass, and quota monitoring (`/alpha/billing/credits`).
   - **Kenari**: `https://kenari.id/v1`, loopback OAuth PKCE (`/login kenari`) or `KENARI_API_KEY`, dynamic models/pricing, plan gating (`/api/plans`), prepaid IDR bypass/balance (`/v1/account/balance`), reasoning translation, multi-account failover, and quotas (`/v1/account/quota`).
   - **InferHub**: Experimental consumer-only marketplace integration (`https://api.inferhub.dev/v1`), `/login inferhub` or `INFERHUB_API_KEY`, authenticated key-scoped discovery/cache, explicit text routes, strict reasoning tiers, server-reported total costs, and read-only USDC balance reporting. No management access or automatic credential rotation.
+  - **OpenKodo**: Experimental subscription integration (`https://api.openkodo.dev/v1`), `/login openkodo` or `OPENKODO_API_KEY`, authenticated key-scoped discovery with last-verified cache fallback, exact reasoning tiers (DeepSeek/GLM `off` via thinking-disabled), 429/402-only multi-account failover, and read-only rolling-window usage from `/api/plugin/usage`. No OAuth minting, static catalog, or wallet reporting.
   - **Codex**: Account model discovery and usage reporting; the managed OpenAI ChatGPT provider was retired.
   - **Ollama**: Model discovery and integration.
   - **OpenCode Go**: Native Pi catalog and inference, saved-key failover with session affinity, and read-only `/zen/go/v1/usage` reporting.

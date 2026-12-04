@@ -22,9 +22,11 @@ import { fetchCommandCodeUsage } from "./commandcode.js";
 import { fetchKenariUsage } from "./kenari.js";
 import { fetchTokenHarborUsage } from "./tokenharbor.js";
 import { fetchInferHubUsage } from "./inferhub.js";
+import { fetchOpenKodoUsage } from "./openkodo.js";
 import { getOpenCodeGoEnvAccount, OPENCODE_GO_ID, OPENCODE_GO_NAME } from "../../providers/opencode-go/credentials.js";
 import { fetchOpenCodeGoUsage } from "./opencode-go.js";
 import { USAGE_TTL_MS as INFERHUB_USAGE_TTL_MS } from "../../providers/inferhub/constants.js";
+import { USAGE_TTL_MS as OPENKODO_USAGE_TTL_MS } from "../../providers/openkodo/constants.js";
 import { ALLOWANCE_TTL_MS } from "../../providers/tokenharbor/constants.js";
 import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.js";
 import { fallbackUsageIdentity, usageAccountIdentity } from "./identity.js";
@@ -439,6 +441,29 @@ export async function collectUsageReports(
     })());
   }
 
+  const openKodoSession = options?.currentProvider === "openkodo"
+    ? balancer.getSessionAccount("openkodo", options.sessionId, options.currentModelId) : undefined;
+  const openKodoPromises: Promise<ProviderUsageReport>[] = [];
+  for (const account of store.list("openkodo")) {
+    if (signal?.aborted) break;
+    openKodoPromises.push((async (): Promise<ProviderUsageReport> => {
+      const base = {
+        providerId: "openkodo", providerName: "OpenKodo", accountId: account.id,
+        accountEmail: usageAccountIdentity(account), isSessionAccount: account.id === openKodoSession?.id,
+        isActiveAccount: account.id === store.getActive("openkodo")?.id,
+      };
+      if (account.disabledCause) return { ...base, fetchedAt: Date.now(), groups: [], error: account.disabledCause };
+      const report = await QuotaManager.getInstance().refreshReport(account.id,
+        () => fetchOpenKodoUsage(account.apiKey || "", base.accountEmail, signal), OPENKODO_USAGE_TTL_MS);
+      if (!report.error && report.planType !== account.planType) {
+        account.planType = report.planType;
+        account.updatedAt = Date.now();
+        store.upsert(account);
+      }
+      return { ...report, ...base, planType: report.planType };
+    })());
+  }
+
   const openCodeGoAccounts = store.list(OPENCODE_GO_ID);
   const openCodeGoActive = store.getActive(OPENCODE_GO_ID) ?? getOpenCodeGoEnvAccount();
   if (openCodeGoAccounts.length === 0 && openCodeGoActive) openCodeGoAccounts.push(openCodeGoActive);
@@ -502,6 +527,7 @@ export async function collectUsageReports(
     ...kenariPromises,
     ...tokenHarborPromises,
     ...inferHubPromises,
+    ...openKodoPromises,
     ...openCodeGoPromises,
     ...ollamaPromises,
   ]);

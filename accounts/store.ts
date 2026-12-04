@@ -4,11 +4,12 @@ import { dirname, join } from "node:path";
 import type { AccountCredential, AccountStoreData } from "./types.js";
 import { tokenHarborAccountId } from "../providers/tokenharbor/credentials.js";
 import { inferHubAccountId } from "../providers/inferhub/credentials.js";
+import { openKodoAccountId } from "../providers/openkodo/credentials.js";
 import { OPENCODE_GO_ID, openCodeGoAccountId } from "../providers/opencode-go/credentials.js";
 
 const STORE_VERSION = 2;
 const FILE_CHECK_INTERVAL_MS = 250;
-export const SUPPORTED_PROVIDERS = new Set(["openai-codex", "commandcode", "kenari", "tokenharbor", "inferhub", OPENCODE_GO_ID]);
+export const SUPPORTED_PROVIDERS = new Set(["openai-codex", "commandcode", "kenari", "tokenharbor", "inferhub", "openkodo", OPENCODE_GO_ID]);
 
 /**
  * Providers whose login mints a long-lived API key and returns it as `access`.
@@ -260,6 +261,8 @@ export class AccountStore {
         ? process.env.TOKENHARBOR_API_KEY?.trim()
         : provider === "inferhub"
         ? process.env.INFERHUB_API_KEY?.trim()
+        : provider === "openkodo"
+        ? process.env.OPENKODO_API_KEY?.trim()
         : undefined;
     if (!existingAuth && !envVal) {
       return;
@@ -442,6 +445,7 @@ export class AccountStore {
             const id = provider === "tokenharbor" && persistentKey
               ? tokenHarborAccountId(persistentKey)
               : provider === "inferhub" && persistentKey ? inferHubAccountId(persistentKey)
+              : provider === "openkodo" && persistentKey ? openKodoAccountId(persistentKey)
               : AccountStore.generateAccountId(provider, identity);
 
             const planType =
@@ -463,6 +467,8 @@ export class AccountStore {
                   ? process.env.TOKENHARBOR_API_KEY?.trim()
                   : provider === "inferhub"
                   ? process.env.INFERHUB_API_KEY?.trim()
+                  : provider === "openkodo"
+                  ? process.env.OPENKODO_API_KEY?.trim()
                   : undefined;
               // Only the account that Pi mirrored into auth.json can go stale here: auth.json
               // holds a single credential per provider, so other stored accounts are deliberate
@@ -641,6 +647,20 @@ export class AccountStore {
         this.data.accounts.push({ id, provider: "inferhub", type: "api_key", apiKey: inferHubKey,
           createdAt: Date.now(), updatedAt: Date.now() });
         if (!this.data.activeAccounts.inferhub) this.data.activeAccounts.inferhub = id;
+        modified = true;
+      }
+    }
+
+    // OpenKodo account identity is unknown to API keys; match exact keys.
+    const openKodoKey = process.env.OPENKODO_API_KEY?.trim();
+    if (openKodoKey) {
+      authProviders.add("openkodo");
+      const existing = findExisting("openkodo", undefined, undefined, undefined, undefined, openKodoKey);
+      if (!existing) {
+        const id = openKodoAccountId(openKodoKey);
+        this.data.accounts.push({ id, provider: "openkodo", type: "api_key", apiKey: openKodoKey,
+          createdAt: Date.now(), updatedAt: Date.now() });
+        if (!this.data.activeAccounts.openkodo) this.data.activeAccounts.openkodo = id;
         modified = true;
       }
     }

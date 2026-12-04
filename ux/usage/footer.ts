@@ -12,6 +12,7 @@ import { isProviderNetworkEnabled } from "../../providers/network.js";
 import { GIT_COMMAND_FINISHED } from "../../tools/git/events.js";
 import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.js";
 import { getInferHubUsageFailure } from "./inferhub.js";
+import { getOpenKodoUsageFailure } from "./openkodo.js";
 import { getOpenCodeGoEnvAccount, isOpenCodeGoEndpoint, OPENCODE_GO_ID } from "../../providers/opencode-go/credentials.js";
 import { getOpenCodeGoUsageFailure } from "./opencode-go.js";
 import { PlanModeManager } from "../plan/manager.js";
@@ -236,6 +237,7 @@ function getFooterUsage(ctx: ExtensionContext, now: number): FooterUsage | undef
 
   const report = QuotaManager.getInstance().getReport(account.id)
     ?? (account.provider === "inferhub" && account.apiKey ? getInferHubUsageFailure(account.apiKey) : undefined)
+    ?? (account.provider === "openkodo" && account.apiKey ? getOpenKodoUsageFailure(account.apiKey) : undefined)
     ?? (isGo && account.apiKey ? getOpenCodeGoUsageFailure(account.apiKey) : undefined);
   return report ? describeUsageReport(report, prefix, model.id)
     : { account: prefix, message: isProviderNetworkEnabled() ? "···" : "offline" };

@@ -8,6 +8,9 @@
 # In an interactive Pi session (choose account or API key):
 /login commandcode
 
+# Or log in to OpenKodo with an API key:
+/login openkodo
+
 # Or login to Kenari:
 /login kenari
 
@@ -18,7 +21,7 @@
 /login ollama-cloud
 ```
 
-Credentials and tokens are stored in `~/.pi/agent/auth.json` and refreshed automatically where supported. You can also export `COMMANDCODE_API_KEY="sk-cmd-..."`, `KENARI_API_KEY="kn-..."`, `TOKENHARBOR_API_KEY`, or `OLLAMA_API_KEY` directly.
+Credentials and tokens are stored in `~/.pi/agent/auth.json` and refreshed automatically where supported. You can also export `COMMANDCODE_API_KEY="sk-cmd-..."`, `KENARI_API_KEY="kn-..."`, `TOKENHARBOR_API_KEY`, `OPENKODO_API_KEY`, or `OLLAMA_API_KEY` directly.
 
 ## Run a model
 
@@ -40,6 +43,16 @@ pi --model tokenharbor/deepseek-v4.1-flash:free
 # Non-interactive query
 pi --model kenari/claude-haiku-5-5 -p "Summarize git status"
 ```
+
+## OpenKodo Provider (experimental)
+
+- Sign in with `/login openkodo` using an API key (`ok_live_…`), or set `OPENKODO_API_KEY`. Keys are created in the OpenKodo console and only work with an active subscription; website OAuth (GitHub/Google/X) is used to subscribe, not to mint inference credentials. Repeated logins add credentials to the multi-account pool; `/logout` uses the native-style account selector.
+- Account-filtered `/v1/models` discovery supplies context/output limits, vision input, and exact reasoning tiers (`none`/`low`/`high`/`max` for DeepSeek, `low`/`medium`/`high` for most, plus `xhigh`/`max` for GPT). The unauthenticated public catalog (`/api/public/models`) enriches list prices in USD per 1M tokens; standard (off-peak) rates are used where published, peak rates are not modeled. No static catalog is bundled: offline startup and temporary failures use the last successful key-scoped snapshot, and auth failures clear that snapshot.
+- Uses Pi's OpenAI Chat Completions streaming for text, tools, and cancellation. DeepSeek/GLM route `off` through `thinking: { type: "disabled" }` instead of `reasoning_effort: none`, because those routes treat `none` as "default" rather than off. Only advertised efforts are sent; unknown tiers are never invented.
+- Multi-account failover triggers only on `429` and `402` (quota/rate-limit). Authentication errors, `403 model_not_in_plan`, and persistent billing errors never rotate keys; configure a strong account before relying on failover for a paid pool.
+- `/usage` and the footer show the subscription pool from the read-only `GET /api/plugin/usage` endpoint, cached for a minute: monthly included vs remaining credits, plus rolling 5-hour and 7-day spend. The 5-hour/7-day windows are rolling (usage frees when the oldest spend ages out, reported as `oldest_5h`/`oldest_7d`) and are never shown as countdowns. Wallet top-up balance is not exposed by this endpoint, so it is not displayed. Failed refreshes retain successful data; `/usage` shows the error and stale age.
+- OpenKodo is a young subscription gateway (~2 weeks old at implementation, docs `v0.1`) that routes requests to third-party model providers under their own terms; it does not train on customer prompts, but request bodies and usage metadata pass through its infrastructure. Model names, prices, and plan allowances have already churned between docs pages, so the live API is the source of truth, not the docs; no SLA or uptime guarantee is assumed.
+- Sources audited December 4, 2026: [docs](https://openkodo.dev/docs), [API reference](https://openkodo.dev/docs/api), [models](https://openkodo.dev/models), [pricing](https://openkodo.dev/pricing), [billing](https://openkodo.dev/docs/billing), [security](https://openkodo.dev/docs/security), [terms](https://openkodo.dev/legal/terms), [acceptable use](https://openkodo.dev/legal/aup). Live unauthenticated checks: public catalog 200 with 39 models, `/v1/models` lists 39, usage endpoint 401 without a key. No authenticated inference test has been run (requires a paid key).
 
 ## OpenCode Go (native Pi provider)
 
