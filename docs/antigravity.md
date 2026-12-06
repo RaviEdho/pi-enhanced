@@ -359,6 +359,7 @@ user input -> input hook returns { action: "handled" } (Pi's agent loop never st
                              suppressed live when already streamed via `antigravity-stream`, rendered
                              normally on session resume (`pi -r`, backfilling legacy thinking/tool entries)
        antigravity-session   the Pi transcript's binding to an Antigravity session (see §4.1)
+       antigravity-title     records titles applied by Antigravity so user `/name` overrides stay intact
   -> border-spinner.ts   embeds a working spinner in the editor's top border for the turn, reusing the
                          active custom editor (e.g. `PlanModeEditor`) and matching the clamped effort colour
 ```
@@ -424,7 +425,8 @@ through the `input` hook without writing LLM messages. To keep pure Antigravity 
 without polluting Pi's LLM context, pipe mode flushes the `.jsonl` file via `setSessionFile` on
 the first pipe turn or `/antigravity resume` attach (honoring `--no-session`), sets a `session_info`
 title from the first prompt or attached Antigravity session when unnamed (so Pi's picker does not
-show `(no messages)`), and restores the recorded `google-antigravity/*` model and thinking level
+show `(no messages)`), forwards `agy`'s live `session_info_update` titles via `setSessionName`
+(tracked via `antigravity-title` so explicit `/name` or Pi titles are never overwritten), and restores the recorded `google-antigravity/*` model and thinking level
 on `session_start`. Note that Pi's session picker still counts `0` messages and timestamps pure
 custom-entry sessions by creation time (`pi -c` uses file `mtime`, which updates on every turn).
 

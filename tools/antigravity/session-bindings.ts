@@ -21,6 +21,8 @@ import { AGY_PROVIDER_ID, isAgyModel } from "./catalog.js";
 
 /** Custom entry name carrying this Pi session's Antigravity binding. */
 export const AGY_SESSION_ENTRY_TYPE = "antigravity-session";
+/** Custom entry tracking titles written by Antigravity so user `/name` overrides are preserved. */
+export const AGY_TITLE_ENTRY_TYPE = "antigravity-title";
 
 /** One Antigravity session continued by this Pi session. */
 export interface AgySessionBinding {
@@ -124,6 +126,7 @@ interface PersistableSessionManager {
 }
 
 const MAX_PIPE_SESSION_TITLE_CHARS = 60;
+const MAX_AGY_FORWARDED_TITLE_CHARS = 120;
 const AGY_ENTRY_PREFIX = "antigravity-";
 
 /**
@@ -170,12 +173,16 @@ export function ensurePiSessionPersisted(ctx: ExtensionContext): boolean {
   }
 }
 
-/** Compact single-line label for an unnamed Antigravity-only Pi session. */
-export function derivePipeSessionTitle(text: string): string | undefined {
+function normalizePipeTitle(text: string, maxChars: number): string | undefined {
   const normalized = text.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
   if (!normalized) return undefined;
-  if (normalized.length <= MAX_PIPE_SESSION_TITLE_CHARS) return normalized;
-  return `${normalized.slice(0, MAX_PIPE_SESSION_TITLE_CHARS - 1).trimEnd()}…`;
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+/** Compact single-line label for an unnamed Antigravity-only Pi session. */
+export function derivePipeSessionTitle(text: string): string | undefined {
+  return normalizePipeTitle(text, MAX_PIPE_SESSION_TITLE_CHARS);
 }
 
 function isConversationMessageEntry(entry: SessionEntry): boolean {
@@ -183,6 +190,22 @@ function isConversationMessageEntry(entry: SessionEntry): boolean {
     entry.type === "message" &&
     (entry.message.role === "user" || entry.message.role === "assistant")
   );
+}
+
+function lastManagedPipeTitle(ctx: ExtensionContext): string | undefined {
+  const branch = ctx.sessionManager.getBranch();
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const entry = branch[index]!;
+    if (entry.type !== "custom" || entry.customType !== AGY_TITLE_ENTRY_TYPE) continue;
+    const rawTitle = (entry.data as { title?: unknown } | undefined)?.title;
+    if (typeof rawTitle === "string" && rawTitle.trim()) return rawTitle.trim();
+  }
+  return undefined;
+}
+
+function recordManagedPipeTitle(pi: ExtensionAPI, title: string): void {
+  pi.setSessionName(title);
+  pi.appendEntry(AGY_TITLE_ENTRY_TYPE, { title });
 }
 
 /**
@@ -207,9 +230,35 @@ export function ensurePipeSessionName(
     );
     if (hasMessageOrInfo) return;
     const title = derivePipeSessionTitle(candidateText);
-    if (title) pi.setSessionName(title);
+    if (title) recordManagedPipeTitle(pi, title);
   } catch {
     // Session naming is best-effort.
+  }
+}
+
+/**
+ * Forward a session title reported by `agy` (`session_info_update` or resume)
+ * to Pi's session name, replacing only unnamed or Antigravity-managed titles so
+ * explicit `/name` overrides and Pi-titled sessions are never overwritten.
+ */
+export function forwardAgySessionTitle(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  rawTitle: string | undefined
+): boolean {
+  if (!rawTitle) return false;
+  try {
+    const title = normalizePipeTitle(rawTitle, MAX_AGY_FORWARDED_TITLE_CHARS);
+    if (!title) return false;
+    const current = pi.getSessionName()?.trim() ?? "";
+    if (current === title) return false;
+    const managed = lastManagedPipeTitle(ctx);
+    if (current && current !== managed) return false;
+    ensurePiSessionPersisted(ctx);
+    recordManagedPipeTitle(pi, title);
+    return true;
+  } catch {
+    return false;
   }
 }
 

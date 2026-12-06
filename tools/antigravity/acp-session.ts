@@ -153,6 +153,8 @@ export interface TurnResult {
   usage?: PromptUsage;
   stopReason?: string;
   context?: { used: number; size: number };
+  /** Session title emitted via `session_info_update`, when reported. */
+  title?: string;
   /** Milliseconds from prompt submission to the first streamed token. */
   ttftMs?: number;
   /** Milliseconds spanned by streamed token output; used for throughput. */
@@ -320,12 +322,21 @@ export class Conversation {
         thought: progress.thought,
         tools: progress.tools,
         context: progress.context,
+        title: progress.title,
       });
 
     this.client.onNotification("session/update", (params) => {
       const update = (params as { update?: SessionUpdate } | undefined)?.update;
       if (!update) return;
       switch (update.sessionUpdate) {
+        case "session_info_update": {
+          const title = typeof update.title === "string" ? update.title.trim() : "";
+          if (title && title !== progress.title) {
+            progress.title = title;
+            emit();
+          }
+          return;
+        }
         case "usage_update":
           if (typeof update.used === "number" && typeof update.size === "number") {
             progress.context = { used: update.used, size: update.size };
@@ -467,6 +478,7 @@ export class Conversation {
       usage: response?.usage,
       stopReason: response?.stopReason,
       context: progress.context,
+      title: progress.title,
       ttftMs: firstTokenAt !== undefined ? firstTokenAt - requestedAt : undefined,
       decodeMs:
         firstTokenAt !== undefined && lastTokenAt !== undefined

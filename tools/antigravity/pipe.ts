@@ -44,6 +44,7 @@ import {
   ensurePiSessionPersisted,
   ensurePipeSessionName,
   forkBinding,
+  forwardAgySessionTitle,
   inheritedBinding,
   lastAgyActivity,
   ownsBinding,
@@ -344,8 +345,8 @@ export function attachSession(
   state.sessionBinding = { sessionId, cwd: state.cwd };
   state.pendingResume = sessionId;
   state.pendingForkFrom = undefined;
-  if (ensurePiSessionPersisted(ctx) && title) {
-    ensurePipeSessionName(pi, ctx, title);
+  if (title) {
+    forwardAgySessionTitle(pi, ctx, title);
   }
   try {
     persistBinding(pi, ctx, { sessionId, cwd: state.cwd });
@@ -476,6 +477,7 @@ async function runPipeTurn(
   let streamedAnyText = false;
   let lastContextUsed: number | undefined;
   let lastContextSize: number | undefined;
+  let lastForwardedTitle: string | undefined;
 
   const closeActiveThought = () => {
     if (!activeThoughtId) return;
@@ -580,6 +582,10 @@ async function runPipeTurn(
       idleTimeoutMs: PIPE_IDLE_TIMEOUT_MS,
       signal: controller.signal,
       onProgress: (progress) => {
+        if (progress.title && progress.title !== lastForwardedTitle) {
+          lastForwardedTitle = progress.title;
+          if (forwardAgySessionTitle(pi, ctx, progress.title) && ctx.hasUI) repaint();
+        }
         if (
           progress.context &&
           progress.context.size > 0 &&
@@ -657,6 +663,11 @@ async function runPipeTurn(
 
     closeActiveThought();
     closeActiveText();
+
+    if (turn.title && turn.title !== lastForwardedTitle) {
+      lastForwardedTitle = turn.title;
+      forwardAgySessionTitle(pi, ctx, turn.title);
+    }
 
     // Tally into the footer's external-loop telemetry (Pi records nothing here,
     // because its own agent never ran).

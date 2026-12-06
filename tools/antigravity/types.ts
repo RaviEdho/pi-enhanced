@@ -82,7 +82,7 @@ export interface SessionUpdate {
    * `diff` entries carry the edited file (`path`, optional `oldText`, `newText`).
    */
   content?: SessionContent | SessionContent[];
-  /** tool_call / tool_call_update */
+  /** tool_call / tool_call_update / session_info_update */
   toolCallId?: string;
   name?: string;
   args?: Record<string, unknown>;
@@ -200,6 +200,8 @@ export interface AntigravityProgress {
   tools: ToolCallRecord[];
   /** Context window consumption, when reported. */
   context?: { used: number; size: number };
+  /** Session title emitted via `session_info_update`, when reported. */
+  title?: string;
 }
 
 export interface AntigravityTaskResult {
