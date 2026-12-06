@@ -12,9 +12,12 @@
  * docs/antigravity.md).
  */
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { AcpClient } from "./acp-client.js";
-import { type Conversation, resumeConversation } from "./acp-session.js";
+import { type Conversation, forkConversation, resumeConversation } from "./acp-session.js";
+import { AGY_PROVIDER_ID, isAgyModel } from "./catalog.js";
 
 /** Custom entry name carrying this Pi session's Antigravity binding. */
 export const AGY_SESSION_ENTRY_TYPE = "antigravity-session";
@@ -103,6 +106,7 @@ export function persistBinding(
   ctx: ExtensionContext,
   binding: { sessionId: string; model?: string; cwd: string }
 ): void {
+  ensurePiSessionPersisted(ctx);
   pi.appendEntry(AGY_SESSION_ENTRY_TYPE, {
     sessionId: binding.sessionId,
     model: binding.model,
@@ -110,6 +114,183 @@ export function persistBinding(
     attachedAt: Date.now(),
     ownerSessionId: piSessionId(ctx),
   } satisfies BindingEntryData);
+}
+
+interface PersistableSessionManager {
+  isPersisted?: () => boolean;
+  setSessionFile?: (path: string) => void;
+  branch?: (id: string) => void;
+  resetLeaf?: () => void;
+}
+
+const MAX_PIPE_SESSION_TITLE_CHARS = 60;
+const AGY_ENTRY_PREFIX = "antigravity-";
+
+/**
+ * Flush Pi's `.jsonl` session file when pipe mode runs without Pi messages.
+ *
+ * Pi creates a session file only once a `user` or `assistant` message exists,
+ * whereas pipe mode handles prompts in the `input` hook and records only
+ * `custom` entries. Materializing the file and calling `setSessionFile` sets
+ * `SessionManager`'s flushed flag without writing synthetic LLM messages, so
+ * `pi -r`, `pi -c`, `/resume`, and forks see Antigravity-only sessions too.
+ */
+export function ensurePiSessionPersisted(ctx: ExtensionContext): boolean {
+  try {
+    const manager = ctx.sessionManager as unknown as PersistableSessionManager;
+    if (typeof manager.isPersisted === "function" && !manager.isPersisted()) return false;
+    const sessionFile = ctx.sessionManager.getSessionFile();
+    if (!sessionFile) return false;
+    if (existsSync(sessionFile)) return true;
+    if (typeof manager.setSessionFile !== "function") return false;
+
+    const header = ctx.sessionManager.getHeader();
+    if (!header) return false;
+
+    const entries = ctx.sessionManager.getEntries();
+    const previousLeafId = ctx.sessionManager.getLeafId();
+    const payload = `${[header, ...entries].map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+
+    mkdirSync(dirname(sessionFile), { recursive: true });
+    try {
+      writeFileSync(sessionFile, payload, { encoding: "utf8", flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "EEXIST") return true;
+      return false;
+    }
+
+    manager.setSessionFile(sessionFile);
+    if (ctx.sessionManager.getLeafId() !== previousLeafId) {
+      if (previousLeafId === null) manager.resetLeaf?.();
+      else manager.branch?.(previousLeafId);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Compact single-line label for an unnamed Antigravity-only Pi session. */
+export function derivePipeSessionTitle(text: string): string | undefined {
+  const normalized = text.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!normalized) return undefined;
+  if (normalized.length <= MAX_PIPE_SESSION_TITLE_CHARS) return normalized;
+  return `${normalized.slice(0, MAX_PIPE_SESSION_TITLE_CHARS - 1).trimEnd()}…`;
+}
+
+function isConversationMessageEntry(entry: SessionEntry): boolean {
+  return (
+    entry.type === "message" &&
+    (entry.message.role === "user" || entry.message.role === "assistant")
+  );
+}
+
+/**
+ * Give an Antigravity-only Pi session a readable title in `pi -r` / `/resume`.
+ *
+ * Pi's session list reads `firstMessage` from `user`/`assistant` message
+ * entries and otherwise displays `(no messages)`. Writing a `session_info`
+ * name once — only when the branch has no messages and no prior `session_info`
+ * entry — avoids `(no messages)` without overwriting user names or running an
+ * extra LLM call.
+ */
+export function ensurePipeSessionName(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  candidateText: string
+): void {
+  try {
+    if (pi.getSessionName()?.trim()) return;
+    const branch = ctx.sessionManager.getBranch();
+    const hasMessageOrInfo = branch.some(
+      (entry) => entry.type === "session_info" || isConversationMessageEntry(entry)
+    );
+    if (hasMessageOrInfo) return;
+    const title = derivePipeSessionTitle(candidateText);
+    if (title) pi.setSessionName(title);
+  } catch {
+    // Session naming is best-effort.
+  }
+}
+
+function hasCliFlag(argv: readonly string[], names: readonly string[]): boolean {
+  return argv.some((arg) => names.some((name) => arg === name || arg.startsWith(`${name}=`)));
+}
+
+/**
+ * Strip the `[model_change?, thinking_level_change]` tail appended by Pi's
+ * `createAgentSession()` when a session has zero `message` entries.
+ */
+function stripStartupTail(branch: readonly SessionEntry[]): readonly SessionEntry[] {
+  let end = branch.length;
+  if (end > 0 && branch[end - 1]!.type === "thinking_level_change") {
+    end -= 1;
+    if (end > 0 && branch[end - 1]!.type === "model_change") {
+      end -= 1;
+    }
+  }
+  return branch.slice(0, end);
+}
+
+/**
+ * Restore the last Antigravity model and thinking level for Antigravity-only sessions.
+ *
+ * Pi only restores `model_change` / `thinking_level_change` natively when
+ * `messages.length > 0`; for Antigravity-only transcripts it falls back to the
+ * global default. On `pi -r`, `pi -c`, `/resume`, `--session`, and forks,
+ * re-apply the session's recorded Antigravity model and thinking level unless
+ * overridden via CLI flags.
+ */
+export async function restorePipeSessionSelection(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  reason?: string
+): Promise<void> {
+  if (reason !== "startup" && reason !== "resume" && reason !== "fork") return;
+
+  const branch = ctx.sessionManager.getBranch();
+  if (branch.some(isConversationMessageEntry)) return;
+
+  const priorBranch = stripStartupTail(branch);
+  const hasAntigravityEntry = priorBranch.some(
+    (entry) => entry.type === "custom" && entry.customType.startsWith(AGY_ENTRY_PREFIX)
+  );
+  if (!hasAntigravityEntry) return;
+
+  const cliArgs = reason === "startup" ? process.argv.slice(2) : [];
+  const skipModel = hasCliFlag(cliArgs, ["--model", "--provider"]);
+  const skipThinking = hasCliFlag(cliArgs, ["--thinking", "--model"]);
+
+  let lastModel: { provider: string; modelId: string } | undefined;
+  let lastThinking: string | undefined;
+  for (let index = priorBranch.length - 1; index >= 0; index -= 1) {
+    const entry = priorBranch[index]!;
+    if (!lastModel && entry.type === "model_change") {
+      lastModel = { provider: entry.provider, modelId: entry.modelId };
+    }
+    if (!lastThinking && entry.type === "thinking_level_change") {
+      lastThinking = entry.thinkingLevel;
+    }
+    if (lastModel && lastThinking) break;
+  }
+
+  if (!lastModel || lastModel.provider !== AGY_PROVIDER_ID) return;
+
+  if (!skipModel && (ctx.model?.provider !== AGY_PROVIDER_ID || ctx.model?.id !== lastModel.modelId)) {
+    const candidate = ctx.modelRegistry.find(AGY_PROVIDER_ID, lastModel.modelId);
+    if (candidate) {
+      await pi.setModel(candidate);
+    }
+  }
+
+  if (
+    !skipThinking &&
+    lastThinking &&
+    isAgyModel(ctx.model) &&
+    ctx.thinkingLevel !== lastThinking
+  ) {
+    pi.setThinkingLevel(lastThinking as NonNullable<ExtensionContext["thinkingLevel"]>);
+  }
 }
 
 /** Session id of the owning Pi session, used to tell own from inherited bindings. */
@@ -145,6 +326,12 @@ export function ownsBinding(ctx: ExtensionContext, binding: AgySessionBinding | 
     return !isForkedSession(ctx);
   }
   return binding.ownerSessionId === piSessionId(ctx);
+}
+
+/** An inherited binding from a parent session that this fork has not yet forked for itself. */
+export function inheritedBinding(ctx: ExtensionContext): AgySessionBinding | undefined {
+  const bound = activeBinding(ctx);
+  return bound && !ownsBinding(ctx, bound) ? bound : undefined;
 }
 
 /** Whether this Pi transcript was forked from another session. */
@@ -234,6 +421,22 @@ export type ResumeOutcome =
   | { status: "gone"; error: string }
   | { status: "unavailable"; error: string };
 
+export type ForkOutcome =
+  | { status: "forked"; conversation: Conversation }
+  | { status: "gone"; error: string }
+  | { status: "unsupported"; error: string }
+  | { status: "unavailable"; error: string };
+
+function isGoneSessionError(message: string): boolean {
+  // Verified on 1.5.24: an unknown id fails with
+  // `Failed to read session <id>; retry, or load it with session/load`.
+  return /Failed to read session|unknown session|session not found|Invalid session/i.test(message);
+}
+
+function isUnsupportedForkError(message: string): boolean {
+  return /Method not found|-32601|unsupported/i.test(message);
+}
+
 /**
  * Reattach to a bound Antigravity session on a fresh `agy acp` process.
  *
@@ -250,10 +453,27 @@ export async function resumeBinding(
     return { status: "resumed", conversation };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    // Verified on 1.5.24: an unknown id fails with
-    // `Failed to read session <id>; retry, or load it with session/load`.
-    const gone = /Failed to read session|unknown session|session not found|Invalid session/i.test(message);
-    return { status: gone ? "gone" : "unavailable", error: message };
+    return { status: isGoneSessionError(message) ? "gone" : "unavailable", error: message };
+  }
+}
+
+/**
+ * Fork an inherited parent Antigravity session onto its own independent
+ * `sessionId` via `session/fork`.
+ */
+export async function forkBinding(
+  sessionId: string,
+  cwd: string,
+  config: { model?: string; effort?: string }
+): Promise<ForkOutcome> {
+  try {
+    const conversation = await forkConversation(sessionId, cwd, config);
+    return { status: "forked", conversation };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (isGoneSessionError(message)) return { status: "gone", error: message };
+    if (isUnsupportedForkError(message)) return { status: "unsupported", error: message };
+    return { status: "unavailable", error: message };
   }
 }
 

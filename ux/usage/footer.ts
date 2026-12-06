@@ -22,7 +22,11 @@ import { FooterStatsCache, type FooterStats } from "./stats.js";
 import { formatGitStatus, GitStatusMonitor, type GitStatus } from "./git-status.js";
 import { balanceDisplayValue, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.js";
 import type { ProviderUsageReport, QuotaBucket } from "./types.js";
-import { getExternalTurnStats, type ExternalTurnStats } from "./external-stats.js";
+import {
+  getExternalTurnStats,
+  getTotalExternalTurnStats,
+  type ExternalTurnStats,
+} from "./external-stats.js";
 import { fallbackUsageIdentity, usageAccountIdentity } from "./identity.js";
 import { normalizeWindowToken, quotaWindowSeconds as resolveWindowSeconds, quotaWindowShortLabel, QUOTA_WINDOW } from "./windows.js";
 
@@ -256,31 +260,32 @@ function formatStats({ tokens, cache, hitRate, cost, context }: FooterStatParts)
 }
 
 /**
- * Merge an external agent loop's totals into the footer stats.
+ * Merge external agent-loop totals into the footer stats.
  *
- * Pipe integrations run turns outside Pi, so Pi's session stats stay at zero.
- * Substituting the provider's totals keeps every footer layout working while it
- * is active, without a separate row or a forked renderer.
+ * Pipe integrations run turns outside Pi, so Pi's session stats omit them.
+ * Summing external turns onto Pi's totals preserves mixed-session counters,
+ * while overriding context usage only when an external loop is currently active.
  */
-function withExternalStats(stats: FooterStats, external: ExternalTurnStats | undefined): FooterStats {
-  if (!external) return stats;
-  const contextUsage = external.context
+function withExternalStats(
+  stats: FooterStats,
+  activeExternal: ExternalTurnStats | undefined,
+  totalExternal: { inputTokens: number; outputTokens: number } | undefined,
+): FooterStats {
+  if (!activeExternal && !totalExternal) return stats;
+  const contextUsage = activeExternal?.context
     ? {
-        tokens: external.context.used,
-        contextWindow: external.context.size,
-        percent: external.context.size > 0 ? (external.context.used / external.context.size) * 100 : undefined,
+        tokens: activeExternal.context.used,
+        contextWindow: activeExternal.context.size,
+        percent:
+          activeExternal.context.size > 0
+            ? (activeExternal.context.used / activeExternal.context.size) * 100
+            : undefined,
       }
     : stats.contextUsage;
   return {
     ...stats,
-    input: external.inputTokens,
-    output: external.outputTokens,
-    // Cache and cost are unknown for a delegated turn: Antigravity bills against
-    // its own subscription, not per token.
-    cacheRead: 0,
-    cacheWrite: 0,
-    cost: 0,
-    latestCacheHitRate: undefined,
+    input: stats.input + (totalExternal?.inputTokens ?? 0),
+    output: stats.output + (totalExternal?.outputTokens ?? 0),
     contextUsage: contextUsage as FooterStats["contextUsage"],
   };
 }
@@ -591,23 +596,47 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
   pi.on("session_compact", () => { statsCache.invalidate(); });
   pi.on("session_tree", () => { statsCache.invalidate(); });
 
-  // Re-render UI immediately whenever QuotaManager stores fresh quota reports or settings change
-  const unsubscribeQuota = QuotaManager.getInstance().onQuotaUpdate(() => {
-    if (EnhancedSettingsStore.getInstance().get("usage.showFooter")) {
-      activeTui?.requestRender();
-    }
-  });
+  let unsubscribeQuota: (() => void) | undefined;
+  let unsubscribeSettings: (() => void) | undefined;
+  let unsubscribeMode: (() => void) | undefined;
+  let unsubscribeGitCommand: (() => void) | undefined;
 
-  const unsubscribeSettings = EnhancedSettingsStore.getInstance().onChange((_settings, changedKey) => {
-    if (!changedKey || changedKey === "usage.showFooter" || changedKey === "usage.contextFormat") {
-      activeTui?.requestRender();
-    }
-  });
+  function unbindListeners(): void {
+    unsubscribeQuota?.();
+    unsubscribeQuota = undefined;
+    unsubscribeSettings?.();
+    unsubscribeSettings = undefined;
+    unsubscribeMode?.();
+    unsubscribeMode = undefined;
+    unsubscribeGitCommand?.();
+    unsubscribeGitCommand = undefined;
+  }
 
-  // Re-render UI immediately whenever Plan Mode / Implement Mode changes
-  const unsubscribeMode = PlanModeManager.getInstance().onModeChange(() => {
-    activeTui?.requestRender();
-  });
+  function bindListeners(): void {
+    unbindListeners();
+
+    // Re-render UI immediately whenever QuotaManager stores fresh quota reports or settings change
+    unsubscribeQuota = QuotaManager.getInstance().onQuotaUpdate(() => {
+      if (EnhancedSettingsStore.getInstance().get("usage.showFooter")) {
+        activeTui?.requestRender();
+      }
+    });
+
+    unsubscribeSettings = EnhancedSettingsStore.getInstance().onChange((_settings, changedKey) => {
+      if (!changedKey || changedKey === "usage.showFooter" || changedKey === "usage.contextFormat") {
+        activeTui?.requestRender();
+      }
+    });
+
+    // Re-render UI immediately whenever Plan Mode / Implement Mode changes
+    unsubscribeMode = PlanModeManager.getInstance().onModeChange(() => {
+      activeTui?.requestRender();
+    });
+
+    unsubscribeGitCommand = pi.events.on(GIT_COMMAND_FINISHED, () => {
+      gitMonitor?.scheduleRefresh();
+    });
+  }
 
   function refreshQuota(ctx: ExtensionContext, refresh: Promise<void>): void {
     void refresh.then(() => {
@@ -649,6 +678,7 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
           const stats = withExternalStats(
             statsCache.read(ctx, settings.get("usage.contextFormat") !== "off"),
             getExternalTurnStats(ctx.model?.provider),
+            getTotalExternalTurnStats(),
           );
           const line1 = renderFooterLine1(
             ctx, monitor.status, footerData?.getGitBranch?.() ?? null, theme, width, showQuotaFooter,
@@ -676,6 +706,7 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
   pi.on("session_start", async (_event, ctx) => {
     statsCache.invalidate();
     currentCtx = ctx;
+    bindListeners();
     applyFooter(ctx);
 
     // Non-blocking fresh parallel check for all candidate accounts on startup
@@ -706,7 +737,6 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
     return undefined;
   });
 
-  const unsubscribeGitCommand = pi.events.on(GIT_COMMAND_FINISHED, () => { gitMonitor?.scheduleRefresh(); });
   pi.on("tool_execution_end", () => { gitMonitor?.scheduleRefresh(); });
 
   pi.on("agent_settled", (_event, ctx) => {
@@ -728,10 +758,7 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
     gitMonitor?.dispose();
     gitMonitor = undefined;
     statsCache.invalidate();
-    unsubscribeQuota();
-    unsubscribeSettings();
-    unsubscribeMode();
-    unsubscribeGitCommand();
+    unbindListeners();
     if (idleTimer) {
       clearInterval(idleTimer);
       idleTimer = undefined;

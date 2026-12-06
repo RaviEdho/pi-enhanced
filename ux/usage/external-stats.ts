@@ -7,8 +7,8 @@
  * integration report its totals, and lets the footer display them without
  * importing from `tools/`.
  *
- * Data is in-memory and session-scoped. It is not persisted, because the
- * external conversation is not part of Pi's session tree.
+ * Data is in-memory and session-scoped. It is reconstructed from the active
+ * branch's persisted `antigravity-turn` entries on resume or tree navigation.
  */
 
 export interface ExternalContextUsage {
@@ -58,11 +58,38 @@ export function recordExternalTurn(
   store.set(provider, current);
 }
 
-/** Current totals for a provider, if it has run at least one turn. */
+/** Update only the live context gauge for an in-flight turn without counting a completed turn yet. */
+export function updateExternalContext(provider: string, context: ExternalContextUsage | undefined): void {
+  if (!provider || !context || context.size <= 0) return;
+  const current = store.get(provider) ?? {
+    turns: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    elapsedMs: 0,
+  };
+  current.context = context;
+  store.set(provider, current);
+}
+
+/** Current totals for a provider, if it has run at least one turn or reported live context. */
 export function getExternalTurnStats(provider: string | undefined): ExternalTurnStats | undefined {
   if (!provider) return undefined;
   const stats = store.get(provider);
-  return stats && stats.turns > 0 ? stats : undefined;
+  return stats && (stats.turns > 0 || stats.context !== undefined) ? stats : undefined;
+}
+
+/** Cumulative external token totals across all recorded providers in this session. */
+export function getTotalExternalTurnStats(): { inputTokens: number; outputTokens: number } | undefined {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let hasTurns = false;
+  for (const stats of store.values()) {
+    if (stats.turns <= 0) continue;
+    hasTurns = true;
+    inputTokens += stats.inputTokens;
+    outputTokens += stats.outputTokens;
+  }
+  return hasTurns ? { inputTokens, outputTokens } : undefined;
 }
 
 /** Drop totals for one provider, or all providers when omitted. */

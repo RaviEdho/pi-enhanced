@@ -12,8 +12,22 @@ import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { formatTurnSummary, type TurnSummary } from "../../ux/timer/index.js";
 import type { PipeTurnEntry } from "./pipe.js";
 import type { ToolCallRecord } from "./types.js";
-import { formatCallHeader, formatToolRecordResult, renderToolEntry, styleLines } from "./tool-components.js";
-import { renderThinkingEntry } from "./thinking-block.js";
+import {
+  formatCallHeader,
+  formatToolRecordResult,
+  hasRenderedToolCall,
+  isToolCallSettled,
+  renderToolEntry,
+  styleLines,
+  trackToolCall,
+} from "./tool-components.js";
+import {
+  createThinkingComponent,
+  hasRenderedThinkingTurn,
+  isLiveThinkingSegment,
+  markThinkingTurnRendered,
+  renderThinkingEntry,
+} from "./thinking-block.js";
 import { isLiveStreamedTurn, isLiveStreamTextOnly, renderStreamEntry } from "./stream-block.js";
 
 type Theme = ExtensionContext["ui"]["theme"];
@@ -96,8 +110,20 @@ export function registerPipeRenderer(pi: ExtensionAPI): void {
   });
 
   // Reasoning streamed by the agent, one live segment per reasoning run.
+  // Live turns update the initial entry in place; resumed transcripts render
+  // the settled reasoning segment and skip the empty live placeholder.
   pi.registerEntryRenderer("antigravity-thinking", (entry, { expanded }, theme) => {
-    const data = (entry.data ?? {}) as { segmentId?: string; turnId?: string };
+    const data = (entry.data ?? {}) as {
+      segmentId?: string;
+      turnId?: string;
+      text?: string;
+      settled?: boolean;
+    };
+    if (data.settled && data.text !== undefined) {
+      if (isLiveThinkingSegment(data.segmentId)) return undefined;
+      markThinkingTurnRendered(data.turnId);
+      return renderThinkingEntry(expanded, theme, data.segmentId, data.text);
+    }
     return renderThinkingEntry(expanded, theme, data.segmentId ?? data.turnId);
   });
 
@@ -109,11 +135,19 @@ export function registerPipeRenderer(pi: ExtensionAPI): void {
 
   // One entry per tool call, appended on tool_call and updated in place when
   // tool_call_update arrives so the transcript shows activity live during the turn.
-  pi.registerEntryRenderer("antigravity-tool", (entry, { expanded }, theme) => {
-    const data = entry.data as { call?: ToolCallRecord };
+  // Settled updates (`update: true`) persist tool outputs for resume without
+  // rendering a duplicate box.
+  pi.registerEntryRenderer("antigravity-tool", (entry, { expanded }, _theme) => {
+    const data = entry.data as { call?: ToolCallRecord; turnId?: string; update?: boolean };
     if (!data.call) return undefined;
-    // Live component: it is mutated to its result in place when the call settles.
-    return renderToolEntry(data.call, expanded, theme);
+    if (data.update) {
+      trackToolCall(data.call, isToolCallSettled(data.call), data.turnId);
+      return undefined;
+    }
+    return renderToolEntry(data.call, expanded, _theme, {
+      turnId: data.turnId,
+      entryId: entry.id,
+    });
   });
 
   // Antigravity's answer: plain Markdown like a native assistant message.
@@ -124,9 +158,19 @@ export function registerPipeRenderer(pi: ExtensionAPI): void {
   // this renders the persisted answer + summary normally.
   pi.registerEntryRenderer("antigravity-turn", (entry, { expanded }, theme) => {
     const data = entry.data as PipeTurnEntry;
-    if (isLiveStreamedTurn(data.liveTurnId)) return undefined;
+    const isLive = isLiveStreamedTurn(data.liveTurnId);
+    const isLiveTextOnly = isLiveStreamTextOnly(data.liveTurnId);
+    if (!isLive && !isLiveTextOnly && data.tools && data.tools.length > 0) {
+      // Backfill older transcripts that persisted only the pending `antigravity-tool`
+      // snapshot while keeping settled outputs inside `antigravity-turn`.
+      for (const tool of data.tools) {
+        if (isToolCallSettled(tool)) trackToolCall(tool, true, data.turnId);
+      }
+    }
 
-    if (isLiveStreamTextOnly(data.liveTurnId)) {
+    if (isLive) return undefined;
+
+    if (isLiveTextOnly) {
       const summaryLine = formatTurnSummary(buildSummary(data));
       if (!summaryLine && !data.error) return undefined;
       const container = new Container();
@@ -140,14 +184,32 @@ export function registerPipeRenderer(pi: ExtensionAPI): void {
       return container;
     }
 
+    const thoughtComponent = !hasRenderedThinkingTurn(data.turnId)
+      ? createThinkingComponent(data.thought, expanded, theme)
+      : undefined;
+
     if (data.error && !data.text) {
-      return new Text(styleLines(theme, "error", data.error), 1, 0);
+      if (!thoughtComponent) {
+        return new Text(styleLines(theme, "error", data.error), 1, 0);
+      }
+      const container = new Container();
+      container.addChild(thoughtComponent);
+      container.addChild(new Spacer(1));
+      container.addChild(new Text(styleLines(theme, "error", data.error), 1, 0));
+      return container;
     }
 
     const container = new Container();
+    if (thoughtComponent) {
+      container.addChild(thoughtComponent);
+      container.addChild(new Spacer(1));
+    }
     container.addChild(new Markdown(data.text.trim() || "(no response)", 1, 0, getMarkdownTheme()));
 
-    if (expanded) {
+    const allToolsAlreadyRendered =
+      Boolean(data.tools?.length) &&
+      data.tools!.every((tool) => hasRenderedToolCall(tool, data.turnId));
+    if (expanded && !allToolsAlreadyRendered) {
       const extra = body(data, theme);
       if (extra.children.length > 0) {
         container.addChild(new Spacer(1));

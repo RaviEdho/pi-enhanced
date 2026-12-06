@@ -44,7 +44,11 @@ function diffPart(content: SessionUpdate["content"]): SessionContent | undefined
   return content.find((part) => part?.type === "diff");
 }
 const HANDSHAKE_TIMEOUT_MS = 30_000;
+/** Default inactivity limit (10 minutes) when a task/prompt omits an explicit wall-clock cap. */
 export const PROMPT_TIMEOUT_FLOOR_MS = 600_000;
+/** Inactivity limit (30 minutes of complete ACP silence) for interactive pipe turns. */
+export const PIPE_IDLE_TIMEOUT_MS = 1_800_000;
+const MAX_TIMER_MS = 2_147_483_647;
 
 /** Validate a requested config value against what the session advertises. */
 function planConfig(
@@ -101,28 +105,45 @@ async function applyConfig(
 }
 
 /**
- * One attach round trip for `session/resume` or `session/load`.
- *
- * `session/resume` is preferred: it restores the session without replaying its
- * history. `session/load` replays every prior turn as `session/update`.
+ * Run an attach/fork request while discarding any `session/update` replay
+ * notifications emitted by the agent before the response arrives.
  */
-async function attachSession(
-  client: AcpClient,
-  sessionId: string,
-  method: "session/resume" | "session/load"
-): Promise<SessionNewResult> {
-  return await client.request<SessionNewResult>(
-    method,
-    { sessionId, mcpServers: [] },
-    HANDSHAKE_TIMEOUT_MS
-  );
+async function withDiscardedUpdates<T>(client: AcpClient, fn: () => Promise<T>): Promise<T> {
+  const discard = () => {};
+  client.onNotification("session/update", discard);
+  try {
+    return await fn();
+  } finally {
+    client.onNotification("session/update", undefined);
+  }
+}
+
+async function initializeClient(timeoutMs = INITIALIZE_TIMEOUT_MS): Promise<AcpClient> {
+  const client = AcpClient.spawn();
+  try {
+    await client.request(
+      "initialize",
+      {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      },
+      timeoutMs
+    );
+    return client;
+  } catch (error) {
+    client.close();
+    throw error;
+  }
 }
 
 export interface TurnHandlers {
   onProgress?: (progress: AntigravityProgress) => void;
   onPermission?: (request: PermissionRequest) => Promise<boolean>;
   signal?: AbortSignal;
+  /** Wall-clock limit in ms (`0` disables; omit to rely on `idleTimeoutMs`). */
   timeoutMs?: number;
+  /** Inactivity limit in ms (`0` disables; defaults to `PROMPT_TIMEOUT_FLOOR_MS` when both are omitted). */
+  idleTimeoutMs?: number;
 }
 
 export interface TurnResult {
@@ -188,25 +209,62 @@ export class Conversation {
     // History replay is never wanted here, because Pi already renders its own
     // transcript on `pi -r`. Wire a discarding handler for the whole attach and
     // use it explicitly for `session/load`, which does replay.
-    const discard = () => {};
-    client.onNotification("session/update", discard);
-    let result: SessionNewResult;
-    try {
-      result = await attachSession(client, sessionId, "session/resume");
-    } catch (error) {
-      // Verified on 1.5.24, a session whose index could not be read says
-      // "…retry, or load it with session/load". Honor that once before
-      // reporting the session gone: load restores the same session id.
-      const message = error instanceof Error ? error.message : String(error);
-      if (!/session\/load/i.test(message)) throw error;
-      result = await attachSession(client, sessionId, "session/load");
-    } finally {
-      client.onNotification("session/update", undefined);
-    }
+    const result = await withDiscardedUpdates(client, async () => {
+      try {
+        return await client.request<SessionNewResult>(
+          "session/resume",
+          { sessionId, mcpServers: [] },
+          HANDSHAKE_TIMEOUT_MS
+        );
+      } catch (error) {
+        // Verified on 1.5.24, a session whose index could not be read says
+        // "…retry, or load it with session/load". Honor that once before
+        // reporting the session gone: load restores the same session id.
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/session\/load/i.test(message)) throw error;
+        return await client.request<SessionNewResult>(
+          "session/load",
+          { sessionId, mcpServers: [] },
+          HANDSHAKE_TIMEOUT_MS
+        );
+      }
+    });
     if (!result.sessionId) throw new AcpError("Antigravity agent did not return a session id");
     if (result.sessionId !== sessionId) {
       throw new AcpError(
         `Antigravity resumed a different session (${result.sessionId}) than requested (${sessionId})`
+      );
+    }
+
+    const conversation = new Conversation(client, ownsClient, result);
+    await applyConfig(client, result, config);
+    return conversation;
+  }
+
+  /**
+   * Fork an existing Antigravity session into a brand-new `sessionId` that
+   * carries a copy of the parent's history, artifacts, and plan context.
+   */
+  static async fork(
+    client: AcpClient,
+    sessionId: string,
+    cwd: string,
+    ownsClient: boolean,
+    config: { model?: string; effort?: string } = {}
+  ): Promise<Conversation> {
+    const result = await withDiscardedUpdates(
+      client,
+      async () =>
+        await client.request<SessionNewResult>(
+          "session/fork",
+          { sessionId, cwd, mcpServers: [] },
+          HANDSHAKE_TIMEOUT_MS
+        )
+    );
+    if (!result.sessionId) throw new AcpError("Antigravity agent did not return a forked session id");
+    if (result.sessionId === sessionId) {
+      throw new AcpError(
+        `Antigravity fork returned the parent session (${sessionId}) instead of a new session`
       );
     }
 
@@ -247,8 +305,14 @@ export class Conversation {
       lastTokenAt = now;
     };
     const toolIndex = new Map<string, ToolCallRecord & { startedAt?: number }>();
-    const timeoutMs =
-      handlers.timeoutMs && handlers.timeoutMs > 0 ? handlers.timeoutMs : PROMPT_TIMEOUT_FLOOR_MS;
+    const wallTimeoutMs =
+      handlers.timeoutMs !== undefined && handlers.timeoutMs > 0 ? handlers.timeoutMs : 0;
+    const idleTimeoutMs =
+      handlers.idleTimeoutMs !== undefined
+        ? Math.max(0, handlers.idleTimeoutMs)
+        : handlers.timeoutMs === undefined
+          ? PROMPT_TIMEOUT_FLOOR_MS
+          : 0;
 
     const emit = () =>
       handlers.onProgress?.({
@@ -386,7 +450,7 @@ export class Conversation {
       response = await this.client.request<PromptResult>(
         "session/prompt",
         { sessionId: this.sessionId, prompt: [{ type: "text", text: task }] },
-        timeoutMs
+        { timeoutMs: wallTimeoutMs, idleTimeoutMs }
       );
     } finally {
       handlers.signal?.removeEventListener("abort", abortListener);
@@ -422,11 +486,22 @@ export class Conversation {
 export async function runTaskAcp(options: AntigravityTaskOptions): Promise<AntigravityTaskResult> {
   const startedAt = Date.now();
   const client = AcpClient.spawn();
-  const timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : PROMPT_TIMEOUT_FLOOR_MS;
+  const wallTimeoutMs =
+    options.timeoutMs !== undefined && options.timeoutMs > 0
+      ? Math.min(options.timeoutMs, MAX_TIMER_MS)
+      : 0;
+  const idleTimeoutMs = options.timeoutMs === undefined ? PROMPT_TIMEOUT_FLOOR_MS : 0;
+  let timedOut = false;
 
   const onAbort = () => client.close();
   options.signal?.addEventListener("abort", onAbort, { once: true });
-  const timer = setTimeout(() => client.close(), timeoutMs);
+  const timer =
+    wallTimeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          client.close();
+        }, wallTimeoutMs)
+      : undefined;
 
   try {
     await client.request(
@@ -446,7 +521,8 @@ export async function runTaskAcp(options: AntigravityTaskOptions): Promise<Antig
       onProgress: options.onProgress,
       onPermission: options.onPermission,
       signal: options.signal,
-      timeoutMs,
+      timeoutMs: wallTimeoutMs,
+      idleTimeoutMs,
     });
 
     return {
@@ -462,8 +538,13 @@ export async function runTaskAcp(options: AntigravityTaskOptions): Promise<Antig
       durationMs: Date.now() - startedAt,
       transport: "acp",
     };
+  } catch (error) {
+    if (timedOut && !options.signal?.aborted) {
+      throw new AcpError(`Antigravity task timed out after ${wallTimeoutMs}ms`, error);
+    }
+    throw error;
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);
     client.close();
   }
@@ -481,21 +562,14 @@ async function openAgent(
   config: { model?: string; effort?: string },
   resumeId?: string
 ): Promise<Conversation | undefined> {
-  const client = AcpClient.spawn();
+  let client: AcpClient | undefined;
   try {
-    await client.request(
-      "initialize",
-      {
-        protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      },
-      INITIALIZE_TIMEOUT_MS
-    );
+    client = await initializeClient();
     return resumeId
       ? await Conversation.resume(client, resumeId, true, config)
       : await Conversation.start(client, cwd, true, config);
   } catch {
-    client.close();
+    client?.close();
     return undefined;
   }
 }
@@ -505,6 +579,19 @@ export async function openConversation(
   config: { model?: string; effort?: string } = {}
 ): Promise<Conversation | undefined> {
   return openAgent(cwd, config);
+}
+
+async function connectAndAttach(
+  attach: (client: AcpClient) => Promise<Conversation>
+): Promise<Conversation> {
+  let client: AcpClient | undefined;
+  try {
+    client = await initializeClient();
+    return await attach(client);
+  } catch (error) {
+    client?.close();
+    throw error instanceof Error ? error : new AcpError(String(error));
+  }
 }
 
 /**
@@ -518,19 +605,17 @@ export async function resumeConversation(
   sessionId: string,
   config: { model?: string; effort?: string } = {}
 ): Promise<Conversation> {
-  const client = AcpClient.spawn();
-  try {
-    await client.request(
-      "initialize",
-      {
-        protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      },
-      INITIALIZE_TIMEOUT_MS
-    );
-    return await Conversation.resume(client, sessionId, true, config);
-  } catch (error) {
-    client.close();
-    throw error instanceof Error ? error : new AcpError(String(error));
-  }
+  return connectAndAttach((client) => Conversation.resume(client, sessionId, true, config));
+}
+
+/**
+ * Fork an existing Antigravity session into a new independent `sessionId`
+ * carrying the parent's history and context.
+ */
+export async function forkConversation(
+  sessionId: string,
+  cwd: string,
+  config: { model?: string; effort?: string } = {}
+): Promise<Conversation> {
+  return connectAndAttach((client) => Conversation.fork(client, sessionId, cwd, true, config));
 }

@@ -282,8 +282,8 @@ tools/antigravity/
   stream-block.ts     live mutable Markdown response segments updated in place as `agent_message_chunk` streams
   tool-components.ts  live mutable `ToolExecutionComponent` per tool call (mutated in place on `tool_call_update`);
                       headers mirror native Pi colours — tool name in bold `toolTitle`, primary
-                      parameter in `accent`, except shell commands which are bold `toolTitle` like
-                      Pi's `bash` header; extras in `toolOutput`, line range in `warning`. A call that
+                      parameter in `accent` (including shell commands), extras in `toolOutput`, and
+                      line range in `warning`. A call that
                       carries a whole new file body (`write_file`'s `Content`) previews it under the
                       call line exactly like Pi's `write` renderer, blank line and all, ending in
                       `... (N more lines, M total, <key> to expand)`; an `edit_file` call previews Pi's
@@ -348,13 +348,15 @@ user input -> input hook returns { action: "handled" } (Pi's agent loop never st
                          creating one (see §4.1)
   -> live transcript:
        antigravity-user      user prompt bubble
-       antigravity-thinking  appended per reasoning segment, updated in place as `agent_thought_chunk` streams
+       antigravity-thinking  appended per reasoning segment, updated in place as `agent_thought_chunk` streams,
+                             and persisted when settled so reasoning renders intact on session resume
        antigravity-stream    appended per response segment, updated in place as `agent_message_chunk` streams
        antigravity-tool      appended on `tool_call`, mutated in place via `ToolExecutionComponent.updateResult()`
-                             on `tool_call_update` (with `normalize.ts` stripping `run_command` envelopes)
+                             on `tool_call_update` (with `normalize.ts` stripping `run_command` envelopes), and
+                             persisted with settled output (`update: true`) so tool results survive resume
        antigravity-turn      persisted turn record + summary (TTFT/TPS/tokens) + `sessionId`/`resumed`;
                              suppressed live when already streamed via `antigravity-stream`, rendered
-                             normally on session resume (`pi -r`)
+                             normally on session resume (`pi -r`, backfilling legacy thinking/tool entries)
        antigravity-session   the Pi transcript's binding to an Antigravity session (see §4.1)
   -> border-spinner.ts   embeds a working spinner in the editor's top border for the turn, reusing the
                          active custom editor (e.g. `PlanModeEditor`) and matching the clamped effort colour
@@ -377,8 +379,10 @@ transcript continues and reattaches with `session/resume` instead of starting ov
 ```
 
 `ownerSessionId` is the Pi session the binding belongs to. A fork copies its parent's transcript,
-so ownership — not mere presence — decides whether a binding is resumed: a binding written by the
-parent is inherited and ignored, while `/antigravity resume` writes one owned by the fork.
+so ownership — not mere presence — decides whether a binding is resumed directly or forked: a
+binding written by the parent triggers `session/fork` on the fork's first turn (yielding a new
+owned `sessionId` with the parent's Antigravity context), while `/antigravity resume` attaches a
+different session or `/antigravity detach` clears the pending fork to start blank.
 
 Custom entries never enter LLM context, they travel with the transcript, and they are append-only, so
 `pi -r`, `pi --continue`, `pi --session <id>`, and `/fork` all see the same binding without a sidecar
@@ -394,25 +398,34 @@ than deleting anything.
 | model switch away, then back | process closed, binding kept → the next turn resumes it |
 | Pi restart / `-r` / `--continue` | same: the binding is read from the transcript |
 | `/antigravity resume [id]` | no argument opens a picker over `session/list` for this workspace; an id or unique prefix attaches directly. The binding is written immediately, so it survives quitting before the first turn |
-| `/antigravity detach` | cancels a running turn, writes the clear marker; the next turn starts fresh |
+| `/antigravity fork` | clones the current Pi session at the leaf (`position: "at"`); the fork's first turn calls `session/fork` on Antigravity |
+| `/antigravity detach` | cancels a running turn, clears any owned or pending-fork binding; the next turn starts fresh |
 | Antigravity forgot the session | `Failed to read session …` → warn, clear the binding, start a new session, persist it |
 | agent could not start | report the error, keep the binding for a later turn |
 | cancelled or failed turn | keep the binding: a retry resumes rather than restarts |
 | Antigravity moved past this transcript | warn once per Pi session when `updatedAt` exceeds the newest rendered turn by >60 s |
-| `/fork` or `pi --fork` | **starts its own session** unless attached explicitly (see below) |
+| `/clone`, `/fork`, `pi --fork`, or `/antigravity fork` | **calls `session/fork`** on an inherited Antigravity binding to branch into its own `sessionId` (see below) |
 
-**Forks are deliberately not automatic.** A forked Pi session copies its parent's transcript,
-including the binding, so an automatic resume would put both branches on one Antigravity history and
-interleave their turns. A binding only applies when this Pi session owns it (`ownerSessionId`), so a
-fork starts its own session; `/antigravity resume <id>` writes an owned binding, which then sticks
-across restarts like any other.
+**Forks isolate their Antigravity history via `session/fork`.** A forked Pi session copies its
+parent's transcript, including the binding, so resuming the parent's `sessionId` directly would
+interleave both branches on one Antigravity history. Because a binding only resumes directly when
+this Pi session owns it (`ownerSessionId`), an inherited binding instead runs `session/fork` on the
+fork's first turn and persists the new returned `sessionId` under the fork's own `ownerSessionId`.
+If the parent session was deleted or `session/fork` is unsupported, pipe mode warns and falls back
+to `session/new`. `/antigravity detach` clears the pending fork to start blank, and
+`/antigravity resume <id>` attaches an explicit session instead. (Note: `session/fork` branches
+Antigravity's latest session state; `/tree` cannot rewind Antigravity to an earlier mid-session
+turn.)
 
-**Known limitation: pure pipe-mode Pi sessions are not persisted by Pi.** Pi creates a session file
-only once a user/assistant *message* exists, and pipe mode consumes the turn through the `input` hook,
-so it never writes one. A Pi session whose only turns were Antigravity therefore has no file for
-`pi -r` to restore, and nothing to bind. Antigravity's own session survives regardless — pick it with
-`/antigravity resume`, which lists `agy`'s sessions rather than Pi's. Sessions that also contain a
-normal Pi turn (including a first `antigravity_task` or Pi-model turn) do persist and resume normally.
+**Pure pipe-mode Pi sessions persist for `pi -r`, `pi -c`, and `/resume`.** Pi normally defers creating
+a session `.jsonl` file until a `user`/`assistant` *message* exists, and pipe mode consumes turns
+through the `input` hook without writing LLM messages. To keep pure Antigravity sessions resumable
+without polluting Pi's LLM context, pipe mode flushes the `.jsonl` file via `setSessionFile` on
+the first pipe turn or `/antigravity resume` attach (honoring `--no-session`), sets a `session_info`
+title from the first prompt or attached Antigravity session when unnamed (so Pi's picker does not
+show `(no messages)`), and restores the recorded `google-antigravity/*` model and thinking level
+on `session_start`. Note that Pi's session picker still counts `0` messages and timestamps pure
+custom-entry sessions by creation time (`pi -c` uses file `mtime`, which updates on every turn).
 
 **Drift is reported, not repaired.** Antigravity owns the conversation; the Pi transcript only
 renders what it recorded, so the two can diverge — a turn run on the same session from another Pi

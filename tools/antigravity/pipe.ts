@@ -12,15 +12,19 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { openConversation, PROMPT_TIMEOUT_FLOOR_MS, type Conversation } from "./acp-session.js";
+import { openConversation, PIPE_IDLE_TIMEOUT_MS, type Conversation } from "./acp-session.js";
 import {
   AGY_PROVIDER_ID, clampEffort, isAgyModel, loadCachedModels, toAgentConfig, type AgyModelEntry,
 } from "./catalog.js";
 import { detectAgy } from "./detect.js";
 import { PipeLoader } from "./loader.js";
-import { clearExternalTurnStats, recordExternalTurn } from "../../ux/usage/external-stats.js";
+import {
+  clearExternalTurnStats,
+  recordExternalTurn,
+  updateExternalContext,
+} from "../../ux/usage/external-stats.js";
 import { clearToolComponents, isToolCallSettled, trackToolCall } from "./tool-components.js";
-import { ensureTuiProbed, setUiContext } from "./live-ui.js";
+import { ensureTuiProbed, repaint, setUiContext } from "./live-ui.js";
 import { hideBorderSpinner, showBorderSpinner } from "./border-spinner.js";
 import { flushThinking, setThinking, resetThinking } from "./thinking-block.js";
 import {
@@ -35,9 +39,14 @@ import { buildSummary } from "./entry-renderer.js";
 import {
   activeBinding,
   clearBinding,
+  ensurePiSessionPersisted,
+  ensurePipeSessionName,
+  forkBinding,
+  inheritedBinding,
   lastAgyActivity,
   ownsBinding,
   persistBinding,
+  restorePipeSessionSelection,
   resumeBinding,
 } from "./session-bindings.js";
 import type { AgyDetection, ToolCallRecord } from "./types.js";
@@ -61,6 +70,8 @@ export interface PipeTurnEntry {
    * starting one, so a resumed transcript is not mistaken for a new session.
    */
   resumed?: boolean;
+  /** Parent Antigravity session id when this turn opened a `session/fork`. */
+  forkedFrom?: string;
   usage?: { inputTokens?: number; outputTokens?: number; thoughtTokens?: number; totalTokens?: number };
   context?: { used: number; size: number };
   durationMs: number;
@@ -70,6 +81,8 @@ export interface PipeTurnEntry {
   decodeMs?: number;
   /** Live turn identifier used to avoid duplicating streamed blocks in the active session. */
   liveTurnId?: string;
+  /** Unique turn identifier tying `antigravity-thinking` and `antigravity-tool` entries together. */
+  turnId?: string;
   error?: string;
 }
 
@@ -88,9 +101,13 @@ interface PipeState {
   sessionBinding?: { sessionId: string; cwd: string };
   /** Session id `/antigravity resume` attached explicitly. */
   pendingResume?: string;
+  /** Inherited parent session id on a fork waiting for `session/fork` on turn 1. */
+  pendingForkFrom?: string;
 
   /** Whether the live conversation continued an earlier Antigravity session. */
   conversationResumed: boolean;
+  /** Parent session id when the current conversation was created via `session/fork`. */
+  conversationForkedFrom?: string;
   cwd: string;
   detection?: AgyDetection;
   running: boolean;
@@ -143,6 +160,7 @@ function releaseConversation(): void {
   state.conversationModelId = undefined;
   state.conversationEffort = undefined;
   state.conversationResumed = false;
+  state.conversationForkedFrom = undefined;
   current?.close();
 }
 
@@ -151,6 +169,7 @@ function closeConversation(pi?: ExtensionAPI): void {
   releaseConversation();
   state.sessionBinding = undefined;
   state.pendingResume = undefined;
+  state.pendingForkFrom = undefined;
   if (pi) clearBinding(pi);
 }
 
@@ -161,6 +180,7 @@ function adoptConversation(pi: ExtensionAPI, conversation: Conversation, ctx: Ex
   const binding = { sessionId: conversation.sessionId, model: conversation.model, cwd: state.cwd };
   state.sessionBinding = { sessionId: binding.sessionId, cwd: binding.cwd };
   state.pendingResume = undefined;
+  state.pendingForkFrom = undefined;
   // A binding this Pi session already owns needs no second entry; a new session,
   // or one inherited through a fork, does.
   const current = activeBinding(ctx);
@@ -184,6 +204,20 @@ function resumeTarget(ctx: ExtensionContext): string | undefined {
   const bound = activeBinding(ctx);
   if (ownsBinding(ctx, bound)) return bound?.sessionId;
   return state.sessionBinding?.sessionId;
+}
+
+/**
+ * The parent Antigravity session a forked Pi session should branch from on its
+ * first turn via `session/fork`, unless overridden or detached.
+ */
+function forkSource(ctx: ExtensionContext): string | undefined {
+  if (state.pendingForkFrom) return state.pendingForkFrom;
+  return inheritedBinding(ctx)?.sessionId;
+}
+
+function notifyWarning(ctx: ExtensionContext, message: string): void {
+  if (ctx.hasUI) ctx.ui.notify(message, "warning");
+  else console.error(`[antigravity] ${message}`);
 }
 
 /**
@@ -218,7 +252,7 @@ async function ensureConversation(
   releaseConversation();
   const config = toAgentConfig(entry, ctx.thinkingLevel);
 
-  // 1. Continue the session this Pi session was already using.
+  // 1. Continue the session this Pi session already owns (or attached explicitly).
   const target = resumeTarget(ctx);
   if (target) {
     const outcome = await resumeBinding(target, config);
@@ -227,17 +261,17 @@ async function ensureConversation(
       state.conversationModelId = entry.id;
       state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
       state.conversationResumed = true;
+      state.conversationForkedFrom = undefined;
       adoptConversation(pi, outcome.conversation, ctx);
       return { conversation: outcome.conversation };
     }
     if (outcome.status === "gone") {
       // Antigravity no longer knows this session. Stop pointing at it rather
       // than retrying a dead id on every turn.
-      const message =
-        `Antigravity session ${target} is no longer available ` +
-        `(${outcome.error}). Starting a new Antigravity session.`;
-      if (ctx.hasUI) ctx.ui.notify(message, "warning");
-      else console.error(`[antigravity] ${message}`);
+      notifyWarning(
+        ctx,
+        `Antigravity session ${target} is no longer available (${outcome.error}). Starting a new Antigravity session.`
+      );
       closeConversation(pi);
     } else {
       state.pendingResume = target;
@@ -245,7 +279,33 @@ async function ensureConversation(
     }
   }
 
-  // 2. Otherwise start a new session and bind it to this Pi transcript.
+  // 2. If this Pi session is a fork with an inherited binding, fork Antigravity too.
+  const source = forkSource(ctx);
+  if (source) {
+    const outcome = await forkBinding(source, state.cwd, config);
+    if (outcome.status === "forked") {
+      state.conversation = outcome.conversation;
+      state.conversationModelId = entry.id;
+      state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
+      state.conversationResumed = false;
+      state.conversationForkedFrom = source;
+      adoptConversation(pi, outcome.conversation, ctx);
+      return { conversation: outcome.conversation };
+    }
+    if (outcome.status === "gone" || outcome.status === "unsupported") {
+      const reason =
+        outcome.status === "unsupported"
+          ? `Antigravity agent does not support session/fork (${outcome.error})`
+          : `Antigravity parent session ${source} is no longer available (${outcome.error})`;
+      notifyWarning(ctx, `${reason}. Starting a new Antigravity session.`);
+      closeConversation(pi);
+    } else {
+      state.pendingForkFrom = source;
+      return { error: `Could not fork Antigravity session ${source}: ${outcome.error}` };
+    }
+  }
+
+  // 3. Otherwise start a new session and bind it to this Pi transcript.
   const conversation = await openConversation(state.cwd, config);
   if (!conversation) {
     return { error: "Could not start the Antigravity agent. Check `/antigravity`." };
@@ -254,6 +314,7 @@ async function ensureConversation(
   state.conversationModelId = entry.id;
   state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
   state.conversationResumed = false;
+  state.conversationForkedFrom = undefined;
   adoptConversation(pi, conversation, ctx);
 
   return { conversation };
@@ -267,10 +328,19 @@ async function ensureConversation(
  * attachment survives leaving Pi before chatting and a later `pi -r` continues
  * the session that was picked.
  */
-export function attachSession(pi: ExtensionAPI, ctx: ExtensionContext, sessionId: string): void {
+export function attachSession(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  sessionId: string,
+  title?: string
+): void {
   releaseConversation();
   state.sessionBinding = { sessionId, cwd: state.cwd };
   state.pendingResume = sessionId;
+  state.pendingForkFrom = undefined;
+  if (ensurePiSessionPersisted(ctx) && title) {
+    ensurePipeSessionName(pi, ctx, title);
+  }
   try {
     persistBinding(pi, ctx, { sessionId, cwd: state.cwd });
   } catch {
@@ -292,25 +362,36 @@ export function pendingSessionResume(): string | undefined {
   return state.conversation?.sessionId ?? state.pendingResume ?? state.sessionBinding?.sessionId;
 }
 
+/**
+ * Parent Antigravity session waiting to be forked on the next turn, if any.
+ */
+export function pendingSessionFork(): string | undefined {
+  if (pendingSessionResume()) return undefined;
+  return state.pendingForkFrom;
+}
+
 export const TOOL_ENTRY_TYPE = "antigravity-tool";
 export const THINKING_ENTRY_TYPE = "antigravity-thinking";
 
 /** Tool calls already written to the transcript in the current turn. */
 let emittedToolCalls = new Set<string>();
+/** Tool calls whose settled output has already been persisted in the current turn. */
+let settledToolCalls = new Set<string>();
 
 function toolKey(call: { id?: string; name: string; title: string }): string {
   return call.id ?? `${call.name}:${call.title}`;
 }
 
 /**
- * Append one live tool-call entry on first sighting (`tool_call`) and update
- * its mutable component in place when the settled result (`tool_call_update`)
- * arrives.
+ * Append one live tool-call entry on first sighting (`tool_call`), mutate its
+ * live component in place when the settled result (`tool_call_update`) arrives,
+ * and persist a settled update entry so resume renders full tool results.
  */
 function emitToolCalls(
   pi: ExtensionAPI,
   calls: ToolCallRecord[],
-  ctx: ExtensionContext
+  ctx: ExtensionContext,
+  turnId: string
 ): void {
   if (!ctx.hasUI) return;
   for (const call of calls) {
@@ -321,17 +402,30 @@ function emitToolCalls(
       // First sighting: create the box in its pending state and let its live
       // component be updated in place when the result arrives.
       emittedToolCalls.add(key);
-      trackToolCall(call, false);
+      trackToolCall(call, false, turnId);
       try {
-        pi.appendEntry(TOOL_ENTRY_TYPE, { call });
+        pi.appendEntry(TOOL_ENTRY_TYPE, { call, turnId });
       } catch {
         // Transcript rendering is best-effort.
       }
-      if (settled) trackToolCall(call, true);
+      if (settled) {
+        settledToolCalls.add(key);
+        trackToolCall(call, true, turnId);
+      }
       continue;
     }
 
-    if (settled) trackToolCall(call, true);
+    if (settled) {
+      trackToolCall(call, true, turnId);
+      if (!settledToolCalls.has(key)) {
+        settledToolCalls.add(key);
+        try {
+          pi.appendEntry(TOOL_ENTRY_TYPE, { call, turnId, update: true });
+        } catch {
+          // Transcript rendering is best-effort.
+        }
+      }
+    }
   }
 }
 
@@ -361,6 +455,7 @@ async function runPipeTurn(
   state.running = true;
   const startedAt = Date.now();
   emittedToolCalls = new Set<string>();
+  settledToolCalls = new Set<string>();
   const turnId = `${startedAt}-${Math.random().toString(36).slice(2, 8)}`;
   let segmentSeq = 0;
   let thoughtCursor = 0;
@@ -373,10 +468,24 @@ async function runPipeTurn(
   let activeTextEmitted = false;
   let lastEmittedKind: "thought" | "text" | "tool" | undefined;
   let streamedAnyText = false;
+  let lastContextUsed: number | undefined;
+  let lastContextSize: number | undefined;
 
   const closeActiveThought = () => {
     if (!activeThoughtId) return;
     flushThinking(activeThoughtId);
+    if (ctx.hasUI && activeThoughtEmitted && activeThoughtText.trim().length > 0) {
+      try {
+        pi.appendEntry(THINKING_ENTRY_TYPE, {
+          segmentId: activeThoughtId,
+          turnId,
+          text: activeThoughtText.trim(),
+          settled: true,
+        });
+      } catch {
+        // Transcript rendering is best-effort.
+      }
+    }
     activeThoughtId = undefined;
     activeThoughtText = "";
     activeThoughtEmitted = false;
@@ -392,6 +501,12 @@ async function runPipeTurn(
 
   setUiContext(ctx.ui);
   ensureTuiProbed(ctx);
+
+  // Flush Pi's `.jsonl` file before writing custom pipe entries so pure
+  // Antigravity sessions persist without needing a normal Pi message first.
+  if (ensurePiSessionPersisted(ctx)) {
+    ensurePipeSessionName(pi, ctx, prompt);
+  }
 
   // Echo the prompt as its own entry so the transcript reads user → answer,
   // matching native Pi. TUI only; print mode already shows the prompt.
@@ -455,9 +570,20 @@ async function runPipeTurn(
     }
 
     const turn = await conversation.send(prompt, {
-      timeoutMs: PROMPT_TIMEOUT_FLOOR_MS,
+      timeoutMs: 0,
+      idleTimeoutMs: PIPE_IDLE_TIMEOUT_MS,
       signal: controller.signal,
       onProgress: (progress) => {
+        if (
+          progress.context &&
+          progress.context.size > 0 &&
+          (progress.context.used !== lastContextUsed || progress.context.size !== lastContextSize)
+        ) {
+          lastContextUsed = progress.context.used;
+          lastContextSize = progress.context.size;
+          updateExternalContext(AGY_PROVIDER_ID, progress.context);
+          if (ctx.hasUI) repaint();
+        }
         if (ctx.hasUI) {
           const thoughtDelta =
             progress.thought.length > thoughtCursor ? progress.thought.slice(thoughtCursor) : "";
@@ -481,7 +607,7 @@ async function runPipeTurn(
               activeThoughtEmitted = true;
               lastEmittedKind = "thought";
               try {
-                pi.appendEntry(THINKING_ENTRY_TYPE, { segmentId: activeThoughtId });
+                pi.appendEntry(THINKING_ENTRY_TYPE, { segmentId: activeThoughtId, turnId });
               } catch {
                 // Transcript rendering is best-effort.
               }
@@ -516,7 +642,7 @@ async function runPipeTurn(
               closeActiveText();
               lastEmittedKind = "tool";
             }
-            emitToolCalls(pi, progress.tools, ctx);
+            emitToolCalls(pi, progress.tools, ctx, turnId);
           }
         }
       },
@@ -553,6 +679,8 @@ async function runPipeTurn(
       context: turn.context,
     });
 
+    const forkedFrom = state.conversationForkedFrom;
+    state.conversationForkedFrom = undefined;
     const turnEntry: PipeTurnEntry = {
       prompt,
       text: turn.text,
@@ -562,11 +690,13 @@ async function runPipeTurn(
       tier: conversation.tier,
       sessionId: conversation.sessionId,
       resumed: state.conversationResumed || undefined,
+      forkedFrom,
       usage: turn.usage,
       context: turn.context,
       durationMs: Date.now() - startedAt,
       ttftMs: turn.ttftMs,
       decodeMs: turn.decodeMs,
+      turnId,
     };
 
     if (ctx.hasUI && streamedAnyText) {
@@ -605,6 +735,8 @@ async function runPipeTurn(
       }
     }
     reportTurn(pi, errorEntry, ctx);
+    rehydrateExternalStats(ctx);
+    if (ctx.hasUI) repaint();
   } finally {
     state.running = false;
     state.controller = undefined;
@@ -695,6 +827,22 @@ async function reportStaleBinding(ctx: ExtensionContext): Promise<void> {
   else console.error(`[antigravity] ${message}`);
 }
 
+/** Rehydrate cumulative Antigravity footer telemetry from the active transcript branch. */
+function rehydrateExternalStats(ctx: ExtensionContext): void {
+  clearExternalTurnStats(AGY_PROVIDER_ID);
+  for (const entry of ctx.sessionManager.getBranch()) {
+    if (entry.type !== "custom" || entry.customType !== PIPE_ENTRY_TYPE) continue;
+    const data = entry.data as Partial<PipeTurnEntry> | undefined;
+    if (!data || data.error) continue;
+    recordExternalTurn(AGY_PROVIDER_ID, {
+      inputTokens: data.usage?.inputTokens,
+      outputTokens: data.usage?.outputTokens,
+      elapsedMs: data.durationMs,
+      context: data.context,
+    });
+  }
+}
+
 /** Wire pipe-mode handlers. Call once at extension load. */
 export function registerPipeMode(pi: ExtensionAPI): void {
   const syncModel = (model: Model<Api> | undefined): boolean => {
@@ -715,35 +863,61 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     if (armed) await checkStaleBinding(ctx);
   });
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
     state.cwd = ctx.cwd;
     state.detection = undefined;
     bypassNotified = false;
     emittedToolCalls = new Set<string>();
-    clearExternalTurnStats(AGY_PROVIDER_ID);
-    clearToolComponents();
-    clearStreamBlocks();
-    resetThinking();
+    settledToolCalls = new Set<string>();
+    setUiContext(ctx.ui);
+    if (ctx.hasUI) ensureTuiProbed(ctx);
+    rehydrateExternalStats(ctx);
+    // `/resume`, `/fork`, and `/reload` render transcript entries *before*
+    // `session_start` fires, so only clear on fresh startup/new (outgoing
+    // sessions already cleared in `session_shutdown`).
+    if (event.reason === "startup" || event.reason === "new") {
+      clearToolComponents();
+      clearStreamBlocks();
+      resetThinking();
+    }
     releaseConversation();
     // Resuming an Antigravity session is automatic: the binding lives in the
     // transcript, so `pi -r`/`--continue`/`--session` continue where they left
-    // off. A binding inherited through a fork is not this session's, so it is
-    // ignored; `/antigravity resume` attaches one deliberately.
+    // off. A binding inherited through a fork is forked via `session/fork` on
+    // the first turn so the fork keeps the parent's history on its own id.
     state.pendingResume = undefined;
     state.stalenessChecked = false;
     const bound = activeBinding(ctx);
-    state.sessionBinding = ownsBinding(ctx, bound) ? bound : undefined;
-    if (syncModel(ctx.model)) await checkStaleBinding(ctx);
+    const owned = ownsBinding(ctx, bound);
+    state.sessionBinding = owned ? bound : undefined;
+    state.pendingForkFrom = !owned && bound ? bound.sessionId : undefined;
+    await restorePipeSessionSelection(pi, ctx, event.reason);
+    if (syncModel(ctx.model)) {
+      if (ctx.hasUI) repaint();
+      await checkStaleBinding(ctx);
+    }
+  });
+
+  pi.on("session_tree", (_event, ctx) => {
+    rehydrateExternalStats(ctx);
+    clearToolComponents();
+    clearStreamBlocks();
+    resetThinking();
+    if (ctx.hasUI) repaint();
   });
 
   pi.on("session_shutdown", async () => {
     releaseConversation();
     state.sessionBinding = undefined;
     state.pendingResume = undefined;
+    state.pendingForkFrom = undefined;
     state.stalenessChecked = false;
     state.armed = false;
     state.running = false;
     bypassNotified = false;
+    emittedToolCalls = new Set<string>();
+    settledToolCalls = new Set<string>();
+    setUiContext(undefined);
     clearToolComponents();
     clearStreamBlocks();
     resetThinking();

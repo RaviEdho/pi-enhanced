@@ -37,13 +37,15 @@ const GLOBAL_THEME_SYMBOL = Symbol.for("@earendil-works/pi-coding-agent:theme");
 
 interface Entry {
   call: ToolCallRecord;
+  entryId?: string;
   component?: ToolExecutionComponent;
 }
 
 const registry = new Map<string, Entry>();
 
-function keyOf(call: ToolCallRecord): string {
-  return call.id ?? `${call.name}:${call.title}`;
+function keyOf(call: ToolCallRecord, turnId?: string): string {
+  const base = call.id ?? `${call.name}:${call.title}`;
+  return turnId ? `${turnId}:${base}` : base;
 }
 
 export function isToolCallSettled(call: ToolCallRecord): boolean {
@@ -387,13 +389,12 @@ const EDIT_CONTEXT_LINES = 4;
 
 /**
  * One-line call header in Pi's native tool style: bold `toolTitle` name, the
- * primary argument in `accent` — or, for shell commands, bold `toolTitle` like
- * Pi's `bash` header — extra arguments in `toolOutput`, and a read line range
- * in `warning`.
+ * primary argument in `accent` (including shell commands like `run_command`),
+ * extra arguments in `toolOutput`, and a read line range in `warning`.
  *
- * Mirrors the built-in renderers (`read`, `bash`, `grep`, `find`), which colour
- * the parameter separately from the tool name instead of dimming the whole
- * detail to `muted`. `agy`'s `toolSummary`/`toolAction` intent annotations are
+ * Mirrors the built-in renderers (`read`, `grep`, `find`), which colour the
+ * parameter separately from the tool name instead of dimming the whole detail
+ * to `muted`. `agy`'s `toolSummary`/`toolAction` intent annotations are
  * dropped from the header: they describe the call for `agy`'s own UI rather
  * than parametrise it, and `jsonschema:"-"` keeps them out of the tool schema.
  *
@@ -459,13 +460,9 @@ export function formatCallHeader(
 
   if (primary) {
     const shown = clip(primary, 100);
-    // Paths keep the native `read`/`ls` accent styling. A shell command matches
-    // Pi's `bash` header exactly (`$ <command>`): bold `toolTitle`, not accent.
-    primaryStyled = isPathPrimary
-      ? styledPath(shown, theme, cwd)
-      : kind === "execute"
-        ? theme.fg("toolTitle", theme.bold(shown))
-        : theme.fg("accent", shown);
+    // Paths keep the native `read`/`ls` accent+hyperlink styling; every other
+    // primary argument (including `run_command`) uses `accent`.
+    primaryStyled = isPathPrimary ? styledPath(shown, theme, cwd) : theme.fg("accent", shown);
   }
 
   // Extra scalar arguments, native style: ` (limit 20)` in toolOutput.
@@ -776,75 +773,69 @@ export function formatToolRecordResult(
 }
 
 /**
- * Renderers for Antigravity's tools. These only draw the content; Pi's
- * `ToolExecutionComponent` supplies the status-tinted shell, padding, and
- * expand behaviour.
+ * Renderers for an Antigravity tool call. Closed over the specific registry
+ * `Entry` so multiple turns or rebuilt entries never collide by `toolCallId`.
+ * Pi's `ToolExecutionComponent` supplies the status-tinted shell and expand
+ * behaviour.
  */
-const antigravityRenderers: ToolRenderers = {
-  renderCall: (args: unknown, theme: Theme, context) => {
-    const recordArgs = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
-    const call = currentCall(context.toolCallId);
-    const record: ToolCallRecord = call ?? {
-      name: "tool",
-      title: "",
-      kind: undefined,
-      args: recordArgs,
-    };
-    return new Text(
-      formatCallHeader(record, theme, context.cwd ?? process.cwd(), {
-        expanded: context.expanded,
-        body: true,
-        keyText: context.keyText,
-        invalidate: context.invalidate,
-      }),
-      0,
-      0
-    );
-  },
-  renderResult: (result, options, theme, context) => {
-    const details = result.details as { call?: ToolCallRecord } | undefined;
-    const call = details?.call ?? currentCall(context?.toolCallId);
-    if (call) {
-      const rendered = formatToolRecordResult(call, options.expanded, theme, {
-        keyText: context?.keyText,
-      });
-      return new Text(rendered, 0, 0);
-    }
-    const raw = result.content
-      .filter((part): part is { type: "text"; text: string } => part.type === "text" && Boolean(part.text))
-      .map((part) => part.text)
-      .join("\n");
-    if (!raw.trim()) return new Text("", 0, 0);
-    return new Text(
-      formatStyledPreview(raw, {
-        theme,
-        color: context?.isError ? "error" : "toolOutput",
-        expanded: options.expanded,
-        keyText: context?.keyText,
-      }),
-      0,
-      0
-    );
-  },
-};
-
-/** The record currently being rendered, for `renderCall`. */
-function currentCall(toolCallId: string | undefined): ToolCallRecord | undefined {
-  if (!toolCallId) return undefined;
-  for (const entry of registry.values()) {
-    if ((entry.call.id ?? "") === toolCallId) return entry.call;
-  }
-  return undefined;
+function createEntryRenderers(entry: Entry): ToolRenderers {
+  return {
+    renderCall: (args: unknown, theme: Theme, context) => {
+      const recordArgs = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+      const record: ToolCallRecord = entry.call ?? {
+        name: "tool",
+        title: "",
+        kind: undefined,
+        args: recordArgs,
+      };
+      return new Text(
+        formatCallHeader(record, theme, context.cwd ?? process.cwd(), {
+          expanded: context.expanded,
+          body: true,
+          keyText: context.keyText,
+          invalidate: context.invalidate,
+        }),
+        0,
+        0
+      );
+    },
+    renderResult: (result, options, theme, context) => {
+      const details = result.details as { call?: ToolCallRecord } | undefined;
+      const call = details?.call ?? entry.call;
+      if (call) {
+        const rendered = formatToolRecordResult(call, options.expanded, theme, {
+          keyText: context?.keyText,
+        });
+        return new Text(rendered, 0, 0);
+      }
+      const raw = result.content
+        .filter((part): part is { type: "text"; text: string } => part.type === "text" && Boolean(part.text))
+        .map((part) => part.text)
+        .join("\n");
+      if (!raw.trim()) return new Text("", 0, 0);
+      return new Text(
+        formatStyledPreview(raw, {
+          theme,
+          color: context?.isError ? "error" : "toolOutput",
+          expanded: options.expanded,
+          keyText: context?.keyText,
+        }),
+        0,
+        0
+      );
+    },
+  };
 }
 
 /** Build the component for a tool call, marked as started. */
-function build(call: ToolCallRecord): ToolExecutionComponent {
+function build(entry: Entry): ToolExecutionComponent {
+  const { call } = entry;
   const component = new ToolExecutionComponent(
     call.name,
     call.id ?? "",
     call.args ?? {},
     undefined,
-    antigravityRenderers,
+    createEntryRenderers(entry),
     activeTui(),
     process.cwd()
   );
@@ -857,14 +848,22 @@ function build(call: ToolCallRecord): ToolExecutionComponent {
   return component;
 }
 
+/** Whether `call` already has a rendered `antigravity-tool` component in the transcript. */
+export function hasRenderedToolCall(call: ToolCallRecord, turnId?: string): boolean {
+  return Boolean(registry.get(keyOf(call, turnId))?.component);
+}
+
 /**
- * Register or update a call. Called from the ACP notification handler twice:
- * on `tool_call` (pending) and on `tool_call_update` (settled).
+ * Register or update a call. Called from the ACP notification handler on
+ * `tool_call` (pending) and `tool_call_update` (settled), and on resume from
+ * persisted `antigravity-tool` / `antigravity-turn` entries.
  */
-export function trackToolCall(call: ToolCallRecord, settled: boolean): void {
-  const key = keyOf(call);
+export function trackToolCall(call: ToolCallRecord, settled: boolean, turnId?: string): void {
+  const key = keyOf(call, turnId);
   const entry = registry.get(key) ?? { call };
-  entry.call = call;
+  if (!entry.component || settled || !isToolCallSettled(entry.call)) {
+    entry.call = call;
+  }
   registry.set(key, entry);
   if (settled && entry.component) {
     entry.component.updateResult(resultOf(call), false);
@@ -873,17 +872,32 @@ export function trackToolCall(call: ToolCallRecord, settled: boolean): void {
 }
 
 /** Renderer for the `antigravity-tool` entry: the live component, once. */
-export function renderToolEntry(call: ToolCallRecord, expanded: boolean, _theme: Theme): ToolExecutionComponent {
-  const key = keyOf(call);
-  const entry = registry.get(key) ?? { call };
-  entry.call = call;
+export function renderToolEntry(
+  call: ToolCallRecord,
+  expanded: boolean,
+  _theme: Theme,
+  options: { turnId?: string; entryId?: string } = {}
+): ToolExecutionComponent {
+  const key = keyOf(call, options.turnId);
+  const existing = registry.get(key);
+  const isDifferentEntry = Boolean(
+    options.entryId && existing?.entryId && existing.entryId !== options.entryId
+  );
+  const entry: Entry = isDifferentEntry
+    ? { call, entryId: options.entryId }
+    : (existing ?? { call, entryId: options.entryId });
+  if (options.entryId && !entry.entryId) entry.entryId = options.entryId;
+  // Keep a settled record intact if Pi rebuilds the pending entry on Ctrl+O.
+  if (!entry.component || isToolCallSettled(call) || !isToolCallSettled(entry.call)) {
+    entry.call = call;
+  }
   registry.set(key, entry);
   if (!entry.component) {
-    entry.component = build(call);
+    entry.component = build(entry);
     // A call that was already settled before its first render shows its result
     // immediately.
-    if (isToolCallSettled(call)) {
-      entry.component.updateResult(resultOf(call), false);
+    if (isToolCallSettled(entry.call)) {
+      entry.component.updateResult(resultOf(entry.call), false);
     }
   }
   entry.component.setExpanded(expanded);

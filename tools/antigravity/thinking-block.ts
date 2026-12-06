@@ -27,6 +27,8 @@ interface ThinkingSegment {
 
 let activeSegmentId = "default";
 const segments = new Map<string, ThinkingSegment>();
+const liveSegmentIds = new Set<string>();
+const renderedThinkingTurns = new Set<string>();
 
 /** Mutable component that keeps its Markdown in sync with the stream. */
 class ThinkingComponent implements Component {
@@ -96,10 +98,13 @@ export function resetThinking(segmentId?: string): void {
       if (seg.timer) clearTimeout(seg.timer);
     }
     segments.clear();
+    liveSegmentIds.clear();
+    renderedThinkingTurns.clear();
     activeSegmentId = "default";
     return;
   }
   activeSegmentId = segmentId;
+  liveSegmentIds.add(segmentId);
   if (!segments.has(segmentId)) {
     segments.set(segmentId, { text: "", dirty: false });
   }
@@ -110,6 +115,7 @@ export function resetThinking(segmentId?: string): void {
  */
 export function setThinking(text: string | undefined, segmentId?: string): void {
   const id = segmentId ?? activeSegmentId;
+  liveSegmentIds.add(id);
   const next = text ?? "";
   let entry = segments.get(id);
   if (!entry) {
@@ -150,9 +156,44 @@ export function hasThinking(): boolean {
   return currentThinking().length > 0;
 }
 
+/** Whether `segmentId` was streamed live in the current Pi session. */
+export function isLiveThinkingSegment(segmentId?: string): boolean {
+  return Boolean(segmentId && liveSegmentIds.has(segmentId));
+}
+
+/** Record that a turn's reasoning was already rendered by an `antigravity-thinking` entry. */
+export function markThinkingTurnRendered(turnId?: string): void {
+  if (turnId) renderedThinkingTurns.add(turnId);
+}
+
+/** Whether `turnId` already rendered persisted `antigravity-thinking` entries on resume. */
+export function hasRenderedThinkingTurn(turnId?: string): boolean {
+  return Boolean(turnId && renderedThinkingTurns.has(turnId));
+}
+
+/** Standalone thinking component for persisted/resumed reasoning text. */
+export function createThinkingComponent(
+  text: string | undefined,
+  expanded: boolean,
+  theme: Theme
+): Component | undefined {
+  const trimmed = text?.trim();
+  if (!trimmed) return undefined;
+  return new ThinkingComponent(theme, expanded, trimmed);
+}
+
 /** Renderer for the `antigravity-thinking` entry. */
-export function renderThinkingEntry(expanded: boolean, theme: Theme, segmentId?: string): Component | undefined {
+export function renderThinkingEntry(
+  expanded: boolean,
+  theme: Theme,
+  segmentId?: string,
+  persistedText?: string
+): Component | undefined {
   const id = segmentId ?? activeSegmentId;
+  if (persistedText !== undefined) {
+    if (liveSegmentIds.has(id)) return undefined;
+    return createThinkingComponent(persistedText, expanded, theme);
+  }
   const entry = segments.get(id);
   if (!entry) return undefined;
   if (!entry.component) entry.component = new ThinkingComponent(theme, expanded, entry.text);

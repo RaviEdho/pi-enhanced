@@ -19,11 +19,13 @@ import {
   attachSession,
   detachSession,
   isPipeArmed,
+  pendingSessionFork,
   pendingSessionResume,
   registerPipeMode,
 } from "./pipe.js";
 import {
   activeBinding,
+  ensurePiSessionPersisted,
   formatAgySession,
   isForkedSession,
   listAgySessions,
@@ -66,7 +68,7 @@ async function handleResume(pi: ExtensionAPI, args: string | undefined, ctx: Ext
       session.sessionId.toLowerCase().startsWith(requested.toLowerCase())
     );
     if (candidates.length === 1) {
-      attachSession(pi, ctx, candidates[0]!.sessionId);
+      attachSession(pi, ctx, candidates[0]!.sessionId, candidates[0]!.title);
       notify(ctx, `Antigravity: the next turn continues session ${candidates[0]!.sessionId}.`, "info");
       return;
     }
@@ -116,8 +118,48 @@ async function handleResume(pi: ExtensionAPI, args: string | undefined, ctx: Ext
     notify(ctx, `Antigravity: already bound to session ${target}.`, "info");
     return;
   }
-  attachSession(pi, ctx, target);
+  attachSession(pi, ctx, target, session.title);
   notify(ctx, `Antigravity: the next turn continues session ${target}.`, "info");
+}
+
+async function handleFork(ctx: ExtensionCommandContext): Promise<void> {
+  if (!ctx.hasUI) {
+    notify(
+      ctx,
+      "Antigravity: /antigravity fork requires interactive mode; use `pi --fork <session-id>` on the CLI.",
+      "warning"
+    );
+    return;
+  }
+  const leafId = ctx.sessionManager.getLeafId();
+  const hasBinding = Boolean(activeBinding(ctx) || pendingSessionResume() || pendingSessionFork());
+  if (!leafId || !hasBinding) {
+    notify(
+      ctx,
+      "Antigravity: no Antigravity session to fork yet. Send a turn first or use /antigravity resume.",
+      "warning"
+    );
+    return;
+  }
+  ensurePiSessionPersisted(ctx);
+  try {
+    await ctx.fork(leafId, {
+      position: "at",
+      withSession: async (nextCtx) => {
+        notify(
+          nextCtx,
+          "Antigravity: forked Pi session; the next turn branches Antigravity via session/fork.",
+          "info"
+        );
+      },
+    });
+  } catch (error) {
+    notify(
+      ctx,
+      `Antigravity: could not fork session (${error instanceof Error ? error.message : String(error)}).`,
+      "error"
+    );
+  }
 }
 
 function formatDetectionReport(
@@ -168,7 +210,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
   pi.registerCommand("antigravity", {
     description:
-      "Antigravity status; `refresh` re-discovers models; `resume [session-id]` continues an earlier Antigravity session; `detach` starts a new one; `sessions` lists them",
+      "Antigravity status; `refresh` re-discovers models; `resume [session-id]` continues an earlier Antigravity session; `fork` branches into a new Pi + Antigravity session; `detach` starts a new one; `sessions` lists them",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       const [action = "", ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
 
@@ -189,18 +231,26 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         return;
       }
 
+      if (action === "fork") {
+        await handleFork(ctx);
+        return;
+      }
+
       if (action === "detach") {
         if (!isPipeArmed()) {
           notify(ctx, "Antigravity: pipe mode is off. Select an Antigravity model in /model first.", "warning");
           return;
         }
-        const was = pendingSessionResume();
+        const wasResume = pendingSessionResume();
+        const wasFork = pendingSessionFork();
         detachSession(pi);
         notify(
           ctx,
-          was
-            ? `Antigravity: detached from session ${was}. The next turn starts a new session.`
-            : "Antigravity: there was no session to detach. The next turn starts a new session.",
+          wasResume
+            ? `Antigravity: detached from session ${wasResume}. The next turn starts a new session.`
+            : wasFork
+              ? `Antigravity: cancelled pending fork of ${wasFork}. The next turn starts a new session.`
+              : "Antigravity: there was no session to detach. The next turn starts a new session.",
           "info"
         );
         return;
@@ -223,19 +273,24 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       const detection = await detectAgy();
       const report = formatDetectionReport(detection, loadCachedModels() ?? []);
       const binding = activeBinding(ctx);
-      const next = pendingSessionResume();
+      const nextResume = pendingSessionResume();
+      const nextFork = pendingSessionFork();
       report.push(
         `Session: ${
-          next
-            ? `${next}${binding?.model ? ` (${binding.model})` : ""}`
-            : "none — the next turn starts one"
+          nextResume
+            ? `${nextResume}${binding?.model ? ` (${binding.model})` : ""}`
+            : nextFork
+              ? `none — next turn forks ${nextFork}${binding?.model ? ` (${binding.model})` : ""}`
+              : "none — the next turn starts one"
         }`
       );
       if (isForkedSession(ctx)) {
         report.push(
-          binding
-            ? "Fork: inherited the parent's Antigravity session; this fork starts its own (`/antigravity resume` to attach instead)."
-            : "Fork: starts its own Antigravity session; `/antigravity resume` attaches an existing one."
+          nextFork
+            ? "Fork: inherits parent Antigravity context via `session/fork` on the next turn (`/antigravity detach` to start blank, `/antigravity resume` to attach another)."
+            : nextResume
+              ? "Fork: using its own Antigravity session."
+              : "Fork: starts its own Antigravity session; `/antigravity resume` attaches an existing one."
         );
       }
       if (detection.ok) {

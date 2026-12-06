@@ -38,9 +38,16 @@ export function setUiContext(ui: ExtensionContext["ui"] | undefined): void {
   uiContext = ui;
 }
 
-/** The live TUI, or a render-only stub before it is known. */
+const deferredTui = {
+  requestRender() {
+    if (tui) tui.requestRender();
+    else uiContext?.setStatus("antigravity:live", undefined);
+  },
+} as unknown as TUI;
+
+/** The live TUI, or a lazy proxy that repaints once the TUI is captured. */
 export function activeTui(): TUI {
-  return tui ?? ({ requestRender() {} } as unknown as TUI);
+  return tui ?? deferredTui;
 }
 
 export function getMode(): InteractiveModeHandle | undefined {
