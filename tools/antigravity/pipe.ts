@@ -28,6 +28,7 @@ import {
 import { clearToolComponents, confirmToolPermission, isToolCallSettled, trackToolCall } from "./tool-components.js";
 import { handleElicitationRequest } from "./elicitation.js";
 import { ensureTuiProbed, repaint, setUiContext } from "./live-ui.js";
+import { attachPipeSubmitHook } from "./pipe-input.js";
 import { hideBorderSpinner, showBorderSpinner } from "./border-spinner.js";
 import { flushThinking, setThinking, resetThinking } from "./thinking-block.js";
 import {
@@ -592,7 +593,9 @@ async function runPipeTurn(
   if (ctx.hasUI) {
     // Preferred: spinner embedded in the editor's top border (Pi's own slot),
     // reached through the documented editor factory.
-    usingNativeWorking = showBorderSpinner(ctx);
+    usingNativeWorking = showBorderSpinner(ctx, (editor) => {
+      attachPipeSubmitHook(editor, pi);
+    });
     if (!usingNativeWorking) {
       ctx.ui.setWidget(
         LOADER_KEY,
@@ -1080,7 +1083,8 @@ async function runPipeWithPlanLoop(
       rejectIfPipeBusy(ctx);
       break;
     }
-    if (!ctx.hasUI || outcome.aborted || outcome.error || !outcome.text) break;
+    if (outcome.aborted) break;
+    if (!ctx.hasUI || outcome.error || !outcome.text) break;
     const decision = await promptPlanApproval(outcome.text, ctx);
     if (decision?.action === "execute") {
       PlanModeManager.getInstance().disable(ctx, true);

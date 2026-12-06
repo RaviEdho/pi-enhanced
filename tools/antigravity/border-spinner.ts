@@ -242,7 +242,10 @@ let installed: {
  * Show the working spinner in the editor's top border.
  * Returns false when the editor surface is unavailable (print/json modes).
  */
-export function showBorderSpinner(ctx: ExtensionContext): boolean {
+export function showBorderSpinner(
+  ctx: ExtensionContext,
+  onEditorCreated?: (editor: EditorLike) => void
+): boolean {
   if (!ctx.hasUI || installed) return installed !== undefined;
   try {
     const previous = ctx.ui.getEditorComponent?.();
@@ -275,6 +278,7 @@ export function showBorderSpinner(ctx: ExtensionContext): boolean {
         () => activeEditor.borderColor ?? resolveThinkingColor(theme as EditorTheme, readLevel())
       );
       activeEditor.setWorkingStatusIndicator?.(spinner as unknown as EditorStatus);
+      onEditorCreated?.(activeEditor);
       return activeEditor;
     });
 
