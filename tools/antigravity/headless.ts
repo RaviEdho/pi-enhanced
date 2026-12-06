@@ -57,6 +57,7 @@ export async function runTaskHeadless(options: AntigravityTaskOptions): Promise<
   const args = ["-p", options.task, "--output-format", "stream-json"];
   if (options.model) args.push("--model", options.model);
   if (options.effort) args.push("--effort", options.effort);
+  if (options.mode === "plan") args.push("--mode", "plan");
 
   const progress: AntigravityProgress = { text: "", thought: "", tools: [] };
   const wallTimeoutMs =

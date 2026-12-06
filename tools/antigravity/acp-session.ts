@@ -12,6 +12,7 @@
 import { AcpClient, AcpError } from "./acp-client.js";
 import { normalizeCommandOutput } from "./normalize.js";
 import type {
+  AgyExecutionMode,
   AntigravityProgress,
   ToolCallRecord,
   AntigravityTaskOptions,
@@ -24,6 +25,12 @@ import type {
   SessionNewResult,
   SessionUpdate,
 } from "./types.js";
+
+export interface ConversationConfig {
+  model?: string;
+  effort?: string;
+  mode?: AgyExecutionMode;
+}
 
 const INITIALIZE_TIMEOUT_MS = 30_000;
 
@@ -90,7 +97,7 @@ function planConfig(
 async function applyConfig(
   client: AcpClient,
   result: SessionNewResult,
-  config: { model?: string; effort?: string }
+  config: ConversationConfig
 ): Promise<void> {
   for (const change of planConfig(result.configOptions, {
     model: config.model,
@@ -102,6 +109,66 @@ async function applyConfig(
     );
     if (updated?.configOptions) result.configOptions = updated.configOptions;
   }
+}
+
+function recordCurrentMode(result: SessionNewResult, modeId: string): void {
+  if (result.modes) {
+    result.modes.currentModeId = modeId;
+  } else {
+    result.modes = { currentModeId: modeId };
+  }
+  const modeOption = result.configOptions?.find((option) => option.id === "mode");
+  if (modeOption) modeOption.currentValue = modeId;
+}
+
+/**
+ * Determine the session's non-plan mode id so exiting Plan Mode preserves
+ * whatever `agy` mode (e.g. `default` or `accept-edits`) the session started with.
+ */
+function resolveImplementModeId(result: SessionNewResult): string {
+  const current = result.modes?.currentModeId;
+  if (current && current !== "plan") return current;
+  const available = (result.modes?.availableModes ?? [])
+    .map((mode) => mode.id)
+    .filter((id): id is string => Boolean(id));
+  if (available.length === 0 || available.includes("default")) return "default";
+  return available.find((id) => id !== "plan") ?? "default";
+}
+
+async function applyMode(
+  client: AcpClient,
+  result: SessionNewResult,
+  implementModeId: string,
+  mode: AgyExecutionMode
+): Promise<void> {
+  const currentModeId =
+    result.modes?.currentModeId ??
+    result.configOptions?.find((option) => option.id === "mode")?.currentValue;
+  const availableModes = (result.modes?.availableModes ?? [])
+    .map((entry) => entry.id)
+    .filter((id): id is string => Boolean(id));
+
+  if (mode === "plan") {
+    if (availableModes.length > 0 && !availableModes.includes("plan")) {
+      throw new AcpError(
+        `Antigravity rejected mode "plan". Allowed: ${availableModes.join(", ")}.`
+      );
+    }
+    if (currentModeId === "plan") return;
+    await client.request("session/set_mode", { sessionId: result.sessionId, modeId: "plan" });
+    recordCurrentMode(result, "plan");
+    return;
+  }
+
+  // Only leave plan mode when the session is actually in it; otherwise keep
+  // whatever non-plan mode the agent started with (and avoid sending
+  // session/set_mode to older binaries that do not advertise modes).
+  if (currentModeId !== "plan") return;
+  await client.request("session/set_mode", {
+    sessionId: result.sessionId,
+    modeId: implementModeId,
+  });
+  recordCurrentMode(result, implementModeId);
 }
 
 /**
@@ -168,17 +235,22 @@ export interface TurnResult {
  * Notifications are wired once and reset per turn.
  */
 export class Conversation {
+  private readonly implementModeId: string;
+  private configureQueue: Promise<void> = Promise.resolve();
+
   private constructor(
     private readonly client: AcpClient,
     private readonly ownsClient: boolean,
     private result: SessionNewResult
-  ) {}
+  ) {
+    this.implementModeId = resolveImplementModeId(result);
+  }
 
   static async start(
     client: AcpClient,
     cwd: string,
     ownsClient: boolean,
-    config: { model?: string; effort?: string } = {}
+    config: ConversationConfig = {}
   ): Promise<Conversation> {
     const result = await client.request<SessionNewResult>(
       "session/new",
@@ -188,7 +260,7 @@ export class Conversation {
     if (!result.sessionId) throw new AcpError("Antigravity agent did not return a session id");
 
     const conversation = new Conversation(client, ownsClient, result);
-    await applyConfig(client, result, config);
+    await conversation.configure(config);
     return conversation;
   }
 
@@ -206,7 +278,7 @@ export class Conversation {
     client: AcpClient,
     sessionId: string,
     ownsClient: boolean,
-    config: { model?: string; effort?: string } = {}
+    config: ConversationConfig = {}
   ): Promise<Conversation> {
     // History replay is never wanted here, because Pi already renders its own
     // transcript on `pi -r`. Wire a discarding handler for the whole attach and
@@ -239,7 +311,7 @@ export class Conversation {
     }
 
     const conversation = new Conversation(client, ownsClient, result);
-    await applyConfig(client, result, config);
+    await conversation.configure(config);
     return conversation;
   }
 
@@ -252,7 +324,7 @@ export class Conversation {
     sessionId: string,
     cwd: string,
     ownsClient: boolean,
-    config: { model?: string; effort?: string } = {}
+    config: ConversationConfig = {}
   ): Promise<Conversation> {
     const result = await withDiscardedUpdates(
       client,
@@ -271,7 +343,7 @@ export class Conversation {
     }
 
     const conversation = new Conversation(client, ownsClient, result);
-    await applyConfig(client, result, config);
+    await conversation.configure(config);
     return conversation;
   }
 
@@ -290,9 +362,25 @@ export class Conversation {
     );
   }
 
-  /** Re-point the conversation at a different model/effort. */
-  async configure(config: { model?: string; effort?: string }): Promise<void> {
-    await applyConfig(this.client, this.result, config);
+  get mode(): string | undefined {
+    return (
+      this.result.modes?.currentModeId ??
+      this.result.configOptions?.find((option) => option.id === "mode")?.currentValue
+    );
+  }
+
+  /** Re-point the conversation at a different model, effort, or execution mode. */
+  configure(config: ConversationConfig): Promise<void> {
+    const next = this.configureQueue
+      .catch(() => {})
+      .then(async () => {
+        await applyConfig(this.client, this.result, config);
+        if (config.mode) {
+          await applyMode(this.client, this.result, this.implementModeId, config.mode);
+        }
+      });
+    this.configureQueue = next;
+    return next;
   }
 
   async send(task: string, handlers: TurnHandlers = {}): Promise<TurnResult> {
@@ -337,6 +425,16 @@ export class Conversation {
           }
           return;
         }
+        case "current_mode_update":
+          if (typeof update.currentModeId === "string" && update.currentModeId) {
+            recordCurrentMode(this.result, update.currentModeId);
+          }
+          return;
+        case "config_option_update":
+          if (Array.isArray(update.configOptions)) {
+            this.result.configOptions = update.configOptions;
+          }
+          return;
         case "usage_update":
           if (typeof update.used === "number" && typeof update.size === "number") {
             progress.context = { used: update.used, size: update.size };
@@ -528,6 +626,7 @@ export async function runTaskAcp(options: AntigravityTaskOptions): Promise<Antig
     const conversation = await Conversation.start(client, options.cwd, true, {
       model: options.model,
       effort: options.effort,
+      mode: options.mode,
     });
     const turn = await conversation.send(options.task, {
       onProgress: options.onProgress,
@@ -571,7 +670,7 @@ export async function runTaskAcp(options: AntigravityTaskOptions): Promise<Antig
  */
 async function openAgent(
   cwd: string,
-  config: { model?: string; effort?: string },
+  config: ConversationConfig,
   resumeId?: string
 ): Promise<Conversation | undefined> {
   let client: AcpClient | undefined;
@@ -588,7 +687,7 @@ async function openAgent(
 
 export async function openConversation(
   cwd: string,
-  config: { model?: string; effort?: string } = {}
+  config: ConversationConfig = {}
 ): Promise<Conversation | undefined> {
   return openAgent(cwd, config);
 }
@@ -615,7 +714,7 @@ async function connectAndAttach(
  */
 export async function resumeConversation(
   sessionId: string,
-  config: { model?: string; effort?: string } = {}
+  config: ConversationConfig = {}
 ): Promise<Conversation> {
   return connectAndAttach((client) => Conversation.resume(client, sessionId, true, config));
 }
@@ -627,7 +726,7 @@ export async function resumeConversation(
 export async function forkConversation(
   sessionId: string,
   cwd: string,
-  config: { model?: string; effort?: string } = {}
+  config: ConversationConfig = {}
 ): Promise<Conversation> {
   return connectAndAttach((client) => Conversation.fork(client, sessionId, cwd, true, config));
 }

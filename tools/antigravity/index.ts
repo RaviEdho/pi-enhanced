@@ -12,6 +12,7 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { PlanModeManager } from "../../ux/plan/manager.js";
 import { registerModelCatalog, loadCachedModels, refreshModels, AGY_PROVIDER_ID } from "./catalog.js";
 import { detectAgy } from "./detect.js";
 import { registerPipeRenderer } from "./entry-renderer.js";
@@ -180,6 +181,9 @@ function formatDetectionReport(
   }
   lines.push(`Models: ${models.length > 0 ? `${models.length} selectable via /model` : "none discovered"}`);
   lines.push(`Pipe mode: ${isPipeArmed() ? "armed (Antigravity models selected)" : "off"}`);
+  lines.push(
+    `Execution mode: ${PlanModeManager.getInstance().isEnabled() ? "plan (ACP modeId: plan)" : "implement"}`
+  );
   if (detection.problems.length > 0) {
     lines.push("");
     lines.push("Problems:");

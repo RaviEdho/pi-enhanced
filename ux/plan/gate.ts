@@ -49,6 +49,42 @@ export function extractLastAssistantText(messages: AgentMessage[]): string {
   return "";
 }
 
+export type PlanApprovalDecision =
+  | { action: "execute" }
+  | { action: "refine"; feedback: string }
+  | { action: "stay" };
+
+/**
+ * Prompts the user to approve, refine, or stay in Plan Mode when assistant
+ * output contains a structured implementation plan.
+ */
+export async function promptPlanApproval(
+  text: string,
+  ctx: ExtensionContext
+): Promise<PlanApprovalDecision | undefined> {
+  const manager = PlanModeManager.getInstance();
+  if (!manager.isEnabled()) return undefined;
+  if (!ctx.hasUI) return undefined;
+  if (!hasPlanArtifact(text)) return undefined;
+
+  const choice = await ctx.ui.select("Plan ready — choose action:", [
+    "Execute plan (restore write access & begin)",
+    "Refine plan (enter feedback or adjustments)",
+    "Stay in plan mode (continue exploration)",
+  ]);
+
+  if (choice?.startsWith("Execute")) {
+    return { action: "execute" };
+  }
+  if (choice?.startsWith("Refine")) {
+    const refinement = await ctx.ui.editor("Refine plan (enter adjustments or feedback):", "");
+    if (refinement?.trim()) {
+      return { action: "refine", feedback: refinement.trim() };
+    }
+  }
+  return { action: "stay" };
+}
+
 /**
  * Intercepts turn settlement in Plan Mode.
  *
@@ -60,20 +96,11 @@ export async function handlePlanApprovalGate(
   ctx: ExtensionContext,
   pi: ExtensionAPI
 ): Promise<void> {
-  const manager = PlanModeManager.getInstance();
-  if (!manager.isEnabled()) return;
-  if (!ctx.hasUI) return;
+  const decision = await promptPlanApproval(extractLastAssistantText(event.messages), ctx);
+  if (!decision || decision.action === "stay") return;
 
-  const text = extractLastAssistantText(event.messages);
-  if (!hasPlanArtifact(text)) return;
-
-  const choice = await ctx.ui.select("Plan ready — choose action:", [
-    "Execute plan (restore write access & begin)",
-    "Refine plan (enter feedback or adjustments)",
-    "Stay in plan mode (continue exploration)",
-  ]);
-
-  if (choice?.startsWith("Execute")) {
+  if (decision.action === "execute") {
+    const manager = PlanModeManager.getInstance();
     manager.disable(ctx, true);
 
     // Follow-ups queued from agent_end continue directly without another
@@ -93,10 +120,7 @@ export async function handlePlanApprovalGate(
     pi.sendUserMessage("Execute the approved implementation plan. Start with step 1.", {
       deliverAs: "followUp",
     });
-  } else if (choice?.startsWith("Refine")) {
-    const refinement = await ctx.ui.editor("Refine plan (enter adjustments or feedback):", "");
-    if (refinement?.trim()) {
-      pi.sendUserMessage(refinement.trim(), { deliverAs: "followUp" });
-    }
+  } else if (decision.action === "refine") {
+    pi.sendUserMessage(decision.feedback, { deliverAs: "followUp" });
   }
 }

@@ -53,7 +53,9 @@ import {
   resumeBinding,
 } from "./session-bindings.js";
 import { estimateTurnCost } from "./pricing.js";
-import type { AgyDetection, PromptUsage, ToolCallRecord } from "./types.js";
+import { promptPlanApproval } from "../../ux/plan/gate.js";
+import { PlanModeManager } from "../../ux/plan/manager.js";
+import type { AgyDetection, AgyExecutionMode, PromptUsage, ToolCallRecord } from "./types.js";
 
 export const PIPE_ENTRY_TYPE = "antigravity-turn";
 export const PIPE_USER_ENTRY_TYPE = "antigravity-user";
@@ -222,6 +224,10 @@ function forkSource(ctx: ExtensionContext): string | undefined {
   return inheritedBinding(ctx)?.sessionId;
 }
 
+function desiredAgyMode(): AgyExecutionMode {
+  return PlanModeManager.getInstance().isEnabled() ? "plan" : "implement";
+}
+
 function notifyWarning(ctx: ExtensionContext, message: string): void {
   if (ctx.hasUI) ctx.ui.notify(message, "warning");
   else console.error(`[antigravity] ${message}`);
@@ -244,12 +250,13 @@ async function ensureConversation(
   }
   state.cwd = ctx.cwd;
 
-  // Model and thinking level are independent axes. Reconfigure in place when
-  // only the effort changed, so effort switches keep the conversation.
+  // Model, thinking level, and execution mode are independent axes. Reconfigure
+  // in place when only effort or plan/implement mode changed.
+  const mode = desiredAgyMode();
   if (state.conversation && state.conversationModelId === entry.id) {
     try {
       state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
-      await state.conversation.configure(toAgentConfig(entry, ctx.thinkingLevel));
+      await state.conversation.configure({ ...toAgentConfig(entry, ctx.thinkingLevel), mode });
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
     }
@@ -257,7 +264,7 @@ async function ensureConversation(
   }
 
   releaseConversation();
-  const config = toAgentConfig(entry, ctx.thinkingLevel);
+  const config = { ...toAgentConfig(entry, ctx.thinkingLevel), mode };
 
   // 1. Continue the session this Pi session already owns (or attached explicitly).
   const target = resumeTarget(ctx);
@@ -453,12 +460,18 @@ function reportTurn(pi: ExtensionAPI, entry: PipeTurnEntry, ctx: ExtensionContex
   }
 }
 
+interface PipeTurnOutcome {
+  text?: string;
+  aborted: boolean;
+  error?: string;
+}
+
 async function runPipeTurn(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   prompt: string
-): Promise<void> {
-  if (state.running) return;
+): Promise<PipeTurnOutcome> {
+  if (state.running) return { aborted: false, error: "busy" };
   state.running = true;
   const startedAt = Date.now();
   emittedToolCalls = new Set<string>();
@@ -529,6 +542,8 @@ async function runPipeTurn(
   // Pi's built-in spinner is tied to `turn_start`, which never fires here.
   let usingNativeWorking = false;
   let aborted = false;
+  let turnError: string | undefined;
+  let turnText: string | undefined;
   const controller = new AbortController();
   state.controller = controller;
   if (ctx.hasUI) {
@@ -552,13 +567,14 @@ async function runPipeTurn(
     state.detection ??= await detectAgy();
     const detection = state.detection;
     if (!detection.ok) {
+      turnError = detection.problems.join(" ") || "Antigravity is unavailable.";
       reportTurn(pi, {
         prompt,
         text: "",
         durationMs: Date.now() - startedAt,
-        error: detection.problems.join(" ") || "Antigravity is unavailable.",
+        error: turnError,
       }, ctx);
-      return;
+      return { aborted, error: turnError };
     }
 
     if (!bypassNotified && detection.policy?.toolPermission === "always-proceed") {
@@ -573,8 +589,9 @@ async function runPipeTurn(
 
     const { conversation, error } = await ensureConversation(pi, ctx.model, ctx);
     if (!conversation) {
-      reportTurn(pi, { prompt, text: "", durationMs: Date.now() - startedAt, error }, ctx);
-      return;
+      turnError = error ?? "Could not start Antigravity conversation.";
+      reportTurn(pi, { prompt, text: "", durationMs: Date.now() - startedAt, error: turnError }, ctx);
+      return { aborted, error: turnError };
     }
 
     const turn = await conversation.send(prompt, {
@@ -715,6 +732,7 @@ async function runPipeTurn(
     }
 
     reportTurn(pi, turnEntry, ctx);
+    turnText = turn.text;
     pi.events.emit(EXTERNAL_TURN_SETTLED, { provider: AGY_PROVIDER_ID });
     if (ctx.hasUI) repaint();
   } catch (error) {
@@ -725,6 +743,7 @@ async function runPipeTurn(
     // process but keeps the binding too, so a retry resumes rather than resets.
     releaseConversation();
     const errorMessage = aborted ? "Cancelled." : error instanceof Error ? error.message : String(error);
+    turnError = errorMessage;
     const errorEntry: PipeTurnEntry = {
       prompt,
       text: "",
@@ -750,8 +769,8 @@ async function runPipeTurn(
       if (usingNativeWorking) hideBorderSpinner(ctx);
       else ctx.ui.setWidget(LOADER_KEY, undefined);
     }
-    void aborted;
   }
+  return { text: turnText, aborted, error: turnError };
 }
 
 /**
@@ -958,10 +977,15 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     clearExternalTurnStats(AGY_PROVIDER_ID);
   });
 
+  PlanModeManager.getInstance().onModeChange(() => {
+    if (!state.armed || state.running || !state.conversation) return;
+    void state.conversation.configure({ mode: desiredAgyMode() }).catch(() => {
+      // Next turn's ensureConversation retries and surfaces any mode error.
+    });
+  });
+
   pi.on("input", async (event, ctx) => {
     if (!state.armed) return { action: "continue" as const };
-    // Never intercept our own injected messages.
-    if (event.source === "extension") return { action: "continue" as const };
     if (event.images && event.images.length > 0) {
       return {
         action: "handled" as const,
@@ -971,10 +995,23 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     const text = event.text.trim();
     if (!text) return { action: "continue" as const };
 
-    // Consume the turn: Pi's agent loop must not start, or Antigravity would be
-    // serving tokens to Pi's loop (§6(b)). Await it inside the handler — a
-    // detached promise outlives the run and its extension ctx goes stale.
-    await runPipeTurn(pi, ctx, text);
+    // Consume the turn (including `/plan <prompt>` and `/implement <prompt>`):
+    // Pi's agent loop must not start, or Antigravity would be serving tokens
+    // to Pi's loop (§6(b)). Await it inside the handler — a detached promise
+    // outlives the run and its extension ctx goes stale.
+    let nextPrompt: string | undefined = text;
+    while (nextPrompt && state.armed) {
+      const outcome = await runPipeTurn(pi, ctx, nextPrompt);
+      nextPrompt = undefined;
+      if (!ctx.hasUI || outcome.aborted || outcome.error || !outcome.text) break;
+      const decision = await promptPlanApproval(outcome.text, ctx);
+      if (decision?.action === "execute") {
+        PlanModeManager.getInstance().disable(ctx, true);
+        nextPrompt = "Execute the approved implementation plan. Start with step 1.";
+      } else if (decision?.action === "refine") {
+        nextPrompt = decision.feedback;
+      }
+    }
     return { action: "handled" as const };
   });
 }

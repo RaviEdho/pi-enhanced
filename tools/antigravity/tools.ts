@@ -8,6 +8,7 @@
 import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { PlanModeManager } from "../../ux/plan/manager.js";
 import { detectAgy } from "./detect.js";
 import { runAntigravityTask } from "./run.js";
 import { confirmToolPermission, formatStyledPreview } from "./tool-components.js";
@@ -135,6 +136,7 @@ export function createAntigravityTaskToolDefinition(): ToolDefinition<
         cwd,
         model: params.model,
         effort: params.effort as AntigravityEffort | undefined,
+        mode: PlanModeManager.getInstance().isEnabled() ? "plan" : undefined,
         timeoutMs: params.timeoutMs,
         signal,
         onPermission,

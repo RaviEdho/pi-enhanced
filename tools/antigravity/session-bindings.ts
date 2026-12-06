@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { AcpClient } from "./acp-client.js";
-import { type Conversation, forkConversation, resumeConversation } from "./acp-session.js";
+import { type Conversation, type ConversationConfig, forkConversation, resumeConversation } from "./acp-session.js";
 import { AGY_PROVIDER_ID, isAgyModel } from "./catalog.js";
 
 /** Custom entry name carrying this Pi session's Antigravity binding. */
@@ -495,7 +495,7 @@ function isUnsupportedForkError(message: string): boolean {
  */
 export async function resumeBinding(
   sessionId: string,
-  config: { model?: string; effort?: string }
+  config: ConversationConfig
 ): Promise<ResumeOutcome> {
   try {
     const conversation = await resumeConversation(sessionId, config);
@@ -513,7 +513,7 @@ export async function resumeBinding(
 export async function forkBinding(
   sessionId: string,
   cwd: string,
-  config: { model?: string; effort?: string }
+  config: ConversationConfig
 ): Promise<ForkOutcome> {
   try {
     const conversation = await forkConversation(sessionId, cwd, config);

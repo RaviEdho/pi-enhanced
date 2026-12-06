@@ -82,6 +82,10 @@ export interface SessionUpdate {
    * `diff` entries carry the edited file (`path`, optional `oldText`, `newText`).
    */
   content?: SessionContent | SessionContent[];
+  /** current_mode_update */
+  currentModeId?: string;
+  /** config_option_update */
+  configOptions?: ConfigOption[];
   /** tool_call / tool_call_update / session_info_update */
   toolCallId?: string;
   name?: string;
@@ -176,12 +180,14 @@ export interface AgyDetection {
 }
 
 export type AntigravityEffort = "low" | "medium" | "high" | "xhigh";
+export type AgyExecutionMode = "plan" | "implement";
 
 export interface AntigravityTaskOptions {
   task: string;
   cwd: string;
   model?: string;
   effort?: AntigravityEffort;
+  mode?: AgyExecutionMode;
   /** Hard wall-clock limit for the whole task. 0 disables. */
   timeoutMs?: number;
   /** Called for streamed progress. */
