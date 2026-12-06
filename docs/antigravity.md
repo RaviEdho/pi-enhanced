@@ -498,12 +498,10 @@ style failure, not by inspecting credential files.
 
 ## 8. Usage and cost reporting
 
-Quota reporting **is** available through a sanctioned interface. The CLI exposes `/usage` (alias
-`/quota`), documented under Core slash commands as "Display model quota usage," and slash commands
-are expanded in print mode (`--disable-slash-commands` exists to *stop* that).
-
-`agy -p "/usage" --output-format json` returns a `command` envelope carrying structured buckets.
-Verified on `agy` 1.5.19, free-tier account, 2026-12-03:
+Quota reporting **is** available through a sanctioned interface. `agy usage --json` (added in
+`1.5.22`) and `agy -p "/usage" --output-format json` (used as fallback on older CLI builds) return
+a `command` envelope carrying structured buckets. Verified on `agy` 1.5.19 and `1.5.25` (which
+returns both `weekly` and `5h` buckets):
 
 ```json
 {"status":"SUCCESS","conversation_id":"","num_turns":0,"usage":{...all zero...},
@@ -552,9 +550,16 @@ Tier is **not** unknown. `session/new` returns it directly:
 That is a verified, provider-supplied plan identity — exactly the "programmatic plan identification"
 the project standards prefer, obtained through a sanctioned interface.
 
-Over headless (`agy -p "/usage"`) tier is **not** recoverable: the `/usage` envelope never names it,
-only saying the limit "is tied directly to your individual tier." Under the headless fallback, report
-tier as unknown rather than inferring it.
+Over headless (`agy usage --json` / `agy -p "/usage"`) tier is **not** recoverable: the `/usage` envelope never names it,
+only saying the limit "is tied directly to your individual tier." `ux/usage/antigravity.ts` uses the
+tier captured by ACP (`session/new` → `external-stats.ts`) when a pipe-mode session has run, and
+leaves tier unknown otherwise rather than inferring it.
+
+### Footer and `/usage` integration
+
+- `ux/usage/antigravity.ts` invokes `agy usage --json` (falling back to `agy -p "/usage" --output-format json` when the `usage` subcommand is unsupported), validates `command.data.groups`, maps `gemini-*` / `3p-*` bucket labels cleanly, and fails closed without exposing raw stderr or paths.
+- `ux/usage/command.ts` queries Antigravity in `/usage` whenever `google-antigravity` is active, cached history exists, or `agy` succeeds; it hides unconfigured/missing-CLI errors for users who do not use Antigravity.
+- `ux/usage/footer.ts` caches the report in `QuotaManager` under `google-antigravity:agy` (`60_000` ms background TTL), renders the active model family's longest window (`wk`) and nonzero shorter windows (`5h`), retains stale data on refresh failure, and refreshes immediately (`maxAgeMs = 0`) on `EXTERNAL_TURN_SETTLED` emitted by `pipe.ts`.
 
 ### Verified scope limits
 

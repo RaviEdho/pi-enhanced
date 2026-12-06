@@ -20,7 +20,9 @@ import { detectAgy } from "./detect.js";
 import { PipeLoader } from "./loader.js";
 import {
   clearExternalTurnStats,
+  EXTERNAL_TURN_SETTLED,
   recordExternalTurn,
+  setExternalProviderTier,
   updateExternalContext,
 } from "../../ux/usage/external-stats.js";
 import { clearToolComponents, confirmToolPermission, isToolCallSettled, trackToolCall } from "./tool-components.js";
@@ -180,6 +182,7 @@ function closeConversation(pi?: ExtensionAPI): void {
  * Remember where a conversation ran so a later Pi process can resume it.
  */
 function adoptConversation(pi: ExtensionAPI, conversation: Conversation, ctx: ExtensionContext): void {
+  setExternalProviderTier(AGY_PROVIDER_ID, conversation.tier?.id || conversation.tier?.name);
   const binding = { sessionId: conversation.sessionId, model: conversation.model, cwd: state.cwd };
   state.sessionBinding = { sessionId: binding.sessionId, cwd: binding.cwd };
   state.pendingResume = undefined;
@@ -659,7 +662,14 @@ async function runPipeTurn(
     // because its own agent never ran).
     const modelId = conversation.model ?? state.conversationModelId ?? ctx.model?.id;
     const elapsedMs = Date.now() - startedAt;
-    const estimatedCostUsd = recordTurnTelemetry(modelId, turn.usage, turn.context, elapsedMs);
+    const estimatedCostUsd = recordTurnTelemetry(
+      modelId,
+      turn.usage,
+      turn.context,
+      elapsedMs,
+      undefined,
+      conversation.tier?.id || conversation.tier?.name
+    );
 
     const forkedFrom = state.conversationForkedFrom;
     state.conversationForkedFrom = undefined;
@@ -694,6 +704,7 @@ async function runPipeTurn(
     }
 
     reportTurn(pi, turnEntry, ctx);
+    pi.events.emit(EXTERNAL_TURN_SETTLED, { provider: AGY_PROVIDER_ID });
     if (ctx.hasUI) repaint();
   } catch (error) {
     closeActiveThought();
@@ -817,7 +828,8 @@ function recordTurnTelemetry(
   usage: PromptUsage | undefined,
   context: { used: number; size: number } | undefined,
   durationMs: number | undefined,
-  persistedCostUsd?: number
+  persistedCostUsd?: number,
+  tier?: string
 ): number | undefined {
   const costUsd =
     typeof persistedCostUsd === "number" && Number.isFinite(persistedCostUsd) && persistedCostUsd >= 0
@@ -830,6 +842,7 @@ function recordTurnTelemetry(
     cachedWriteTokens: usage?.cachedWriteTokens,
     costUsd,
     elapsedMs: durationMs,
+    tier,
     context,
   });
   return costUsd;
@@ -842,7 +855,14 @@ function rehydrateExternalStats(ctx: ExtensionContext): void {
     if (entry.type !== "custom" || entry.customType !== PIPE_ENTRY_TYPE) continue;
     const data = entry.data as Partial<PipeTurnEntry> | undefined;
     if (!data || data.error) continue;
-    recordTurnTelemetry(data.model, data.usage, data.context, data.durationMs, data.estimatedCostUsd);
+    recordTurnTelemetry(
+      data.model,
+      data.usage,
+      data.context,
+      data.durationMs,
+      data.estimatedCostUsd,
+      data.tier?.id || data.tier?.name
+    );
   }
 }
 

@@ -11,6 +11,8 @@
  * branch's persisted `antigravity-turn` entries on resume or tree navigation.
  */
 
+export const EXTERNAL_TURN_SETTLED = "pi-enhanced:external-turn-settled";
+
 export interface ExternalContextUsage {
   used: number;
   size: number;
@@ -34,6 +36,8 @@ export interface ExternalTurnStats {
   latestCacheHitRate?: number;
   /** Total wall-clock time spent in external turns. */
   elapsedMs: number;
+  /** Provider-reported plan/tier identifier when known (e.g. `free-tier`). */
+  tier?: string;
   /** Context consumption reported by the most recent turn. */
   context?: ExternalContextUsage;
 }
@@ -49,6 +53,18 @@ export interface TotalExternalTurnStats {
 
 const store = new Map<string, ExternalTurnStats>();
 
+function emptyStats(): ExternalTurnStats {
+  return {
+    turns: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedReadTokens: 0,
+    cachedWriteTokens: 0,
+    costUsd: 0,
+    elapsedMs: 0,
+  };
+}
+
 function nonNegative(value: number | undefined): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
@@ -63,19 +79,12 @@ export function recordExternalTurn(
     cachedWriteTokens?: number;
     costUsd?: number;
     elapsedMs?: number;
+    tier?: string;
     context?: ExternalContextUsage;
   }
 ): void {
   if (!provider) return;
-  const current = store.get(provider) ?? {
-    turns: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    cachedReadTokens: 0,
-    cachedWriteTokens: 0,
-    costUsd: 0,
-    elapsedMs: 0,
-  };
+  const current = store.get(provider) ?? emptyStats();
   const input = nonNegative(turn.inputTokens);
   const output = nonNegative(turn.outputTokens);
   const cacheRead = nonNegative(turn.cachedReadTokens);
@@ -87,6 +96,7 @@ export function recordExternalTurn(
   current.cachedWriteTokens += cacheWrite;
   current.costUsd += nonNegative(turn.costUsd);
   current.elapsedMs += nonNegative(turn.elapsedMs);
+  if (turn.tier?.trim()) current.tier = turn.tier.trim();
   const promptTokens = input + cacheRead + cacheWrite;
   current.latestCacheHitRate = promptTokens > 0 ? (cacheRead / promptTokens) * 100 : undefined;
   // Context is a gauge, not a counter: keep the most recent reading.
@@ -96,18 +106,24 @@ export function recordExternalTurn(
   store.set(provider, current);
 }
 
+/** Record the provider-reported plan/tier identifier for this session. */
+export function setExternalProviderTier(provider: string, tier: string | undefined): void {
+  const trimmed = tier?.trim();
+  if (!provider || !trimmed) return;
+  const current = store.get(provider) ?? emptyStats();
+  current.tier = trimmed;
+  store.set(provider, current);
+}
+
+/** Return the provider-reported plan/tier identifier for this session, if known. */
+export function getExternalProviderTier(provider: string | undefined): string | undefined {
+  return provider ? store.get(provider)?.tier : undefined;
+}
+
 /** Update only the live context gauge for an in-flight turn without counting a completed turn yet. */
 export function updateExternalContext(provider: string, context: ExternalContextUsage | undefined): void {
   if (!provider || !context || context.size <= 0) return;
-  const current = store.get(provider) ?? {
-    turns: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    cachedReadTokens: 0,
-    cachedWriteTokens: 0,
-    costUsd: 0,
-    elapsedMs: 0,
-  };
+  const current = store.get(provider) ?? emptyStats();
   current.context = context;
   store.set(provider, current);
 }

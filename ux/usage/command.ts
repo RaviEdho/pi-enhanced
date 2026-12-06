@@ -17,6 +17,14 @@ import { DialogFrame } from "../dialog.js";
 import { AccountBalancer } from "../../accounts/balancer.js";
 import { QuotaManager } from "../../accounts/quota.js";
 import { AccountStore } from "../../accounts/store.js";
+import {
+  AGY_QUOTA_CACHE_KEY,
+  AGY_USAGE_PROVIDER_ID,
+  AGY_USAGE_TIMEOUT_MS,
+  fetchAntigravityUsage,
+  isAntigravityUnconfiguredError,
+} from "./antigravity.js";
+import { getExternalProviderTier } from "./external-stats.js";
 import { fetchCodexUsage } from "./codex.js";
 import { fetchCommandCodeUsage } from "./commandcode.js";
 import { fetchKenariUsage } from "./kenari.js";
@@ -520,8 +528,31 @@ export async function collectUsageReports(
     ).then(report => ({ ...report, isSessionAccount: isOllamaActive })));
   }
 
+  // Antigravity runs through the local `agy` CLI rather than AccountStore.
+  const isAntigravityActive = options?.currentProvider === AGY_USAGE_PROVIDER_ID;
+  const antigravityPromise = signal?.aborted ? undefined : (async (): Promise<ProviderUsageReport | undefined> => {
+    const quota = QuotaManager.getInstance();
+    const hadCached = Boolean(quota.getReport(AGY_QUOTA_CACHE_KEY));
+    const hasModelsCache = existsSync(join(homedir(), ".pi", "agent", "agy-models-cache.json"));
+    const report = await quota.refreshReport(
+      AGY_QUOTA_CACHE_KEY,
+      () => fetchAntigravityUsage(AbortSignal.timeout(AGY_USAGE_TIMEOUT_MS)),
+      0,
+    );
+    if (!isAntigravityActive && !hadCached && !hasModelsCache && report.groups.length === 0 && isAntigravityUnconfiguredError(report.error)) {
+      return undefined;
+    }
+    const tier = getExternalProviderTier(AGY_USAGE_PROVIDER_ID);
+    return {
+      ...report,
+      isSessionAccount: isAntigravityActive,
+      planType: report.planType ?? tier,
+    };
+  })();
+
   // Await all provider account queries concurrently
   const settled = await Promise.allSettled([
+    ...(antigravityPromise ? [antigravityPromise] : []),
     ...codexPromises,
     ...commandcodePromises,
     ...kenariPromises,
@@ -532,7 +563,7 @@ export async function collectUsageReports(
     ...ollamaPromises,
   ]);
   for (const s of settled) {
-    if (s.status === "fulfilled") {
+    if (s.status === "fulfilled" && s.value) {
       reports.push(s.value);
     }
   }

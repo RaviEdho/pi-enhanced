@@ -10,6 +10,15 @@ import { DEFAULT_CACHE_TTL_MS, QuotaManager } from "../../accounts/quota.js";
 import { AccountStore } from "../../accounts/store.js";
 import { isProviderNetworkEnabled } from "../../providers/network.js";
 import { GIT_COMMAND_FINISHED } from "../../tools/git/events.js";
+import {
+  AGY_FOOTER_CACHE_TTL_MS,
+  AGY_QUOTA_CACHE_KEY,
+  AGY_USAGE_IDENTITY,
+  AGY_USAGE_PROVIDER_ID,
+  AGY_USAGE_TIMEOUT_MS,
+  fetchAntigravityUsage,
+  getAntigravityUsageFailure,
+} from "./antigravity.js";
 import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.js";
 import { getInferHubUsageFailure } from "./inferhub.js";
 import { getOpenKodoUsageFailure } from "./openkodo.js";
@@ -23,6 +32,7 @@ import { formatGitStatus, GitStatusMonitor, type GitStatus } from "./git-status.
 import { balanceDisplayValue, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.js";
 import type { ProviderUsageReport, QuotaBucket } from "./types.js";
 import {
+  EXTERNAL_TURN_SETTLED,
   getExternalTurnStats,
   getTotalExternalTurnStats,
   type ExternalTurnStats,
@@ -80,7 +90,12 @@ function extractKeyBuckets(report: ProviderUsageReport, modelId?: string): KeyBu
   const balances = all.filter((bucket) => isValueBucket(bucket) && (bucket.balanceAmount ?? bucket.balanceUsd) !== 0);
   let windows = all.filter((bucket) => !isValueBucket(bucket));
 
-  if (report.providerId === "openai-codex") {
+  if (report.providerId === AGY_USAGE_PROVIDER_ID) {
+    const model = (modelId || "").toLowerCase();
+    const prefix = model.includes("claude") || model.includes("gpt") ? "3p" : "gemini";
+    const filtered = windows.filter((bucket) => bucket.bucketId.toLowerCase().includes(prefix));
+    if (filtered.length > 0) windows = filtered;
+  } else if (report.providerId === "openai-codex") {
     // Shared chat limits only, excluding feature-specific quotas.
     windows = windows.filter((bucket) => bucket.bucketId === "codex-primary" || bucket.bucketId === "codex-secondary");
   } else if (report.providerId === "tokenharbor") {
@@ -220,6 +235,12 @@ function getFooterUsage(ctx: ExtensionContext, now: number): FooterUsage | undef
     ?? (isGo ? getOpenCodeGoEnvAccount() : undefined);
 
   if (!account) {
+    if (model.provider === AGY_USAGE_PROVIDER_ID) {
+      const report = QuotaManager.getInstance().getReport(AGY_QUOTA_CACHE_KEY)
+        ?? getAntigravityUsageFailure();
+      return report ? describeUsageReport(report, AGY_USAGE_IDENTITY, model.id)
+        : { account: AGY_USAGE_IDENTITY, message: isProviderNetworkEnabled() ? "···" : "offline" };
+    }
     if (model.provider !== "ollama-cloud") return;
     const auth = getOllamaFallbackAuth(250);
     if (!auth) return;
@@ -483,6 +504,15 @@ const RUNNING_CACHE_TTL_MS = 15 * 1000; // 15 seconds cache TTL while model is a
 const TOOL_CALL_THROTTLE_MS = 15 * 1000; // Throttle tool call quota checks to once every 15s
 const IDLE_POLL_INTERVAL_MS = 2 * 60 * 1000; // Background idle quota poll every 2 minutes
 
+async function refreshAntigravityQuota(maxAgeMs = AGY_FOOTER_CACHE_TTL_MS): Promise<void> {
+  if (!isProviderNetworkEnabled()) return;
+  await QuotaManager.getInstance().refreshReport(
+    AGY_QUOTA_CACHE_KEY,
+    () => fetchAntigravityUsage(AbortSignal.timeout(AGY_USAGE_TIMEOUT_MS)),
+    maxAgeMs,
+  );
+}
+
 async function refreshOllamaFallback(): Promise<void> {
   if (!isProviderNetworkEnabled()) return;
   const auth = getOllamaFallbackAuth();
@@ -523,6 +553,7 @@ async function refreshCandidateAccounts(
   );
   if (candidates.length === 0) {
     if (model.provider === "ollama-cloud") await refreshOllamaFallback();
+    else if (model.provider === AGY_USAGE_PROVIDER_ID) await refreshAntigravityQuota(force ? 0 : AGY_FOOTER_CACHE_TTL_MS);
     return;
   }
 
@@ -570,6 +601,7 @@ async function refreshSessionAccountQuota(
     ?? (isGo ? getOpenCodeGoEnvAccount() : undefined);
   if (!account) {
     if (model.provider === "ollama-cloud") await refreshOllamaFallback();
+    else if (model.provider === AGY_USAGE_PROVIDER_ID) await refreshAntigravityQuota(maxAgeMs);
     return;
   }
 
@@ -611,6 +643,7 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
   let unsubscribeSettings: (() => void) | undefined;
   let unsubscribeMode: (() => void) | undefined;
   let unsubscribeGitCommand: (() => void) | undefined;
+  let unsubscribeExternalTurn: (() => void) | undefined;
 
   function unbindListeners(): void {
     unsubscribeQuota?.();
@@ -621,6 +654,8 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
     unsubscribeMode = undefined;
     unsubscribeGitCommand?.();
     unsubscribeGitCommand = undefined;
+    unsubscribeExternalTurn?.();
+    unsubscribeExternalTurn = undefined;
   }
 
   function bindListeners(): void {
@@ -647,12 +682,20 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
     unsubscribeGitCommand = pi.events.on(GIT_COMMAND_FINISHED, () => {
       gitMonitor?.scheduleRefresh();
     });
+
+    unsubscribeExternalTurn = pi.events.on(EXTERNAL_TURN_SETTLED, () => {
+      gitMonitor?.scheduleRefresh();
+      statsCache.invalidate();
+      if (currentCtx) refreshQuota(currentCtx, refreshSessionAccountQuota(currentCtx, 0));
+    });
   }
 
   function refreshQuota(ctx: ExtensionContext, refresh: Promise<void>): void {
     void refresh.then(() => {
-      // A failed first Go lookup doesn't publish a successful cache update.
-      if (currentCtx === ctx && ctx.model?.provider === OPENCODE_GO_ID) activeTui?.requestRender();
+      // A failed first Go/Antigravity lookup doesn't publish a successful cache update.
+      if (currentCtx === ctx && (ctx.model?.provider === OPENCODE_GO_ID || ctx.model?.provider === AGY_USAGE_PROVIDER_ID)) {
+        activeTui?.requestRender();
+      }
     }).catch(() => {});
   }
 
