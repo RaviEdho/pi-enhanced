@@ -49,7 +49,8 @@ import {
   restorePipeSessionSelection,
   resumeBinding,
 } from "./session-bindings.js";
-import type { AgyDetection, ToolCallRecord } from "./types.js";
+import { estimateTurnCost } from "./pricing.js";
+import type { AgyDetection, PromptUsage, ToolCallRecord } from "./types.js";
 
 export const PIPE_ENTRY_TYPE = "antigravity-turn";
 export const PIPE_USER_ENTRY_TYPE = "antigravity-user";
@@ -72,7 +73,9 @@ export interface PipeTurnEntry {
   resumed?: boolean;
   /** Parent Antigravity session id when this turn opened a `session/fork`. */
   forkedFrom?: string;
-  usage?: { inputTokens?: number; outputTokens?: number; thoughtTokens?: number; totalTokens?: number };
+  usage?: PromptUsage;
+  /** API-equivalent USD cost estimated from Pi's built-in model catalog, when matched. */
+  estimatedCostUsd?: number;
   context?: { used: number; size: number };
   durationMs: number;
   /** Milliseconds to first streamed token. */
@@ -654,12 +657,9 @@ async function runPipeTurn(
 
     // Tally into the footer's external-loop telemetry (Pi records nothing here,
     // because its own agent never ran).
-    recordExternalTurn(AGY_PROVIDER_ID, {
-      inputTokens: turn.usage?.inputTokens,
-      outputTokens: turn.usage?.outputTokens,
-      elapsedMs: Date.now() - startedAt,
-      context: turn.context,
-    });
+    const modelId = conversation.model ?? state.conversationModelId ?? ctx.model?.id;
+    const elapsedMs = Date.now() - startedAt;
+    const estimatedCostUsd = recordTurnTelemetry(modelId, turn.usage, turn.context, elapsedMs);
 
     const forkedFrom = state.conversationForkedFrom;
     state.conversationForkedFrom = undefined;
@@ -668,14 +668,15 @@ async function runPipeTurn(
       text: turn.text,
       thought: turn.thought || undefined,
       tools: turn.tools.length > 0 ? turn.tools : undefined,
-      model: conversation.model,
+      model: modelId,
       tier: conversation.tier,
       sessionId: conversation.sessionId,
       resumed: state.conversationResumed || undefined,
       forkedFrom,
       usage: turn.usage,
+      estimatedCostUsd,
       context: turn.context,
-      durationMs: Date.now() - startedAt,
+      durationMs: elapsedMs,
       ttftMs: turn.ttftMs,
       decodeMs: turn.decodeMs,
       turnId,
@@ -693,6 +694,7 @@ async function runPipeTurn(
     }
 
     reportTurn(pi, turnEntry, ctx);
+    if (ctx.hasUI) repaint();
   } catch (error) {
     closeActiveThought();
     closeActiveText();
@@ -809,6 +811,30 @@ async function reportStaleBinding(ctx: ExtensionContext): Promise<void> {
   else console.error(`[antigravity] ${message}`);
 }
 
+/** Push one settled turn into the footer's external telemetry store and return its estimated cost. */
+function recordTurnTelemetry(
+  modelId: string | undefined,
+  usage: PromptUsage | undefined,
+  context: { used: number; size: number } | undefined,
+  durationMs: number | undefined,
+  persistedCostUsd?: number
+): number | undefined {
+  const costUsd =
+    typeof persistedCostUsd === "number" && Number.isFinite(persistedCostUsd) && persistedCostUsd >= 0
+      ? persistedCostUsd
+      : estimateTurnCost(modelId, usage, context);
+  recordExternalTurn(AGY_PROVIDER_ID, {
+    inputTokens: usage?.inputTokens,
+    outputTokens: usage?.outputTokens,
+    cachedReadTokens: usage?.cachedReadTokens,
+    cachedWriteTokens: usage?.cachedWriteTokens,
+    costUsd,
+    elapsedMs: durationMs,
+    context,
+  });
+  return costUsd;
+}
+
 /** Rehydrate cumulative Antigravity footer telemetry from the active transcript branch. */
 function rehydrateExternalStats(ctx: ExtensionContext): void {
   clearExternalTurnStats(AGY_PROVIDER_ID);
@@ -816,12 +842,7 @@ function rehydrateExternalStats(ctx: ExtensionContext): void {
     if (entry.type !== "custom" || entry.customType !== PIPE_ENTRY_TYPE) continue;
     const data = entry.data as Partial<PipeTurnEntry> | undefined;
     if (!data || data.error) continue;
-    recordExternalTurn(AGY_PROVIDER_ID, {
-      inputTokens: data.usage?.inputTokens,
-      outputTokens: data.usage?.outputTokens,
-      elapsedMs: data.durationMs,
-      context: data.context,
-    });
+    recordTurnTelemetry(data.model, data.usage, data.context, data.durationMs, data.estimatedCostUsd);
   }
 }
 

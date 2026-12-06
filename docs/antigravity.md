@@ -276,6 +276,7 @@ tools/antigravity/
   run.ts              delegation facade choosing ACP or headless fallback
   tools.ts            `antigravity_task` tool definition and permission-warning confirmation
   pipe.ts             pipe-mode lifecycle, multi-turn `Conversation` orchestration, `input` hook, telemetry
+  pricing.ts          API-equivalent USD cost estimation from `@earendil-works/pi-ai` built-in catalogs
   session-bindings.ts persists which Antigravity session a Pi transcript continues; resume, list, picker labels
   entry-renderer.ts   TUI entry renderers for `antigravity-user`, `antigravity-thinking`, `antigravity-stream`, `antigravity-tool`, `antigravity-turn`
   thinking-block.ts   live mutable Markdown thinking blocks per reasoning segment (never truncated)
@@ -583,9 +584,13 @@ invented.
 
 ### Currency cost
 
-Per-run token counts are available; currency cost is not. Antigravity's quota is consumed
-"proportionally to the cost of the tokens," but no per-token price is exposed. Report tokens and used
-percentages; do not synthesise a dollar figure.
+`agy` returns per-turn token counts (`inputTokens` excluding cached tokens, `cachedReadTokens`,
+`cachedWriteTokens`, and `outputTokens` including `thoughtTokens`) without per-token pricing or
+currency cost. For pipe-mode footer display, `pricing.ts` estimates an API-equivalent USD cost using
+Pi's built-in catalog rates (`@earendil-works/pi-ai`, via `calculateCost`) whenever the model ID
+matches an entry in `google`, `google-vertex`, or `anthropic`, and prefixes the footer cost with
+`~` (e.g. `~$0.022`) to mark it as an estimate rather than provider billing. Models without a
+matching catalog entry omit the dollar estimate; no per-token price is ever invented.
 
 ## 9. Permissions mapping
 

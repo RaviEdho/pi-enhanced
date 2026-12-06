@@ -26,6 +26,7 @@ import {
   getExternalTurnStats,
   getTotalExternalTurnStats,
   type ExternalTurnStats,
+  type TotalExternalTurnStats,
 } from "./external-stats.js";
 import { fallbackUsageIdentity, usageAccountIdentity } from "./identity.js";
 import { normalizeWindowToken, quotaWindowSeconds as resolveWindowSeconds, quotaWindowShortLabel, QUOTA_WINDOW } from "./windows.js";
@@ -269,7 +270,7 @@ function formatStats({ tokens, cache, hitRate, cost, context }: FooterStatParts)
 function withExternalStats(
   stats: FooterStats,
   activeExternal: ExternalTurnStats | undefined,
-  totalExternal: { inputTokens: number; outputTokens: number } | undefined,
+  totalExternal: TotalExternalTurnStats | undefined,
 ): FooterStats {
   if (!activeExternal && !totalExternal) return stats;
   const contextUsage = activeExternal?.context
@@ -282,23 +283,33 @@ function withExternalStats(
             : undefined,
       }
     : stats.contextUsage;
+  const externalCost = totalExternal?.costUsd ?? 0;
+  const latestCacheHitRate =
+    activeExternal && activeExternal.turns > 0
+      ? activeExternal.latestCacheHitRate ?? stats.latestCacheHitRate
+      : stats.latestCacheHitRate ?? totalExternal?.latestCacheHitRate;
   return {
     ...stats,
     input: stats.input + (totalExternal?.inputTokens ?? 0),
     output: stats.output + (totalExternal?.outputTokens ?? 0),
+    cacheRead: stats.cacheRead + (totalExternal?.cachedReadTokens ?? 0),
+    cacheWrite: stats.cacheWrite + (totalExternal?.cachedWriteTokens ?? 0),
+    cost: stats.cost + externalCost,
+    costEstimated: stats.costEstimated || externalCost > 0,
+    latestCacheHitRate,
     contextUsage: contextUsage as FooterStats["contextUsage"],
   };
 }
 
 function buildStatsParts(stats: FooterStats, theme: ExtensionContext["ui"]["theme"]): FooterStatParts {
-  const { input, output, cacheRead, cacheWrite, cost, latestCacheHitRate, contextUsage } = stats;
+  const { input, output, cacheRead, cacheWrite, cost, costEstimated, latestCacheHitRate, contextUsage } = stats;
   const tokens = [input > 0 ? `↑${formatTokens(input)}` : "", output > 0 ? `↓${formatTokens(output)}` : ""];
   const cache = [cacheRead > 0 ? `R${formatTokens(cacheRead)}` : "", cacheWrite > 0 ? `W${formatTokens(cacheWrite)}` : ""];
   const parts: FooterStatParts = {
     tokens: tokens.filter(Boolean).join(" "),
     cache: cache.filter(Boolean).join(" "),
     hitRate: (cacheRead > 0 || cacheWrite > 0) && latestCacheHitRate !== undefined ? `CH${latestCacheHitRate.toFixed(1)}%` : "",
-    cost: cost > 0 ? formatCost(cost) : "",
+    cost: cost > 0 ? `${costEstimated ? "~" : ""}${formatCost(cost)}` : "",
     context: "",
   };
   const contextFormat = EnhancedSettingsStore.getInstance().get("usage.contextFormat");

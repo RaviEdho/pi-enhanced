@@ -58,7 +58,7 @@ function sortEfforts(efforts: AgyEffort[]): AgyEffort[] {
 }
 
 /** Split an `agy` catalog id into base model and effort. */
-function splitModelId(id: string): { base: string; effort?: AgyEffort } {
+export function splitModelId(id: string): { base: string; effort?: AgyEffort } {
   const match = id.match(/^(.*)-(low|medium|high|xhigh)$/);
   if (match) return { base: match[1]!, effort: match[2] as AgyEffort };
   return { base: id };

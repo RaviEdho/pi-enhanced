@@ -24,13 +24,34 @@ export interface ExternalTurnStats {
   inputTokens: number;
   /** Total output tokens across all turns, including reasoning. */
   outputTokens: number;
+  /** Total cached-read tokens across all turns. */
+  cachedReadTokens: number;
+  /** Total cached-write tokens across all turns. */
+  cachedWriteTokens: number;
+  /** Cumulative estimated USD cost across all turns. */
+  costUsd: number;
+  /** Cache hit percentage from the most recent turn with prompt tokens. */
+  latestCacheHitRate?: number;
   /** Total wall-clock time spent in external turns. */
   elapsedMs: number;
   /** Context consumption reported by the most recent turn. */
   context?: ExternalContextUsage;
 }
 
+export interface TotalExternalTurnStats {
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  cachedWriteTokens: number;
+  costUsd: number;
+  latestCacheHitRate?: number;
+}
+
 const store = new Map<string, ExternalTurnStats>();
+
+function nonNegative(value: number | undefined): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
 
 /** Add one completed turn to a provider's running totals. */
 export function recordExternalTurn(
@@ -38,6 +59,9 @@ export function recordExternalTurn(
   turn: {
     inputTokens?: number;
     outputTokens?: number;
+    cachedReadTokens?: number;
+    cachedWriteTokens?: number;
+    costUsd?: number;
     elapsedMs?: number;
     context?: ExternalContextUsage;
   }
@@ -47,14 +71,28 @@ export function recordExternalTurn(
     turns: 0,
     inputTokens: 0,
     outputTokens: 0,
+    cachedReadTokens: 0,
+    cachedWriteTokens: 0,
+    costUsd: 0,
     elapsedMs: 0,
   };
+  const input = nonNegative(turn.inputTokens);
+  const output = nonNegative(turn.outputTokens);
+  const cacheRead = nonNegative(turn.cachedReadTokens);
+  const cacheWrite = nonNegative(turn.cachedWriteTokens);
   current.turns += 1;
-  current.inputTokens += Math.max(0, turn.inputTokens ?? 0);
-  current.outputTokens += Math.max(0, turn.outputTokens ?? 0);
-  current.elapsedMs += Math.max(0, turn.elapsedMs ?? 0);
+  current.inputTokens += input;
+  current.outputTokens += output;
+  current.cachedReadTokens += cacheRead;
+  current.cachedWriteTokens += cacheWrite;
+  current.costUsd += nonNegative(turn.costUsd);
+  current.elapsedMs += nonNegative(turn.elapsedMs);
+  const promptTokens = input + cacheRead + cacheWrite;
+  current.latestCacheHitRate = promptTokens > 0 ? (cacheRead / promptTokens) * 100 : undefined;
   // Context is a gauge, not a counter: keep the most recent reading.
   if (turn.context && turn.context.size > 0) current.context = turn.context;
+  // Re-insert so the most recently updated provider stays last in map order.
+  store.delete(provider);
   store.set(provider, current);
 }
 
@@ -65,6 +103,9 @@ export function updateExternalContext(provider: string, context: ExternalContext
     turns: 0,
     inputTokens: 0,
     outputTokens: 0,
+    cachedReadTokens: 0,
+    cachedWriteTokens: 0,
+    costUsd: 0,
     elapsedMs: 0,
   };
   current.context = context;
@@ -78,18 +119,28 @@ export function getExternalTurnStats(provider: string | undefined): ExternalTurn
   return stats && (stats.turns > 0 || stats.context !== undefined) ? stats : undefined;
 }
 
-/** Cumulative external token totals across all recorded providers in this session. */
-export function getTotalExternalTurnStats(): { inputTokens: number; outputTokens: number } | undefined {
+/** Cumulative external token and estimated cost totals across all recorded providers in this session. */
+export function getTotalExternalTurnStats(): TotalExternalTurnStats | undefined {
   let inputTokens = 0;
   let outputTokens = 0;
+  let cachedReadTokens = 0;
+  let cachedWriteTokens = 0;
+  let costUsd = 0;
+  let latestCacheHitRate: number | undefined;
   let hasTurns = false;
   for (const stats of store.values()) {
     if (stats.turns <= 0) continue;
     hasTurns = true;
     inputTokens += stats.inputTokens;
     outputTokens += stats.outputTokens;
+    cachedReadTokens += stats.cachedReadTokens;
+    cachedWriteTokens += stats.cachedWriteTokens;
+    costUsd += stats.costUsd;
+    latestCacheHitRate = stats.latestCacheHitRate;
   }
-  return hasTurns ? { inputTokens, outputTokens } : undefined;
+  return hasTurns
+    ? { inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, costUsd, latestCacheHitRate }
+    : undefined;
 }
 
 /** Drop totals for one provider, or all providers when omitted. */
