@@ -10,8 +10,8 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { detectAgy } from "./detect.js";
 import { runAntigravityTask } from "./run.js";
-import { formatStyledPreview } from "./tool-components.js";
-import type { AntigravityEffort, AntigravityProgress, AntigravityTaskResult } from "./types.js";
+import { confirmToolPermission, formatStyledPreview } from "./tool-components.js";
+import type { AntigravityEffort, AntigravityProgress, AntigravityTaskResult, PermissionRequest } from "./types.js";
 
 const AntigravityTaskParametersSchema = Type.Object({
   task: Type.String({
@@ -56,32 +56,6 @@ export interface AntigravityTaskDetails {
   durationMs?: number;
   warnings?: string[];
   error?: string;
-}
-
-function describePermission(details: {
-  toolCall?: { name?: string; title?: string; kind?: string; content?: Array<{ type?: string; path?: string; newText?: string }> };
-}): { title: string; body: string } {
-  const call = details.toolCall;
-  const name = call?.name ?? "tool";
-  const label = call?.title || name;
-  const lines: string[] = [];
-  lines.push(`Antigravity wants to run: ${name}`);
-  if (call?.title) lines.push(call.title);
-  const diff = call?.content?.find((entry) => entry.type === "diff");
-  if (diff) {
-    const path = diff.path ?? "file";
-    lines.push("");
-    lines.push(`Path: ${path}`);
-    if (typeof diff.newText === "string") {
-      const body = diff.newText.length > 1200 ? `${diff.newText.slice(0, 1200)}\n… (truncated)` : diff.newText;
-      lines.push("Proposed content:");
-      lines.push(body);
-    }
-  } else if (call?.kind === "execute") {
-    lines.push("");
-    lines.push("This runs a command in your workspace.");
-  }
-  return { title: `Antigravity: ${label}`, body: lines.filter(Boolean).join("\n") };
 }
 
 function formatResult(result: AntigravityTaskResult): string {
@@ -153,12 +127,8 @@ export function createAntigravityTaskToolDefinition(): ToolDefinition<
         }
       }
 
-      const onPermission = async (request: {
-        toolCall?: { name?: string; title?: string; kind?: string; content?: Array<{ type?: string; path?: string; newText?: string }> };
-      }): Promise<boolean> => {
-        const { title, body } = describePermission(request);
-        return ctx.ui.confirm(title, body);
-      };
+      const onPermission = (request: PermissionRequest): Promise<boolean> =>
+        confirmToolPermission(request, ctx, signal);
 
       const outcome = await runAntigravityTask({
         task: params.task,

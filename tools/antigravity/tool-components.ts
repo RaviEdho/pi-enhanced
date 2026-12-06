@@ -19,6 +19,7 @@ import { isAbsolute, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionContext, ThemeColor, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import {
+  ExtensionSelectorComponent,
   ToolExecutionComponent,
   formatReadLineRange,
   generateDiffString,
@@ -29,7 +30,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Spacer, Text, getCapabilities, hyperlink, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { activeTui, repaint } from "./live-ui.js";
-import type { ToolCallRecord } from "./types.js";
+import type { PermissionRequest, ToolCallRecord } from "./types.js";
 
 type Theme = ExtensionContext["ui"]["theme"];
 
@@ -908,4 +909,124 @@ export function renderToolEntry(
 export function clearToolComponents(): void {
   registry.clear();
   editPreviewCache.clear();
+}
+
+const PERMISSION_TITLE = "Antigravity wants to run:";
+
+function permissionCallParts(call: PermissionRequest["toolCall"]): { name: string; detail: string } {
+  const name = sanitizeToolText(call?.name?.trim() || "tool") || "tool";
+  const rawDetail =
+    call?.title?.trim() ||
+    (call?.args
+      ? pickArg(call.args, [...COMMAND_KEYS, ...URL_KEYS, ...PATH_KEYS, ...QUERY_KEYS])?.value
+      : undefined) ||
+    call?.content?.find((part) => part.type === "diff")?.path?.trim();
+  const detail = rawDetail ? sanitizeToolText(rawDetail) : "";
+  if (!detail || detail === name) return { name, detail: "" };
+  if (detail.startsWith(`${name} `) || detail.startsWith(`${name}\n`)) {
+    return { name, detail: detail.slice(name.length).replace(/^[ \n]+/, "") };
+  }
+  return { name, detail };
+}
+
+/**
+ * Format an ACP permission prompt into a short title (`Antigravity wants to run:`)
+ * and body lines (`<tool> <command/target>` plus diff or execute notice).
+ * When `theme` is supplied, styles the tool name, parameter, and secondary
+ * notice distinctly while keeping every span inside body text colors (not title).
+ */
+export function describeToolPermission(
+  request: PermissionRequest,
+  theme?: Theme
+): {
+  title: string;
+  body: string;
+  summary: string;
+} {
+  const call = request.toolCall;
+  const { name, detail } = permissionCallParts(call);
+  const plainCallLine = detail ? `${name} ${detail}` : name;
+  const styledCallLine = theme
+    ? detail
+      ? `${theme.fg("toolTitle", theme.bold(name))} ${theme.fg(
+          call?.kind === "execute" ? "bashMode" : "text",
+          detail
+        )}`
+      : theme.fg("toolTitle", theme.bold(name))
+    : plainCallLine;
+  const lines: string[] = [styledCallLine];
+  const diff = call?.content?.find((entry) => entry.type === "diff");
+  if (diff) {
+    const path = sanitizeToolText(diff.path?.trim() || "file") || "file";
+    lines.push(theme ? `${theme.fg("muted", "Path:")} ${theme.fg("text", path)}` : `Path: ${path}`);
+    if (typeof diff.newText === "string") {
+      const cleaned = stripTerminalSequences(diff.newText).replace(/\r/g, "");
+      const body = cleaned.length > 1200 ? `${cleaned.slice(0, 1200)}\n… (truncated)` : cleaned;
+      lines.push(theme ? theme.fg("muted", "Proposed content:") : "Proposed content:");
+      lines.push(theme ? theme.fg("text", body) : body);
+    }
+  } else if (call?.kind === "execute") {
+    const notice = "This runs a command in your workspace.";
+    lines.push(theme ? theme.fg("muted", notice) : notice);
+  }
+  return {
+    title: PERMISSION_TITLE,
+    body: lines.join("\n"),
+    summary: `${PERMISSION_TITLE} ${plainCallLine.split("\n")[0]}`,
+  };
+}
+
+/**
+ * Prompt the user to allow or deny an Antigravity tool call. Uses Pi's native
+ * `ExtensionSelectorComponent` with `description` in TUI mode so the title
+ * stays in title colour (`accent` + bold) while the tool call and notice render
+ * in distinct body colours; falls back to `ctx.ui.confirm` outside the TUI.
+ */
+export async function confirmToolPermission(
+  request: PermissionRequest,
+  ctx: Pick<ExtensionContext, "hasUI" | "mode" | "ui">,
+  signal?: AbortSignal
+): Promise<boolean> {
+  if (!ctx.hasUI || signal?.aborted) return false;
+  if (ctx.mode !== "tui" || typeof ctx.ui.custom !== "function") {
+    const { title, body } = describeToolPermission(request);
+    return ctx.ui.confirm(title, body, signal ? { signal } : undefined);
+  }
+  return ctx.ui.custom<boolean>(
+    (tui, theme, _kb, done) => {
+      let settled = false;
+      const finish = (allowed: boolean) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener("abort", onAbort);
+        done(allowed);
+      };
+      const onAbort = () => finish(false);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) finish(false);
+
+      const { title, body } = describeToolPermission(request, theme);
+      const selector = new ExtensionSelectorComponent(
+        title,
+        ["Yes", "No"],
+        (choice) => finish(choice === "Yes"),
+        () => finish(false),
+        {
+          tui,
+          description: body,
+          onToggleToolsExpanded:
+            typeof ctx.ui.getToolsExpanded === "function" && typeof ctx.ui.setToolsExpanded === "function"
+              ? () => ctx.ui.setToolsExpanded(!ctx.ui.getToolsExpanded())
+              : undefined,
+        }
+      );
+      const baseDispose = selector.dispose.bind(selector);
+      selector.dispose = () => {
+        signal?.removeEventListener("abort", onAbort);
+        baseDispose();
+      };
+      return selector;
+    },
+    { blocked: { kind: "permission", message: describeToolPermission(request).summary } }
+  );
 }

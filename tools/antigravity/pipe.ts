@@ -23,7 +23,7 @@ import {
   recordExternalTurn,
   updateExternalContext,
 } from "../../ux/usage/external-stats.js";
-import { clearToolComponents, isToolCallSettled, trackToolCall } from "./tool-components.js";
+import { clearToolComponents, confirmToolPermission, isToolCallSettled, trackToolCall } from "./tool-components.js";
 import { ensureTuiProbed, repaint, setUiContext } from "./live-ui.js";
 import { hideBorderSpinner, showBorderSpinner } from "./border-spinner.js";
 import { flushThinking, setThinking, resetThinking } from "./thinking-block.js";
@@ -646,25 +646,7 @@ async function runPipeTurn(
           }
         }
       },
-      onPermission: async (request) => {
-        const call = request.toolCall;
-        const lines: string[] = [];
-        lines.push(`Antigravity wants to run: ${call?.name ?? "tool"}`);
-        if (call?.title) lines.push(call.title);
-        const diff = call?.content?.find((part) => part.type === "diff");
-        if (diff?.path) {
-          lines.push(`Path: ${diff.path}`);
-          if (typeof diff.newText === "string") {
-            const body =
-              diff.newText.length > 1200 ? `${diff.newText.slice(0, 1200)}\n… (truncated)` : diff.newText;
-            lines.push("Proposed content:");
-            lines.push(body);
-          }
-        } else if (call?.kind === "execute") {
-          lines.push("This runs a command in your workspace.");
-        }
-        return ctx.ui.confirm(`Antigravity: ${call?.title || call?.name || "tool"}`, lines.join("\n"));
-      },
+      onPermission: (request) => confirmToolPermission(request, ctx, controller.signal),
     });
 
     closeActiveThought();
