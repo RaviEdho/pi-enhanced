@@ -16,7 +16,8 @@ import type {
   PromptUsage,
 } from "./types.js";
 
-const HEADLESS_TIMEOUT_FLOOR_MS = 600_000;
+const HEADLESS_IDLE_TIMEOUT_MS = 600_000;
+const MAX_TIMER_MS = 2_147_483_647;
 
 interface StreamEvent {
   event?: string;
@@ -58,8 +59,11 @@ export async function runTaskHeadless(options: AntigravityTaskOptions): Promise<
   if (options.effort) args.push("--effort", options.effort);
 
   const progress: AntigravityProgress = { text: "", thought: "", tools: [] };
-  const timeoutMs =
-    options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : HEADLESS_TIMEOUT_FLOOR_MS;
+  const wallTimeoutMs =
+    options.timeoutMs !== undefined && options.timeoutMs > 0
+      ? Math.min(options.timeoutMs, MAX_TIMER_MS)
+      : 0;
+  const idleTimeoutMs = options.timeoutMs === undefined ? HEADLESS_IDLE_TIMEOUT_MS : 0;
 
   return new Promise<AntigravityTaskResult>((resolve, reject) => {
     const child = spawn(command, args, { cwd: options.cwd, stdio: ["ignore", "pipe", "pipe"] });
@@ -70,6 +74,8 @@ export async function runTaskHeadless(options: AntigravityTaskOptions): Promise<
     let model: string | undefined;
     let final: StreamEvent["result"];
     let failure: Error | undefined;
+    let wallTimer: ReturnType<typeof setTimeout> | undefined;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
 
     const emit = () =>
       options.onProgress?.({
@@ -82,7 +88,8 @@ export async function runTaskHeadless(options: AntigravityTaskOptions): Promise<
     const finish = () => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (wallTimer) clearTimeout(wallTimer);
+      if (idleTimer) clearTimeout(idleTimer);
       options.signal?.removeEventListener("abort", onAbort);
 
       if (failure) {
@@ -110,15 +117,32 @@ export async function runTaskHeadless(options: AntigravityTaskOptions): Promise<
       });
     };
 
-    const timer = setTimeout(() => {
-      failure ??= new Error(`Antigravity headless run timed out after ${timeoutMs}ms`);
+    const killAndFail = (error: Error) => {
+      failure ??= error;
       try {
         child.kill("SIGKILL");
       } catch {
         // ignore
       }
       finish();
-    }, timeoutMs);
+    };
+
+    if (wallTimeoutMs > 0) {
+      wallTimer = setTimeout(
+        () => killAndFail(new Error(`Antigravity headless run timed out after ${wallTimeoutMs}ms`)),
+        wallTimeoutMs
+      );
+    }
+
+    const resetIdle = () => {
+      if (settled || idleTimeoutMs <= 0) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(
+        () => killAndFail(new Error(`Antigravity headless run timed out after ${idleTimeoutMs}ms of inactivity`)),
+        idleTimeoutMs
+      );
+    };
+    resetIdle();
 
     const onAbort = () => {
       failure ??= new Error("Antigravity headless run aborted");
@@ -133,6 +157,7 @@ export async function runTaskHeadless(options: AntigravityTaskOptions): Promise<
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
+      resetIdle();
       stdout += chunk;
       let index: number;
       while ((index = stdout.indexOf("\n")) >= 0) {
@@ -174,6 +199,7 @@ export async function runTaskHeadless(options: AntigravityTaskOptions): Promise<
     });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
+      resetIdle();
       // Retained only for an error suffix; never logged or returned verbatim.
       stderr = String(chunk).slice(-2000);
     });

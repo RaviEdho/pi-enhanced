@@ -38,7 +38,8 @@ const AntigravityTaskParametersSchema = Type.Object({
   timeoutMs: Type.Optional(
     Type.Integer({
       minimum: 0,
-      description: "Wall-clock limit for the whole task in milliseconds. 0 disables the limit.",
+      description:
+        "Wall-clock limit for the whole task in milliseconds. When omitted, times out after 10 minutes of inactivity; 0 disables all timeouts.",
     })
   ),
 });

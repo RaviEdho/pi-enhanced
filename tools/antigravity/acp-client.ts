@@ -12,10 +12,27 @@ import type { JsonRpcMessage } from "./types.js";
 type NotificationHandler = (params: unknown) => void;
 type RequestHandler = (params: unknown) => unknown;
 
+export interface RequestOptions {
+  /** Total wall-clock limit in ms (`0` or `<= 0` disables; numeric `timeoutMs` defaults to 30s). */
+  timeoutMs?: number;
+  /** Inactivity limit in ms (`0` / `undefined` disables). Resets on server notifications and pauses during server requests. */
+  idleTimeoutMs?: number;
+}
+
+/** Max delay accepted cleanly by Node `setTimeout` (signed 32-bit int). */
+const MAX_TIMER_MS = 2_147_483_647;
+
+function normalizeTimeoutMs(ms: number | undefined): number {
+  return ms !== undefined && Number.isFinite(ms) && ms > 0 ? Math.min(ms, MAX_TIMER_MS) : 0;
+}
+
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   method: string;
+  clearTimers: () => void;
+  resetIdle?: () => void;
+  pauseIdle?: () => void;
 }
 
 export class JsonRpcError extends Error {
@@ -40,6 +57,7 @@ export class AcpClient {
   private readonly pending = new Map<number, PendingRequest>();
   private readonly notifications = new Map<string, NotificationHandler>();
   private readonly requestHandlers = new Map<string, RequestHandler>();
+  private activeServerRequests = 0;
   private disposed = false;
 
   private constructor(private readonly child: ChildProcessWithoutNullStreams) {
@@ -70,25 +88,83 @@ export class AcpClient {
     else this.requestHandlers.delete(method);
   }
 
-  request<T = unknown>(method: string, params?: unknown, timeoutMs = 30_000): Promise<T> {
+  request<T = unknown>(
+    method: string,
+    params?: unknown,
+    timeoutMsOrOptions: number | RequestOptions = 30_000
+  ): Promise<T> {
     if (this.disposed) return Promise.reject(new Error("ACP client is closed"));
     const id = this.nextId++;
+    const wallMs = normalizeTimeoutMs(
+      typeof timeoutMsOrOptions === "number" ? timeoutMsOrOptions : timeoutMsOrOptions.timeoutMs
+    );
+    const idleMs = normalizeTimeoutMs(
+      typeof timeoutMsOrOptions === "number" ? 0 : timeoutMsOrOptions.idleTimeoutMs
+    );
+
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`${method} timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
+      let settled = false;
+      let wallTimer: ReturnType<typeof setTimeout> | undefined;
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const clearTimers = () => {
+        if (wallTimer) {
+          clearTimeout(wallTimer);
+          wallTimer = undefined;
+        }
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = undefined;
+        }
+      };
+
+      const settleResolve = (value: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        resolve(value as T);
+      };
+
+      const settleReject = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        reject(error);
+      };
+
+      const pauseIdle = () => {
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = undefined;
+        }
+      };
+
+      const resetIdle = () => {
+        pauseIdle();
+        if (settled || idleMs <= 0 || this.activeServerRequests > 0) return;
+        idleTimer = setTimeout(() => {
+          this.pending.delete(id);
+          settleReject(new Error(`${method} timed out after ${idleMs}ms of inactivity`));
+        }, idleMs);
+      };
+
+      if (wallMs > 0) {
+        wallTimer = setTimeout(() => {
+          this.pending.delete(id);
+          settleReject(new Error(`${method} timed out after ${wallMs}ms`));
+        }, wallMs);
+      }
+
       this.pending.set(id, {
         method,
-        resolve: (value) => {
-          clearTimeout(timer);
-          resolve(value as T);
-        },
-        reject: (error) => {
-          clearTimeout(timer);
-          reject(error);
-        },
+        resolve: settleResolve,
+        reject: settleReject,
+        clearTimers,
+        resetIdle: idleMs > 0 ? resetIdle : undefined,
+        pauseIdle: idleMs > 0 ? pauseIdle : undefined,
       });
+
+      resetIdle();
       this.write({ jsonrpc: "2.0", id, method, params });
     });
   }
@@ -150,6 +226,7 @@ export class AcpClient {
     if (message.method && message.id !== undefined) {
       const handler = this.requestHandlers.get(message.method);
       if (!handler) {
+        this.resetIdleTimers();
         this.write({
           jsonrpc: "2.0",
           id: message.id,
@@ -157,21 +234,25 @@ export class AcpClient {
         });
         return;
       }
+      this.beginServerRequest();
       Promise.resolve()
         .then(() => handler(message.params))
-        .then((result) => this.write({ jsonrpc: "2.0", id: message.id, result }))
-        .catch((error: unknown) =>
-          this.write({
-            jsonrpc: "2.0",
-            id: message.id,
-            error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
-          })
-        );
+        .then(
+          (result) => this.write({ jsonrpc: "2.0", id: message.id, result }),
+          (error: unknown) =>
+            this.write({
+              jsonrpc: "2.0",
+              id: message.id,
+              error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
+            })
+        )
+        .finally(() => this.endServerRequest());
       return;
     }
 
     // Notification.
     if (message.method) {
+      this.resetIdleTimers();
       this.notifications.get(message.method)?.(message.params);
     }
   }
@@ -181,8 +262,30 @@ export class AcpClient {
     this.failAll(new Error("Antigravity agent process exited"));
   }
 
+  private beginServerRequest(): void {
+    this.activeServerRequests += 1;
+    if (this.activeServerRequests === 1) {
+      for (const pending of this.pending.values()) pending.pauseIdle?.();
+    }
+  }
+
+  private endServerRequest(): void {
+    this.activeServerRequests = Math.max(0, this.activeServerRequests - 1);
+    if (this.activeServerRequests === 0) {
+      this.resetIdleTimers();
+    }
+  }
+
+  private resetIdleTimers(): void {
+    if (this.activeServerRequests > 0) return;
+    for (const pending of this.pending.values()) pending.resetIdle?.();
+  }
+
   private failAll(error: Error): void {
-    for (const [, pending] of this.pending) pending.reject(error);
+    for (const pending of this.pending.values()) {
+      pending.clearTimers();
+      pending.reject(error);
+    }
     this.pending.clear();
   }
 }
