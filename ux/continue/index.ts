@@ -4,6 +4,13 @@ import type {
   InputEvent,
   InputEventResult,
 } from "@earendil-works/pi-coding-agent";
+import { isAgyModel } from "../../tools/antigravity/catalog.js";
+import {
+  hasPriorPipeTurn,
+  isPipeArmed,
+  rejectIfPipeBusy,
+  runPipeContinuation,
+} from "../../tools/antigravity/pipe.js";
 import { EnhancedSettingsStore } from "../settings/store.js";
 import { MANUAL_CONTINUE_PROMPT } from "./prompt.js";
 
@@ -12,8 +19,7 @@ import { MANUAL_CONTINUE_PROMPT } from "./prompt.js";
  *
  * Intercepts literal dot submissions when the agent is idle and there is
  * preceding conversation history, triggering an invisible continuation turn
- * (custom message with display: false) without leaving any "." or directive
- * bubble in the chat transcript.
+ * without leaving any "." or directive bubble in the chat transcript.
  */
 export function registerContinueShortcut(pi: ExtensionAPI): void {
   pi.on("input", async (event: InputEvent, ctx: ExtensionContext): Promise<InputEventResult> => {
@@ -33,16 +39,30 @@ export function registerContinueShortcut(pi: ExtensionAPI): void {
       return { action: "continue" };
     }
 
+    const branch = ctx.sessionManager?.getBranch?.() || [];
+    const hasPriorAssistantMessage = branch.some(
+      (entry) => entry.type === "message" && entry.message.role === "assistant"
+    );
+
+    // Antigravity pipe mode runs outside Pi's agent loop: never trigger a Pi
+    // custom-message turn (which would hit virtualModel.route() and throw).
+    if (isPipeArmed() || isAgyModel(ctx.model)) {
+      if (rejectIfPipeBusy(ctx)) {
+        return { action: "handled" };
+      }
+      if (!hasPriorAssistantMessage && !hasPriorPipeTurn(ctx)) {
+        return { action: "continue" };
+      }
+      await runPipeContinuation(pi, ctx, MANUAL_CONTINUE_PROMPT);
+      return { action: "handled" };
+    }
+
     // Only intercept when agent is idle (not streaming or compacting)
     if (!ctx.isIdle()) {
       return { action: "continue" };
     }
 
     // Verify there is an assistant message in the current session to continue from
-    const branch = ctx.sessionManager?.getBranch?.() || [];
-    const hasPriorAssistantMessage = branch.some(
-      (entry) => entry.type === "message" && entry.message.role === "assistant"
-    );
     if (!hasPriorAssistantMessage) {
       return { action: "continue" };
     }

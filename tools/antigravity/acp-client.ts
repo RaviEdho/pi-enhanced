@@ -88,6 +88,12 @@ export class AcpClient {
     else this.requestHandlers.delete(method);
   }
 
+  /** Send a JSON-RPC 2.0 notification (no response expected). */
+  notify(method: string, params?: unknown): void {
+    if (this.disposed) return;
+    this.write({ jsonrpc: "2.0", method, params });
+  }
+
   request<T = unknown>(
     method: string,
     params?: unknown,

@@ -63,6 +63,21 @@ export interface CellSpec {
   fallbackAnsi: string;
 }
 
+export interface ExternalContextSummary {
+  /** Harness managing this context, e.g. "Antigravity ACP". */
+  source: string;
+  /** Completed external turns on the active branch. */
+  turns: number;
+  /** Total external tool calls executed on the active branch. */
+  toolCalls: number;
+  /** Counts per tool name on the active branch. */
+  toolCounts: Record<string, number>;
+  /** Provider-reported plan/tier identifier, when known. */
+  tier?: string;
+  /** Number of native Pi messages also present on this branch, if mixed. */
+  piMessageCount?: number;
+}
+
 export interface ContextAnalysis {
   modelId: string;
   provider: string;
@@ -85,5 +100,7 @@ export interface ContextAnalysis {
   messageCount: number;
   lastTurn?: LastTurnMetrics;
   compaction: CompactionInfo;
+  /** Present when an external agent loop (e.g. Antigravity pipe mode) owns the context. */
+  external?: ExternalContextSummary;
   analyzedAt: number;
 }

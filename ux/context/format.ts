@@ -213,7 +213,9 @@ export function buildContextLines(
   // /settings-enhanced never disagree). In "default" mode the native
   // percent is shown with its (default) marker.
   let headroomNote = "";
-  if (analysis.tokensUntilCompaction > 0) {
+  if (analysis.external) {
+    headroomNote = styleDim(theme, "(managed by Antigravity)");
+  } else if (analysis.tokensUntilCompaction > 0) {
     const isDefault = analysis.thresholdMode === "default";
     const triggerPct = isDefault
       ? `${analysis.thresholdPercent.toFixed(0)}% (default)`
@@ -236,6 +238,42 @@ export function buildContextLines(
 
   // 2. Breakdown Section Header
   lines.push(`  ${styleBold(theme, "Breakdown")}`);
+
+  if (analysis.external) {
+    const ext = analysis.external;
+    const tierNote = ext.tier ? `  ${styleDim(theme, `· ${ext.tier}`)}` : "";
+    lines.push(`  ${formatLabel("Source")}${styleBold(theme, ext.source)}${tierNote}`);
+    lines.push(
+      `  ${formatLabel("Turns")}${
+        ext.turns > 0
+          ? `${styleBold(theme, formatNum(ext.turns))} ${styleDim(theme, ext.turns === 1 ? "turn" : "turns")}`
+          : styleDim(theme, "none")
+      }`
+    );
+
+    const sortedTools = Object.entries(ext.toolCounts).sort((a, b) => b[1] - a[1]);
+    const toolSummary = sortedTools
+      .slice(0, 3)
+      .map(([name, count]) => `${name} ×${count}`)
+      .join(", ");
+    const toolSuffix = toolSummary ? `  ${styleDim(theme, `· (${toolSummary})`)}` : "";
+    lines.push(
+      `  ${formatLabel("Tools")}${
+        ext.toolCalls > 0
+          ? `${styleBold(theme, formatNum(ext.toolCalls))} ${styleDim(theme, ext.toolCalls === 1 ? "call" : "calls")}`
+          : styleDim(theme, "none")
+      }${toolSuffix}`
+    );
+
+    if (ext.piMessageCount && ext.piMessageCount > 0) {
+      lines.push(
+        `  ${formatLabel("Pi history")}${styleDim(theme, `${ext.piMessageCount} message${ext.piMessageCount === 1 ? "" : "s"} (inactive in pipe mode)`)}`
+      );
+    }
+    lines.push(
+      `  ${formatLabel("Details")}${styleDim(theme, "Per-category token split is not exposed by ACP.")}`
+    );
+  } else {
 
   // System
   if (systemTokens > 0) {
@@ -299,6 +337,7 @@ export function buildContextLines(
     );
   } else {
     lines.push(`  ${formatLabel("Compacted")}${styleDim(theme, "none")}`);
+  }
   }
 
   // Last turn telemetry (single concise row if available)

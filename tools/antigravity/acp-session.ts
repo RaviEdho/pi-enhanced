@@ -9,6 +9,7 @@
  *  - `Conversation`: a long-lived multi-turn session (pipe mode)
  */
 
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { AcpClient, AcpError } from "./acp-client.js";
 import { normalizeCommandOutput } from "./normalize.js";
 import type {
@@ -18,6 +19,8 @@ import type {
   AntigravityTaskOptions,
   AntigravityTaskResult,
   ConfigOption,
+  ElicitationRequest,
+  ElicitationResponse,
   PermissionRequest,
   PromptResult,
   PromptUsage,
@@ -55,6 +58,13 @@ const HANDSHAKE_TIMEOUT_MS = 30_000;
 export const PROMPT_TIMEOUT_FLOOR_MS = 600_000;
 /** Inactivity limit (30 minutes of complete ACP silence) for interactive pipe turns. */
 export const PIPE_IDLE_TIMEOUT_MS = 1_800_000;
+/** Grace window after sending `session/cancel` before killing a hung process. */
+const CANCEL_GRACE_MS = 3_000;
+const CLIENT_CAPABILITIES = {
+  fs: { readTextFile: false, writeTextFile: false },
+  terminal: false,
+  elicitation: { form: {}, url: {} },
+};
 const MAX_TIMER_MS = 2_147_483_647;
 
 /** Validate a requested config value against what the session advertises. */
@@ -192,7 +202,7 @@ async function initializeClient(timeoutMs = INITIALIZE_TIMEOUT_MS): Promise<AcpC
       "initialize",
       {
         protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientCapabilities: CLIENT_CAPABILITIES,
       },
       timeoutMs
     );
@@ -206,7 +216,10 @@ async function initializeClient(timeoutMs = INITIALIZE_TIMEOUT_MS): Promise<AcpC
 export interface TurnHandlers {
   onProgress?: (progress: AntigravityProgress) => void;
   onPermission?: (request: PermissionRequest) => Promise<boolean>;
+  onElicitation?: (request: ElicitationRequest) => Promise<ElicitationResponse>;
   signal?: AbortSignal;
+  /** Optional images attached to the prompt. */
+  images?: ImageContent[];
   /** Wall-clock limit in ms (`0` disables; omit to rely on `idleTimeoutMs`). */
   timeoutMs?: number;
   /** Inactivity limit in ms (`0` disables; defaults to `PROMPT_TIMEOUT_FLOOR_MS` when both are omitted). */
@@ -549,25 +562,65 @@ export class Conversation {
       return { outcome: { outcome: "selected", optionId: chosen?.optionId } };
     });
 
-    // ACP has no cancel method we rely on; aborting means ending the agent
-    // process, which rejects the pending prompt.
-    const abortListener = () => this.client.close();
-    handlers.signal?.addEventListener("abort", abortListener, { once: true });
+    this.client.onRequest("elicitation/create", async (params) => {
+      const request = (params && typeof params === "object" ? params : {}) as ElicitationRequest;
+      if (!handlers.onElicitation) {
+        return { action: "decline" } satisfies ElicitationResponse;
+      }
+      try {
+        return await handlers.onElicitation(request);
+      } catch {
+        return { action: "cancel" } satisfies ElicitationResponse;
+      }
+    });
+
+    // Notify `session/cancel` so the agent aborts the active turn cleanly and
+    // keeps the session process warm; fall back to closing the client if an
+    // older agent does not settle within the grace window.
+    let cancelGraceTimer: ReturnType<typeof setTimeout> | undefined;
+    const abortListener = () => {
+      this.client.notify("session/cancel", { sessionId: this.sessionId });
+      cancelGraceTimer = setTimeout(() => {
+        this.client.close();
+      }, CANCEL_GRACE_MS);
+      cancelGraceTimer.unref?.();
+    };
+    if (handlers.signal?.aborted) {
+      abortListener();
+    } else {
+      handlers.signal?.addEventListener("abort", abortListener, { once: true });
+    }
+
+    const promptBlocks: Array<
+      { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
+    > = [];
+    if (task.length > 0) {
+      promptBlocks.push({ type: "text", text: task });
+    }
+    for (const image of handlers.images ?? []) {
+      if (image?.data && image?.mimeType) {
+        promptBlocks.push({ type: "image", data: image.data, mimeType: image.mimeType });
+      }
+    }
+    if (promptBlocks.length === 0) {
+      promptBlocks.push({ type: "text", text: task });
+    }
 
     let response: PromptResult;
     try {
       response = await this.client.request<PromptResult>(
         "session/prompt",
-        { sessionId: this.sessionId, prompt: [{ type: "text", text: task }] },
+        { sessionId: this.sessionId, prompt: promptBlocks },
         { timeoutMs: wallTimeoutMs, idleTimeoutMs }
       );
     } finally {
+      if (cancelGraceTimer) clearTimeout(cancelGraceTimer);
       handlers.signal?.removeEventListener("abort", abortListener);
+      // Stop routing updates/requests to this turn's buffers even if prompt failed.
+      this.client.onNotification("session/update", undefined);
+      this.client.onRequest("session/request_permission", undefined);
+      this.client.onRequest("elicitation/create", undefined);
     }
-
-    // Stop routing updates to this turn's buffers.
-    this.client.onNotification("session/update", undefined);
-    this.client.onRequest("session/request_permission", undefined);
 
     return {
       text: progress.text,
@@ -588,6 +641,7 @@ export class Conversation {
   close(): void {
     this.client.onNotification("session/update", undefined);
     this.client.onRequest("session/request_permission", undefined);
+    this.client.onRequest("elicitation/create", undefined);
     if (this.ownsClient) this.client.close();
   }
 }
@@ -602,14 +656,14 @@ export async function runTaskAcp(options: AntigravityTaskOptions): Promise<Antig
       : 0;
   const idleTimeoutMs = options.timeoutMs === undefined ? PROMPT_TIMEOUT_FLOOR_MS : 0;
   let timedOut = false;
-
-  const onAbort = () => client.close();
+  const taskAbort = new AbortController();
+  const onAbort = () => taskAbort.abort();
   options.signal?.addEventListener("abort", onAbort, { once: true });
   const timer =
     wallTimeoutMs > 0
       ? setTimeout(() => {
           timedOut = true;
-          client.close();
+          taskAbort.abort();
         }, wallTimeoutMs)
       : undefined;
 
@@ -618,7 +672,7 @@ export async function runTaskAcp(options: AntigravityTaskOptions): Promise<Antig
       "initialize",
       {
         protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientCapabilities: CLIENT_CAPABILITIES,
       },
       INITIALIZE_TIMEOUT_MS
     );
@@ -631,10 +685,18 @@ export async function runTaskAcp(options: AntigravityTaskOptions): Promise<Antig
     const turn = await conversation.send(options.task, {
       onProgress: options.onProgress,
       onPermission: options.onPermission,
-      signal: options.signal,
+      onElicitation: options.onElicitation,
+      signal: taskAbort.signal,
       timeoutMs: wallTimeoutMs,
       idleTimeoutMs,
     });
+
+    if (timedOut && !options.signal?.aborted) {
+      throw new AcpError(`Antigravity task timed out after ${wallTimeoutMs}ms`);
+    }
+    if (options.signal?.aborted) {
+      throw new AcpError("Antigravity task aborted");
+    }
 
     return {
       text: turn.text,

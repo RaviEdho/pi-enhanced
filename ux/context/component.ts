@@ -75,6 +75,12 @@ export class ContextViewerComponent implements Component {
 
     // Trigger compaction
     if ((data === "c" || data === "C") && !this.compacting) {
+      if (this.analysis.external) {
+        this.statusMessage =
+          "Compaction is managed by Antigravity (use /antigravity detach for a fresh session).";
+        this.tui.requestRender();
+        return true;
+      }
       this.compacting = true;
       this.statusMessage = "Compacting context...";
       this.tui.requestRender();
@@ -165,7 +171,7 @@ export class ContextViewerComponent implements Component {
     }
 
     const hints: string[] = [];
-    if (!this.compacting) {
+    if (!this.compacting && !this.analysis.external) {
       hints.push(formatNativeKeyHint(this.theme, "c", "compact"));
     }
     hints.push(formatNativeKeyHint(this.theme, "r", "refresh"));

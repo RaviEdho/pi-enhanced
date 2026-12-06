@@ -13,6 +13,8 @@ import {
   SETTING_DEFINITIONS,
 } from "../settings/types.js";
 import type { CompactionThreshold } from "../settings/types.js";
+import { AGY_USAGE_PROVIDER_ID } from "../usage/antigravity.js";
+import { getExternalTurnStats } from "../usage/external-stats.js";
 import type {
   CategoryBreakdown,
   CompactionInfo,
@@ -135,6 +137,164 @@ function safeEstimateTokens(msg: any): number {
   return 0;
 }
 
+interface ExternalTurnEntryData {
+  model?: string;
+  tier?: { name?: string; id?: string };
+  tools?: Array<{ name?: string }>;
+  context?: { used?: number; size?: number };
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedReadTokens?: number;
+    cachedWriteTokens?: number;
+    totalTokens?: number;
+  };
+  error?: string;
+}
+
+function computeThresholdMetrics(
+  ctx: ExtensionContext,
+  contextWindow: number,
+  totalTokens: number
+): {
+  thresholdMode: CompactionThreshold;
+  thresholdPercent: number;
+  reserveTokens: number;
+  compactionThresholdTokens: number;
+  tokensUntilCompaction: number;
+  autoCompactBufferTokens: number;
+  freeTokens: number;
+} {
+  const thresholdMode = activeCompactionThreshold();
+  // `thresholdPercent` is the effective percent for display: the stored
+  // percent, or Pi's native percent derived from its reserve in "default"
+  // mode. The stored sentinel itself is exposed as `thresholdMode`.
+  const isNativeDefault = thresholdMode === COMPACTION_THRESHOLD_DEFAULT_VALUE;
+  const nativeReserve = isNativeDefault
+    ? (nativeReserveForContext(ctx) ?? PI_DEFAULT_RESERVE_TOKENS)
+    : undefined;
+  const thresholdPercent = isNativeDefault
+    ? contextWindow > 0
+      ? ((contextWindow - (nativeReserve ?? 0)) / contextWindow) * 100
+      : 0
+    : thresholdMode;
+  const reserveTokens = isNativeDefault
+    ? (nativeReserve ?? PI_DEFAULT_RESERVE_TOKENS)
+    : reserveTokensForThresholdPercent(thresholdPercent, contextWindow);
+  const compactionThresholdTokens = isNativeDefault
+    ? Math.max(0, contextWindow - reserveTokens)
+    : thresholdTokensForPercent(thresholdPercent, contextWindow);
+  const tokensUntilCompaction = Math.max(0, compactionThresholdTokens - totalTokens);
+  const autoCompactBufferTokens = Math.min(
+    reserveTokens,
+    Math.max(0, contextWindow - totalTokens)
+  );
+  const freeTokens = Math.max(0, contextWindow - totalTokens - autoCompactBufferTokens);
+  return {
+    thresholdMode,
+    thresholdPercent,
+    reserveTokens,
+    compactionThresholdTokens,
+    tokensUntilCompaction,
+    autoCompactBufferTokens,
+    freeTokens,
+  };
+}
+
+function analyzeAntigravityContext(
+  ctx: ExtensionContext,
+  branchEntries: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>,
+  piMessageCount: number
+): ContextAnalysis {
+  const model = ctx.model;
+  const modelId = model?.id ?? "unknown-model";
+  const provider = model?.provider ?? AGY_USAGE_PROVIDER_ID;
+  const extStats = getExternalTurnStats(provider);
+
+  let turns = 0;
+  let toolCalls = 0;
+  const toolCounts: Record<string, number> = {};
+  let latestContext: { used: number; size: number } | undefined;
+  let latestTier: string | undefined;
+  let lastTurn: LastTurnMetrics | undefined;
+
+  for (const entry of branchEntries) {
+    if (entry.type !== "custom" || entry.customType !== "antigravity-turn") continue;
+    const data = entry.data as ExternalTurnEntryData | undefined;
+    if (!data || data.error) continue;
+    turns += 1;
+
+    if (Array.isArray(data.tools)) {
+      for (const tool of data.tools) {
+        const name = typeof tool?.name === "string" && tool.name.trim() ? tool.name.trim() : "tool";
+        toolCalls += 1;
+        toolCounts[name] = (toolCounts[name] || 0) + 1;
+      }
+    }
+
+    if (
+      data.context &&
+      typeof data.context.used === "number" &&
+      typeof data.context.size === "number" &&
+      data.context.size > 0
+    ) {
+      latestContext = { used: data.context.used, size: data.context.size };
+    }
+    const tier = data.tier?.id || data.tier?.name;
+    if (tier?.trim()) latestTier = tier.trim();
+
+    if (data.usage) {
+      const promptTokens = data.usage.inputTokens ?? 0;
+      const cachedTokens = data.usage.cachedReadTokens ?? 0;
+      const cacheWriteTokens = data.usage.cachedWriteTokens ?? 0;
+      const outputTokens = data.usage.outputTokens ?? 0;
+      const totalPrompt = promptTokens + cachedTokens + cacheWriteTokens;
+      const cacheHitRate = totalPrompt > 0 ? (cachedTokens / totalPrompt) * 100 : 0;
+      lastTurn = {
+        promptTokens,
+        cachedTokens,
+        cacheHitRate,
+        cacheWriteTokens,
+        outputTokens,
+        totalTokens: data.usage.totalTokens || totalPrompt + outputTokens,
+        model: data.model ?? modelId,
+      };
+    }
+  }
+
+  const contextWindow =
+    extStats?.context?.size || latestContext?.size || model?.contextWindow || DEFAULT_CONTEXT_WINDOW;
+  const totalTokens = Math.max(0, extStats?.context?.used ?? latestContext?.used ?? 0);
+  const percentUsed = contextWindow > 0 ? Math.min(100, (totalTokens / contextWindow) * 100) : 0;
+  const remainingTokens = Math.max(0, contextWindow - totalTokens);
+  const thresholdMetrics = computeThresholdMetrics(ctx, contextWindow, totalTokens);
+
+  return {
+    modelId,
+    provider,
+    contextWindow,
+    totalTokens,
+    percentUsed,
+    remainingTokens,
+    ...thresholdMetrics,
+    categories: [],
+    topConsumers: [],
+    allConsumers: [],
+    messageCount: turns,
+    lastTurn,
+    compaction: { compacted: false, compactionCount: 0 },
+    external: {
+      source: "Antigravity ACP",
+      turns,
+      toolCalls,
+      toolCounts,
+      tier: extStats?.tier ?? latestTier,
+      piMessageCount: piMessageCount > 0 ? piMessageCount : undefined,
+    },
+    analyzedAt: Date.now(),
+  };
+}
+
 /**
  * Analyzes active context usage and category breakdown for the current conversation.
  */
@@ -148,6 +308,10 @@ export function analyzeContext(ctx: ExtensionContext): ContextAnalysis {
 
   const projection = ctx.sessionManager.buildSessionProjection();
   const branchEntries = ctx.sessionManager.getBranch();
+
+  if (provider === AGY_USAGE_PROVIDER_ID) {
+    return analyzeAntigravityContext(ctx, branchEntries, projection.messages.length);
+  }
 
   // 1. Analyze Compaction History
   const compactionEntries = branchEntries.filter((e) => e.type === "compaction");
@@ -332,32 +496,15 @@ export function analyzeContext(ctx: ExtensionContext): ContextAnalysis {
   const totalTokens = Math.max(0, canonicalTotal);
   const percentUsed = contextWindow > 0 ? Math.min(100, (totalTokens / contextWindow) * 100) : 0;
   const remainingTokens = Math.max(0, contextWindow - totalTokens);
-
-  const thresholdMode = activeCompactionThreshold();
-  // `thresholdPercent` is the effective percent for display: the stored
-  // percent, or Pi's native percent derived from its reserve in "default"
-  // mode. The stored sentinel itself is exposed as `thresholdMode`.
-  const isNativeDefault = thresholdMode === COMPACTION_THRESHOLD_DEFAULT_VALUE;
-  const nativeReserve = isNativeDefault
-    ? (nativeReserveForContext(ctx) ?? PI_DEFAULT_RESERVE_TOKENS)
-    : undefined;
-  const thresholdPercent = isNativeDefault
-    ? contextWindow > 0
-      ? ((contextWindow - (nativeReserve ?? 0)) / contextWindow) * 100
-      : 0
-    : thresholdMode;
-  const reserveTokens = isNativeDefault
-    ? (nativeReserve ?? PI_DEFAULT_RESERVE_TOKENS)
-    : reserveTokensForThresholdPercent(thresholdPercent, contextWindow);
-  const compactionThresholdTokens = isNativeDefault
-    ? Math.max(0, contextWindow - reserveTokens)
-    : thresholdTokensForPercent(thresholdPercent, contextWindow);
-  const tokensUntilCompaction = Math.max(0, compactionThresholdTokens - totalTokens);
-  const autoCompactBufferTokens = Math.min(
+  const {
+    thresholdMode,
+    thresholdPercent,
     reserveTokens,
-    Math.max(0, contextWindow - totalTokens)
-  );
-  const freeTokens = Math.max(0, contextWindow - totalTokens - autoCompactBufferTokens);
+    compactionThresholdTokens,
+    tokensUntilCompaction,
+    autoCompactBufferTokens,
+    freeTokens,
+  } = computeThresholdMetrics(ctx, contextWindow, totalTokens);
 
   // 6. Compute percentages for items
   for (const item of allItems) {

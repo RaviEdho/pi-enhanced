@@ -11,7 +11,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import { openConversation, PIPE_IDLE_TIMEOUT_MS, type Conversation } from "./acp-session.js";
 import {
   AGY_PROVIDER_ID, clampEffort, isAgyModel, loadCachedModels, toAgentConfig, type AgyModelEntry,
@@ -26,6 +26,7 @@ import {
   updateExternalContext,
 } from "../../ux/usage/external-stats.js";
 import { clearToolComponents, confirmToolPermission, isToolCallSettled, trackToolCall } from "./tool-components.js";
+import { handleElicitationRequest } from "./elicitation.js";
 import { ensureTuiProbed, repaint, setUiContext } from "./live-ui.js";
 import { hideBorderSpinner, showBorderSpinner } from "./border-spinner.js";
 import { flushThinking, setThinking, resetThinking } from "./thinking-block.js";
@@ -141,6 +142,31 @@ let bypassNotified = false;
 
 export function isPipeArmed(): boolean {
   return state.armed;
+}
+
+export function isPipeRunning(): boolean {
+  return state.running;
+}
+
+/**
+ * If Antigravity pipe mode is currently executing a turn, warn the user and
+ * return `true` so callers do not start a concurrent turn.
+ */
+export function rejectIfPipeBusy(ctx: ExtensionContext): boolean {
+  if (!state.running) return false;
+  notifyWarning(ctx, "Antigravity is already running a turn. Wait for it to finish or cancel it first.");
+  return true;
+}
+
+/** Whether the active transcript branch has prior Antigravity activity to continue from. */
+export function hasPriorPipeTurn(ctx: ExtensionContext): boolean {
+  if (activeBinding(ctx) || state.sessionBinding || state.pendingResume || state.pendingForkFrom) {
+    return true;
+  }
+  const branch = ctx.sessionManager?.getBranch?.() ?? [];
+  return branch.some(
+    (entry) => entry.type === "custom" && entry.customType === PIPE_ENTRY_TYPE
+  );
 }
 
 /**
@@ -466,13 +492,22 @@ interface PipeTurnOutcome {
   error?: string;
 }
 
+interface RunPipeTurnOptions {
+  images?: ImageContent[];
+  /** Set false for invisible continuation turns (e.g. literal `.`). Defaults to true. */
+  displayUserEntry?: boolean;
+}
+
 async function runPipeTurn(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
-  prompt: string
+  prompt: string,
+  options: RunPipeTurnOptions = {}
 ): Promise<PipeTurnOutcome> {
   if (state.running) return { aborted: false, error: "busy" };
   state.running = true;
+  const images = options.images ?? [];
+  const displayUserEntry = options.displayUserEntry !== false;
   const startedAt = Date.now();
   emittedToolCalls = new Set<string>();
   settledToolCalls = new Set<string>();
@@ -526,14 +561,22 @@ async function runPipeTurn(
   // Flush Pi's `.jsonl` file before writing custom pipe entries so pure
   // Antigravity sessions persist without needing a normal Pi message first.
   if (ensurePiSessionPersisted(ctx)) {
-    ensurePipeSessionName(pi, ctx, prompt);
+    const titleCandidate =
+      prompt.trim() ||
+      (images.length > 0 ? `[${images.length} ${images.length === 1 ? "image" : "images"}]` : "");
+    if (titleCandidate) {
+      ensurePipeSessionName(pi, ctx, titleCandidate);
+    }
   }
 
   // Echo the prompt as its own entry so the transcript reads user → answer,
   // matching native Pi. TUI only; print mode already shows the prompt.
-  if (ctx.hasUI) {
+  if (ctx.hasUI && displayUserEntry) {
     try {
-      pi.appendEntry(PIPE_USER_ENTRY_TYPE, { text: prompt });
+      pi.appendEntry(PIPE_USER_ENTRY_TYPE, {
+        text: prompt,
+        ...(images.length > 0 ? { imageCount: images.length } : {}),
+      });
     } catch {
       // Non-fatal.
     }
@@ -598,6 +641,7 @@ async function runPipeTurn(
       timeoutMs: 0,
       idleTimeoutMs: PIPE_IDLE_TIMEOUT_MS,
       signal: controller.signal,
+      images,
       onProgress: (progress) => {
         if (progress.title && progress.title !== lastForwardedTitle) {
           lastForwardedTitle = progress.title;
@@ -676,6 +720,7 @@ async function runPipeTurn(
         }
       },
       onPermission: (request) => confirmToolPermission(request, ctx, controller.signal),
+      onElicitation: (request) => handleElicitationRequest(request, ctx, controller.signal),
     });
 
     closeActiveThought();
@@ -686,18 +731,26 @@ async function runPipeTurn(
       forwardAgySessionTitle(pi, ctx, turn.title);
     }
 
+    const cancelled = aborted || controller.signal.aborted || turn.stopReason === "cancelled";
+    if (cancelled) {
+      aborted = true;
+      turnError = "Cancelled.";
+    }
+
     // Tally into the footer's external-loop telemetry (Pi records nothing here,
     // because its own agent never ran).
     const modelId = conversation.model ?? state.conversationModelId ?? ctx.model?.id;
     const elapsedMs = Date.now() - startedAt;
-    const estimatedCostUsd = recordTurnTelemetry(
-      modelId,
-      turn.usage,
-      turn.context,
-      elapsedMs,
-      undefined,
-      conversation.tier?.id || conversation.tier?.name
-    );
+    const estimatedCostUsd = cancelled
+      ? undefined
+      : recordTurnTelemetry(
+          modelId,
+          turn.usage,
+          turn.context,
+          elapsedMs,
+          undefined,
+          conversation.tier?.id || conversation.tier?.name
+        );
 
     const forkedFrom = state.conversationForkedFrom;
     state.conversationForkedFrom = undefined;
@@ -718,12 +771,13 @@ async function runPipeTurn(
       ttftMs: turn.ttftMs,
       decodeMs: turn.decodeMs,
       turnId,
+      ...(cancelled ? { error: "Cancelled." } : {}),
     };
 
     if (ctx.hasUI && streamedAnyText) {
-      const summaryLine = formatTurnSummary(buildSummary(turnEntry)) || undefined;
+      const summaryLine = cancelled ? undefined : formatTurnSummary(buildSummary(turnEntry)) || undefined;
       if (lastEmittedKind === "text") {
-        if (finalizeStreamTurn(turnId, { summaryLine })) {
+        if (finalizeStreamTurn(turnId, cancelled ? { error: "Cancelled." } : { summaryLine })) {
           turnEntry.liveTurnId = turnId;
         }
       } else if (markStreamTextRendered(turnId)) {
@@ -732,8 +786,10 @@ async function runPipeTurn(
     }
 
     reportTurn(pi, turnEntry, ctx);
-    turnText = turn.text;
-    pi.events.emit(EXTERNAL_TURN_SETTLED, { provider: AGY_PROVIDER_ID });
+    if (!cancelled) {
+      turnText = turn.text;
+      pi.events.emit(EXTERNAL_TURN_SETTLED, { provider: AGY_PROVIDER_ID });
+    }
     if (ctx.hasUI) repaint();
   } catch (error) {
     closeActiveThought();
@@ -742,7 +798,12 @@ async function runPipeTurn(
     // continue the same Antigravity session. Any other failure releases the
     // process but keeps the binding too, so a retry resumes rather than resets.
     releaseConversation();
-    const errorMessage = aborted ? "Cancelled." : error instanceof Error ? error.message : String(error);
+    const errorMessage =
+      aborted || controller.signal.aborted
+        ? "Cancelled."
+        : error instanceof Error
+          ? error.message
+          : String(error);
     turnError = errorMessage;
     const errorEntry: PipeTurnEntry = {
       prompt,
@@ -986,34 +1047,61 @@ export function registerPipeMode(pi: ExtensionAPI): void {
 
   pi.on("input", async (event, ctx) => {
     if (!state.armed) return { action: "continue" as const };
-    if (event.images && event.images.length > 0) {
-      return {
-        action: "handled" as const,
-      };
-    }
-
+    const images = (event.images ?? []).filter(
+      (image): image is ImageContent => Boolean(image?.data && image?.mimeType)
+    );
     const text = event.text.trim();
-    if (!text) return { action: "continue" as const };
+    if (!text && images.length === 0) return { action: "continue" as const };
 
-    // Consume the turn (including `/plan <prompt>` and `/implement <prompt>`):
-    // Pi's agent loop must not start, or Antigravity would be serving tokens
-    // to Pi's loop (§6(b)). Await it inside the handler — a detached promise
-    // outlives the run and its extension ctx goes stale.
-    let nextPrompt: string | undefined = text;
-    while (nextPrompt && state.armed) {
-      const outcome = await runPipeTurn(pi, ctx, nextPrompt);
-      nextPrompt = undefined;
-      if (!ctx.hasUI || outcome.aborted || outcome.error || !outcome.text) break;
-      const decision = await promptPlanApproval(outcome.text, ctx);
-      if (decision?.action === "execute") {
-        PlanModeManager.getInstance().disable(ctx, true);
-        nextPrompt = "Execute the approved implementation plan. Start with step 1.";
-      } else if (decision?.action === "refine") {
-        nextPrompt = decision.feedback;
-      }
-    }
+    await runPipeWithPlanLoop(pi, ctx, text, { images });
     return { action: "handled" as const };
   });
+}
+
+async function runPipeWithPlanLoop(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  prompt: string,
+  options: RunPipeTurnOptions = {}
+): Promise<void> {
+  if (rejectIfPipeBusy(ctx)) return;
+
+  // Consume the turn (including `/plan <prompt>`, `/implement <prompt>`, and
+  // `.` continuation): Pi's agent loop must not start, or Antigravity would be
+  // serving tokens to Pi's loop (§6(b)). Await it inside the handler — a
+  // detached promise outlives the run and its extension ctx goes stale.
+  let nextPrompt: string | undefined = prompt;
+  let nextOptions: RunPipeTurnOptions = options;
+  while (nextPrompt !== undefined && state.armed) {
+    const outcome = await runPipeTurn(pi, ctx, nextPrompt, nextOptions);
+    nextPrompt = undefined;
+    nextOptions = {};
+    if (outcome.error === "busy") {
+      rejectIfPipeBusy(ctx);
+      break;
+    }
+    if (!ctx.hasUI || outcome.aborted || outcome.error || !outcome.text) break;
+    const decision = await promptPlanApproval(outcome.text, ctx);
+    if (decision?.action === "execute") {
+      PlanModeManager.getInstance().disable(ctx, true);
+      nextPrompt = "Execute the approved implementation plan. Start with step 1.";
+    } else if (decision?.action === "refine") {
+      nextPrompt = decision.feedback;
+    }
+  }
+}
+
+/**
+ * Run an invisible continuation turn (`.` shortcut) through Antigravity pipe
+ * mode without creating a user prompt bubble or hitting Pi's own model loop.
+ */
+export async function runPipeContinuation(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  prompt: string
+): Promise<void> {
+  if (!state.armed) return;
+  await runPipeWithPlanLoop(pi, ctx, prompt, { displayUserEntry: false });
 }
 
 export const PIPE_PROVIDER_ID = AGY_PROVIDER_ID;

@@ -10,9 +10,16 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { PlanModeManager } from "../../ux/plan/manager.js";
 import { detectAgy } from "./detect.js";
+import { handleElicitationRequest } from "./elicitation.js";
 import { runAntigravityTask } from "./run.js";
 import { confirmToolPermission, formatStyledPreview } from "./tool-components.js";
-import type { AntigravityEffort, AntigravityProgress, AntigravityTaskResult, PermissionRequest } from "./types.js";
+import type {
+  AntigravityEffort,
+  AntigravityProgress,
+  AntigravityTaskResult,
+  ElicitationRequest,
+  PermissionRequest,
+} from "./types.js";
 
 const AntigravityTaskParametersSchema = Type.Object({
   task: Type.String({
@@ -130,6 +137,8 @@ export function createAntigravityTaskToolDefinition(): ToolDefinition<
 
       const onPermission = (request: PermissionRequest): Promise<boolean> =>
         confirmToolPermission(request, ctx, signal);
+      const onElicitation = (request: ElicitationRequest) =>
+        handleElicitationRequest(request, ctx, signal);
 
       const outcome = await runAntigravityTask({
         task: params.task,
@@ -140,6 +149,7 @@ export function createAntigravityTaskToolDefinition(): ToolDefinition<
         timeoutMs: params.timeoutMs,
         signal,
         onPermission,
+        onElicitation,
         onProgress: (progress: AntigravityProgress) => {
           const snapshot = progress.text.trim();
           onUpdate?.({

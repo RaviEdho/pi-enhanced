@@ -93,11 +93,15 @@ export function registerPipeRenderer(pi: ExtensionAPI): void {
   // User prompt: Markdown with the same user-message background and text
   // colors Pi uses for native user messages, so it reads as a real user turn.
   pi.registerEntryRenderer("antigravity-user", (entry, _options, theme) => {
-    const data = entry.data as { text?: string };
+    const data = entry.data as { text?: string; imageCount?: number };
     const text = (data.text ?? "").trim();
-    if (!text) return new Text("", 0, 0);
+    const imageCount = typeof data.imageCount === "number" && data.imageCount > 0 ? data.imageCount : 0;
+    const imageBadge =
+      imageCount > 0 ? `[${imageCount} ${imageCount === 1 ? "image" : "images"} attached]` : "";
+    const combined = text && imageBadge ? `${text}\n\n${imageBadge}` : text || imageBadge;
+    if (!combined) return new Text("", 0, 0);
     return new Markdown(
-      text,
+      combined,
       1,
       1,
       getMarkdownTheme(),

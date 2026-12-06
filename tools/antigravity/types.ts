@@ -158,6 +158,53 @@ export interface PermissionRequest {
   options?: PermissionOption[];
 }
 
+export interface ElicitationOption {
+  const?: string | number | boolean;
+  title?: string;
+  description?: string;
+}
+
+export interface ElicitationPropertySchema {
+  type?: string;
+  title?: string;
+  description?: string;
+  default?: unknown;
+  enum?: unknown[];
+  enumNames?: string[];
+  oneOf?: ElicitationOption[];
+  anyOf?: ElicitationOption[];
+  items?: {
+    type?: string;
+    enum?: unknown[];
+    oneOf?: ElicitationOption[];
+    anyOf?: ElicitationOption[];
+  };
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  format?: string;
+}
+
+export interface ElicitationRequest {
+  sessionId?: string;
+  toolCallId?: string;
+  mode?: "form" | "url" | string;
+  message?: string;
+  url?: string;
+  elicitationId?: string;
+  requestedSchema?: {
+    type?: string;
+    properties?: Record<string, ElicitationPropertySchema>;
+    required?: string[];
+  };
+}
+
+export type ElicitationResponse =
+  | { action: "accept"; content: Record<string, unknown> }
+  | { action: "decline" }
+  | { action: "cancel" };
+
 /** Effective local `agy` policy, read from its settings file. */
 export interface AgyPolicy {
   toolPermission?: string;
@@ -194,6 +241,8 @@ export interface AntigravityTaskOptions {
   onProgress?: (progress: AntigravityProgress) => void;
   /** Called for each agent approval request; return true to allow. */
   onPermission?: (request: PermissionRequest) => Promise<boolean>;
+  /** Called for server-initiated `elicitation/create` requests (`ask_question`, forms, URLs). */
+  onElicitation?: (request: ElicitationRequest) => Promise<ElicitationResponse>;
   signal?: AbortSignal;
 }
 

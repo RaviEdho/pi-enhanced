@@ -70,6 +70,7 @@ export class PlanModeManager {
   private static instance?: PlanModeManager;
   private enabled = false;
   private implementDirectivePending = false;
+  private planDirectiveDelivered = false;
   private pi?: ExtensionAPI;
   private listeners: Set<() => void> = new Set();
 
@@ -220,7 +221,7 @@ export class PlanModeManager {
    * Disables Plan Mode / Enables Implement Mode (write access restored).
    */
   public disable(ctx?: ExtensionContext, notify = true): void {
-    if (this.enabled) {
+    if (this.enabled && this.planDirectiveDelivered) {
       // The old plan directive remains in model context. Explicitly supersede it
       // on the next run instead of silently changing only tool enforcement.
       this.implementDirectivePending = true;
@@ -314,8 +315,11 @@ export class PlanModeManager {
     const customType = this.enabled
       ? PLAN_MODE_DIRECTIVE_TYPE
       : IMPLEMENT_MODE_DIRECTIVE_TYPE;
-    if (!this.enabled) {
+    if (this.enabled) {
+      this.planDirectiveDelivered = true;
+    } else {
       this.implementDirectivePending = false;
+      this.planDirectiveDelivered = false;
     }
     return { customType, content };
   }
@@ -370,6 +374,8 @@ export class PlanModeManager {
     });
     this.implementDirectivePending =
       !this.enabled && lastPlanDirectiveIndex > lastImplementDirectiveIndex;
+    this.planDirectiveDelivered =
+      this.enabled && lastPlanDirectiveIndex > lastImplementDirectiveIndex;
 
     this.updateStatus(ctx);
   }

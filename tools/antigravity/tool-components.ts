@@ -436,6 +436,13 @@ export function formatCallHeader(
   if (kind === "execute") {
     consumedKey = command?.key;
     primary = command?.value ?? call.title;
+  } else if (call.name === "ask_question" && Array.isArray(args.questions) && args.questions.length > 0) {
+    const first = args.questions[0] as { question?: unknown } | undefined;
+    const firstText = typeof first?.question === "string" ? first.question.trim() : "";
+    primary = firstText || call.title;
+    if (args.questions.length > 1) {
+      inPathText = theme.fg("toolOutput", ` (+${args.questions.length - 1} more)`);
+    }
   } else if (query) {
     consumedKey = query.key;
     primary = query.value;

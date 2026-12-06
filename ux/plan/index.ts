@@ -9,6 +9,8 @@ import type {
   ToolCallEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { Key } from "@earendil-works/pi-tui";
+import { isAgyModel } from "../../tools/antigravity/catalog.js";
+import { isPipeArmed, rejectIfPipeBusy } from "../../tools/antigravity/pipe.js";
 import { PlanModeEditor } from "./editor.js";
 import {
   extractLastAssistantText,
@@ -46,14 +48,18 @@ export function registerPlanMode(pi: ExtensionAPI): void {
     default: false,
   });
 
+  const isPipeBusy = (ctx: ExtensionContext): boolean =>
+    (isPipeArmed() || isAgyModel(ctx.model)) && rejectIfPipeBusy(ctx);
+
   // /plan command
   pi.registerCommand("plan", {
     description: "Toggle plan mode (read-only exploration) or submit a planning prompt",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       const prompt = args?.trim();
       if (prompt) {
+        if (isPipeBusy(ctx)) return;
         manager.enable(ctx, true);
-        pi.sendUserMessage(prompt);
+        await pi.sendUserMessage(prompt, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
       } else {
         manager.toggle(ctx);
       }
@@ -65,9 +71,10 @@ export function registerPlanMode(pi: ExtensionAPI): void {
     description: "Switch to implement mode (restore write access) or begin execution",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       const prompt = args?.trim();
+      if (prompt && isPipeBusy(ctx)) return;
       manager.disable(ctx, true);
       if (prompt) {
-        pi.sendUserMessage(prompt);
+        await pi.sendUserMessage(prompt, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
       }
     },
   });
