@@ -30,6 +30,8 @@ export interface DialogOptions {
   actions?: string[];
   /** Selected row within actions; always kept visible, even while paging the body. */
   actionFocusLine?: number;
+  /** Inclusive end row within actions for multi-line selected controls. */
+  actionFocusEndLine?: number;
   /** Keep a compact summary visible before allocating space to more actions. */
   preferFullBody?: boolean;
   hints: string[];
@@ -42,6 +44,7 @@ interface WrappedLines {
   lines: string[];
   origins: number[];
   focus?: number;
+  focusEnd?: number;
 }
 
 /** Shared chrome with independent body scrolling and a fixed control section. */
@@ -145,7 +148,7 @@ export class DialogFrame {
     ];
   }
 
-  private wrap(lines: string[], width: number, focus?: number): WrappedLines {
+  private wrap(lines: string[], width: number, focus?: number, focusEnd?: number): WrappedLines {
     const result: WrappedLines = { lines: [], origins: [] };
     for (let index = 0; index < lines.length; index++) {
       if (index === focus) result.focus = result.lines.length;
@@ -154,6 +157,7 @@ export class DialogFrame {
         result.lines.push(...wrapped);
         result.origins.push(...wrapped.map(() => index));
       }
+      if (index === focusEnd) result.focusEnd = result.lines.length - 1;
     }
     return result;
   }
@@ -167,10 +171,11 @@ export class DialogFrame {
     const bottom = new DynamicBorder().render(width)[0];
     const chromeHeight = header.length + 1;
     const content = this.wrap(options.content, width, options.focusLine);
-    const actions = this.wrap(options.actions ?? [], width, options.actionFocusLine ?? 0);
+    const actions = this.wrap(options.actions ?? [], width, options.actionFocusLine ?? 0, options.actionFocusEndLine);
     const hasBody = content.lines.length > 0;
     const hasActions = actions.lines.length > 0;
     const selectedAction = actions.focus ?? 0;
+    const selectedActionEnd = Math.max(selectedAction, actions.focusEnd ?? selectedAction);
 
     // In exceptionally short terminals, prioritize the active control over chrome.
     if (height <= chromeHeight + 1) {
@@ -245,8 +250,10 @@ export class DialogFrame {
     this.maxActionScroll = Math.max(0, actions.lines.length - actionHeight);
     this.actionTop = Math.max(0, Math.min(this.actionTop, this.maxActionScroll));
     if (this.followActionFocus && actionHeight > 0) {
+      if (selectedActionEnd >= this.actionTop + actionHeight) {
+        this.actionTop = Math.min(selectedAction, selectedActionEnd - actionHeight + 1);
+      }
       if (selectedAction < this.actionTop) this.actionTop = selectedAction;
-      if (selectedAction >= this.actionTop + actionHeight) this.actionTop = selectedAction - actionHeight + 1;
     }
 
     const lines = [...header, ...(spacious ? [""] : [])];

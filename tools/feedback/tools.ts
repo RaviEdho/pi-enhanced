@@ -5,6 +5,8 @@ import type { QuestionnaireResult } from "./component.js";
 import { isFeedbackToolActive } from "./index.js";
 import {
   AskUserParametersSchema,
+  normalizeQuestionnaireItem,
+  validateScalarAnswer,
   type AskUserParameters,
   type AskUserResultDetails,
   type QuestionItem,
@@ -31,14 +33,14 @@ export function createAskUserToolDefinition(): ToolDefinition<
     name: "ask_user",
     label: "Ask User",
     description:
-      "Ask the user for feedback, clarification, or decisions. Keep each displayed question short and direct; include only the question, with no reasoning, rationale, or preamble. Pauses execution and prompts through Pi's interactive TUI or a supported RPC dialog client. Supports single questions (via 'question' and optional 'choices') or multiple sequential questions (via 'questions'). For choices, recommended: 3 distinct clean options (e.g. ['PostgreSQL [recommended]', 'SQLite', 'MongoDB'] without 'Option 1:' prefixes). Prefer choice labels of 50 characters or fewer for mobile readability; this is guidance, not a hard limit. Answers are submitted without a review screen.",
-    promptSnippet: "ask_user(question?, choices?, questions?): Prompt user for feedback, 3 choices, or multiple questions",
+      "Ask the user for feedback, clarification, or decisions. Keep each displayed question short and direct; include only the question, with no reasoning, rationale, or preamble. Pauses execution and prompts through Pi's interactive TUI or a supported RPC dialog client. Supports single questions (via 'question' and optional 'choices', 'multi_select', 'input_type', 'description', 'default_value', 'required') or multiple sequential questions (via 'questions'). For choices, recommended: 3 distinct clean options (e.g. ['PostgreSQL [recommended]', 'SQLite', 'MongoDB'] without 'Option 1:' prefixes). Prefer choice labels of 50 characters or fewer for mobile readability; this is guidance, not a hard limit. Answers are submitted without a review screen.",
+    promptSnippet: "ask_user(question?, choices?, multi_select?, input_type?, questions?): Prompt user for feedback, single/multi choices, boolean/number input, or multiple questions",
     promptGuidelines: [
       "Use 'ask_user' when you need information, preferences, clarification, or architectural direction before proceeding.",
-      "Keep each question short, direct, and focused on what the user needs to answer. Put only the question in the displayed question text—do not include your reasoning, rationale, analysis, or a preamble. Include only essential context when needed.",
-      "To ask a single question, provide 'question'. For trade-offs or design choices, provide 'choices' with 3 distinct options (e.g. ['PostgreSQL [recommended]', 'SQLite', 'MongoDB']). Do NOT prefix with 'Option 1:' or 'Option 2:'.",
+      "Keep each question short, direct, and focused on what the user needs to answer. Put only the question in the displayed question text—do not include your reasoning, rationale, analysis, or a preamble. Use optional 'description' for brief constraints or units when needed.",
+      "To ask a single question, provide 'question'. For trade-offs or design choices, provide 'choices' with 3 distinct options (e.g. ['PostgreSQL [recommended]', 'SQLite', 'MongoDB']). Do NOT prefix with 'Option 1:' or 'Option 2:'. Set 'multi_select: true' when multiple choices can apply, or 'input_type' ('boolean' | 'number' | 'integer' | 'text') for typed inputs without choices.",
       "For ask_user choices, prefer labels of 50 characters or fewer for mobile readability; this is guidance, not a hard limit.",
-      "To ask multiple questions in one go without back-and-forth turns, provide 'questions' with an array of questions (each with its own question text, optional choices, placeholder, and allow_custom override).",
+      "To ask multiple questions in one go without back-and-forth turns, provide 'questions' with an array of questions (each with its own question text, optional description, choices, multi_select, input_type, placeholder, default_value, required, and allow_custom override).",
       "Do not invent synthetic [Cancel] or [Back] options in choices; the user can dismiss via Esc at any time.",
     ],
     exposure: "model-only",
@@ -68,8 +70,13 @@ export function createAskUserToolDefinition(): ToolDefinition<
       } else if (params.question) {
         normalizedQuestions.push({
           question: params.question,
+          description: params.description,
           choices: params.choices,
+          multi_select: params.multi_select,
+          input_type: params.input_type,
           placeholder: params.placeholder,
+          default_value: params.default_value,
+          required: params.required,
         });
       } else {
         return {
@@ -161,9 +168,11 @@ export function createAskUserToolDefinition(): ToolDefinition<
             }
 
             const resultText = single.isChoice
-              ? single.isCustom
-                ? `Selected custom response: ${single.response}`
-                : `Selected: ${single.response}`
+              ? single.isMulti
+                ? `Selected: ${single.response}`
+                : single.isCustom
+                  ? `Selected custom response: ${single.response}`
+                  : `Selected: ${single.response}`
               : single.response || "";
 
             return {
@@ -172,7 +181,10 @@ export function createAskUserToolDefinition(): ToolDefinition<
                 question: single.question,
                 response: single.response,
                 isChoice: single.isChoice,
+                isMulti: single.isMulti,
                 isCustom: single.isCustom,
+                value: single.value,
+                selectedValues: single.selectedValues,
                 answers: result.answers,
                 cancelled: false,
               },
@@ -214,6 +226,7 @@ export function createAskUserToolDefinition(): ToolDefinition<
       const askQuestion = async (index: number): Promise<SingleAnswerDetail | "previous" | "next" | "submit" | undefined> => {
         if (signal?.aborted) return undefined;
         const item = normalizedQuestions[index];
+        const normalized = normalizeQuestionnaireItem(item, params.allow_custom ?? true);
         const stepPrefix = total > 1 ? ` [${index + 1}/${total}]` : "";
         const navigation = discordNavigation ? {
           previousToken: index > 0 ? previousToken : undefined,
@@ -230,12 +243,93 @@ export function createAskUserToolDefinition(): ToolDefinition<
             : undefined,
         } : undefined;
         const metadata = navigation ? `\n\u2063pi-ask-user:${Buffer.from(JSON.stringify(navigation)).toString("base64url")}` : "";
-        const promptTitle = `Ask User${stepPrefix}\n${item.question}${metadata}`;
+        const descSuffix = normalized.description ? `\n${normalized.description}` : "";
+        const promptTitle = `Ask User${stepPrefix}\n${normalized.question}${descSuffix}${metadata}`;
 
-        if (Array.isArray(item.choices) && item.choices.length > 0) {
-          const options = [...item.choices];
-          const allowCustom = item.allow_custom ?? params.allow_custom ?? true;
-          if (allowCustom) options.push(CUSTOM_CHOICE_LABEL);
+        if (normalized.kind === "boolean") {
+          if (discordNavigation) {
+            const selected = await ctx.ui.select(promptTitle, ["Yes", "No"], opts);
+            if (selected === undefined) return undefined;
+            if (selected === previousToken) return "previous";
+            if (selected === nextToken) return "next";
+            if (selected === submitToken) return "submit";
+            const boolVal = selected === "Yes";
+            return {
+              question: item.question,
+              response: selected,
+              isChoice: true,
+              value: boolVal,
+              selectedValues: [boolVal],
+              cancelled: false,
+            };
+          }
+          const ok = await ctx.ui.confirm(`Ask User${stepPrefix}`, `${normalized.question}${descSuffix}`, opts);
+          return {
+            question: item.question,
+            response: ok ? "Yes" : "No",
+            isChoice: true,
+            value: ok,
+            selectedValues: [ok],
+            cancelled: false,
+          };
+        }
+
+        if (normalized.kind === "multi") {
+          const listText = normalized.choices.map((c, idx) => `${idx + 1}. ${c.label}`).join("\n");
+          const customHint = normalized.allowCustom ? " or custom text" : "";
+          const multiPrompt = `${promptTitle}\n${listText}\nEnter comma-separated numbers (e.g. 1,2)${customHint}:`;
+          const raw = await ctx.ui.input(multiPrompt, "1", opts);
+          if (raw === undefined) return undefined;
+          if (discordNavigation && raw === previousToken) return "previous";
+          if (discordNavigation && raw === nextToken) return "next";
+          if (discordNavigation && raw === submitToken) return "submit";
+
+          const tokens = raw.split(",").map((part) => part.trim()).filter(Boolean);
+          const indices = tokens
+            .map((t) => (/^\d+$/.test(t) ? Number(t) - 1 : -1))
+            .filter((idx) => idx >= 0 && idx < normalized.choices.length);
+          if (indices.length > 0 && indices.length === tokens.length) {
+            const chosen = [...new Set(indices)].map((idx) => normalized.choices[idx]!);
+            return {
+              question: item.question,
+              response: chosen.map((c) => c.label).join(", "),
+              isChoice: true,
+              isMulti: true,
+              isCustom: false,
+              selectedValues: chosen.map((c) => c.value),
+              value: chosen.map((c) => c.value),
+              cancelled: false,
+            };
+          }
+          if (normalized.allowCustom && raw.trim()) {
+            const custom = raw.trim();
+            return {
+              question: item.question,
+              response: `Custom: ${custom}`,
+              isChoice: true,
+              isMulti: true,
+              isCustom: true,
+              customText: custom,
+              selectedValues: [],
+              value: [custom],
+              cancelled: false,
+            };
+          }
+          return {
+            question: item.question,
+            response: "(None selected)",
+            isChoice: true,
+            isMulti: true,
+            isCustom: false,
+            selectedValues: [],
+            value: [],
+            cancelled: false,
+          };
+        }
+
+        if (normalized.kind === "single") {
+          const options = normalized.choices.map((c) => c.label);
+          if (normalized.allowCustom) options.push(CUSTOM_CHOICE_LABEL);
           const selected = await ctx.ui.select(promptTitle, options, opts);
           if (selected === undefined) return undefined;
           if (discordNavigation && selected === previousToken) return "previous";
@@ -245,36 +339,67 @@ export function createAskUserToolDefinition(): ToolDefinition<
           if (selected === CUSTOM_CHOICE_LABEL) {
             const custom = await ctx.ui.input(promptTitle, item.placeholder || "Enter your custom choice...", opts);
             if (custom === undefined) return undefined;
+            const trimmed = custom.trim();
             return {
               question: item.question,
-              response: custom.trim() || "(Empty custom response)",
+              response: trimmed || "(Empty custom response)",
               isChoice: true,
               isCustom: true,
+              customText: trimmed || undefined,
+              value: trimmed || undefined,
               cancelled: false,
             };
           }
 
+          const matched = normalized.choices.find((c) => c.label === selected);
           // RPC clients may return a directly entered custom answer from select.
-          const isCustom = allowCustom && !item.choices.includes(selected);
+          const isCustom = normalized.allowCustom && !matched;
           return {
             question: item.question,
             response: selected,
             isChoice: true,
             isCustom,
+            value: matched ? matched.value : selected,
+            selectedValues: matched ? [matched.value] : undefined,
+            customText: isCustom ? selected : undefined,
             cancelled: false,
           };
         }
 
-        const answer = await ctx.ui.input(promptTitle, item.placeholder, opts);
+        const placeholder =
+          normalized.defaultValue !== undefined
+            ? String(normalized.defaultValue)
+            : normalized.placeholder;
+        const answer = await ctx.ui.input(promptTitle, placeholder, opts);
         if (answer === undefined) return undefined;
         if (discordNavigation && answer === previousToken) return "previous";
         if (discordNavigation && answer === nextToken) return "next";
         if (discordNavigation && answer === submitToken) return "submit";
+        if (normalized.kind === "number" || normalized.required) {
+          const validated = validateScalarAnswer(
+            {
+              kind: normalized.kind === "number" ? "number" : "text",
+              required: normalized.required,
+              integer: normalized.integer,
+            },
+            answer
+          );
+          if (!validated.ok) return undefined;
+          return {
+            question: item.question,
+            response: validated.value !== undefined ? String(validated.value) : "(Empty response)",
+            isChoice: false,
+            isCustom: false,
+            value: validated.value,
+            cancelled: false,
+          };
+        }
         return {
           question: item.question,
           response: answer.trim() || "(Empty response)",
           isChoice: false,
           isCustom: false,
+          value: answer.trim() || undefined,
           cancelled: false,
         };
       };
