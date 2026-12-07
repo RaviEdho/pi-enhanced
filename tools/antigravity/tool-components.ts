@@ -389,8 +389,9 @@ const EDIT_CONTEXT_LINES = 4;
 
 
 /**
- * One-line call header in Pi's native tool style: bold `toolTitle` name, the
- * primary argument in `accent` (including shell commands like `run_command`),
+ * Call header in Pi's native tool style: bold `toolTitle` name, the primary
+ * argument in `accent` (shell commands like `run_command` are preserved in full
+ * without 100-character clipping, matching Pi's native `bash` renderer),
  * extra arguments in `toolOutput`, and a read line range in `warning`.
  *
  * Mirrors the built-in renderers (`read`, `grep`, `find`), which colour the
@@ -432,10 +433,12 @@ export function formatCallHeader(
   let primary: string | undefined;
   let primaryStyled: string | undefined;
   let isPathPrimary = false;
+  let isCommandPrimary = false;
 
-  if (kind === "execute") {
+  if (kind === "execute" || call.name === "run_command") {
     consumedKey = command?.key;
     primary = command?.value ?? call.title;
+    isCommandPrimary = true;
   } else if (call.name === "ask_question" && Array.isArray(args.questions) && args.questions.length > 0) {
     const first = args.questions[0] as { question?: unknown } | undefined;
     const firstText = typeof first?.question === "string" ? first.question.trim() : "";
@@ -461,16 +464,24 @@ export function formatCallHeader(
   } else if (command) {
     consumedKey = command.key;
     primary = command.value;
+    isCommandPrimary = true;
   } else {
     primary = call.diff?.path ?? call.title;
     isPathPrimary = Boolean(call.diff?.path);
   }
 
   if (primary) {
-    const shown = clip(primary, 100);
-    // Paths keep the native `read`/`ls` accent+hyperlink styling; every other
-    // primary argument (including `run_command`) uses `accent`.
-    primaryStyled = isPathPrimary ? styledPath(shown, theme, cwd) : theme.fg("accent", shown);
+    if (isCommandPrimary) {
+      const shown = sanitizeToolText(primary.trimStart());
+      if (shown) {
+        primaryStyled = styleLines(theme, "accent", shown);
+      }
+    } else {
+      const shown = clip(primary, 100);
+      // Paths keep the native `read`/`ls` accent+hyperlink styling; every other
+      // primary argument uses `accent`.
+      primaryStyled = isPathPrimary ? styledPath(shown, theme, cwd) : theme.fg("accent", shown);
+    }
   }
 
   // Extra scalar arguments, native style: ` (limit 20)` in toolOutput.
