@@ -3,12 +3,11 @@ import { readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { classifyLine } from "./classifier.js";
 import { parseQueryConstraints, scoreFindPath } from "./matcher.js";
 import { TopK } from "./ranking.js";
 import type { FindResultItem, SearchMatch, SearchQueryConstraints } from "./types.js";
-import { DEFAULT_IGNORED_DIRS, isHiddenDirectory } from "./visibility.js";
+import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -551,7 +550,7 @@ export async function findDirectories(
   const root = resolveTargetPath(options.path || cwd, cwd);
   const limit = options.limit ?? 30;
   const offset = options.offset ?? 0;
-  const includeHidden = EnhancedSettingsStore.getInstance().get("scout.includeHidden");
+  const { includeHidden } = readScoutVisibilitySettings();
   const scored = new TopK<FindResultItem>(Math.max(0, offset + limit), compareFindResults);
   let totalMatched = 0;
 

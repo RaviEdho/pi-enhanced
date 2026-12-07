@@ -13,9 +13,16 @@
 
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { PlanModeManager } from "../../ux/plan/manager.js";
+import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { registerModelCatalog, loadCachedModels, refreshModels, AGY_PROVIDER_ID } from "./catalog.js";
 import { detectAgy } from "./detect.js";
 import { registerPipeRenderer } from "./entry-renderer.js";
+import {
+  getAgyPluginStatus,
+  installAgyPlugin,
+  syncGlobalAgyPlugin,
+  uninstallAgyPlugin,
+} from "./plugin-sync.js";
 import {
   attachSession,
   detachSession,
@@ -197,10 +204,89 @@ function formatDetectionReport(
   return lines;
 }
 
+function handlePluginCommand(subcommand: string | undefined, ctx: ExtensionCommandContext): void {
+  const action = (subcommand ?? "status").trim().toLowerCase();
+  const store = EnhancedSettingsStore.getInstance();
+
+  if (action === "install" || action === "enable" || action === "sync") {
+    store.set("antigravity.syncPlugin", true);
+    const targetDir = installAgyPlugin({ scope: "global" });
+    notify(
+      ctx,
+      `Antigravity: installed and synced pi-enhanced plugin to ${targetDir} (antigravity.syncPlugin=enabled).`,
+      "info"
+    );
+    return;
+  }
+
+  if (action === "uninstall" || action === "disable" || action === "remove") {
+    store.set("antigravity.syncPlugin", false);
+    const { removed, targetDir } = uninstallAgyPlugin({ scope: "global" });
+    notify(
+      ctx,
+      removed
+        ? `Antigravity: removed pi-enhanced plugin from ${targetDir} (antigravity.syncPlugin=disabled).`
+        : `Antigravity: no plugin found at ${targetDir} (antigravity.syncPlugin=disabled).`,
+      "info"
+    );
+    return;
+  }
+
+  if (action === "status" || action === "") {
+    const status = getAgyPluginStatus("global");
+    const settingEnabled = store.get("antigravity.syncPlugin");
+    const stateLabel = status.synced
+      ? "synced"
+      : status.installed
+        ? "installed (needs re-sync)"
+        : "not installed";
+    notify(
+      ctx,
+      `Antigravity plugin: ${stateLabel}\n` +
+        `Auto-sync setting (antigravity.syncPlugin): ${settingEnabled ? "enabled" : "disabled"}\n` +
+        `Target: ${status.targetDir}\n` +
+        `Commands: /antigravity plugin install | uninstall | status`,
+      "info"
+    );
+    return;
+  }
+
+  notify(ctx, "Usage: /antigravity plugin [install | uninstall | status]", "warning");
+}
+
 export function registerAntigravity(pi: ExtensionAPI): void {
   pi.registerTool(createAntigravityTaskToolDefinition());
   registerPipeRenderer(pi);
   registerPipeMode(pi);
+
+  const settingsStore = EnhancedSettingsStore.getInstance();
+  const syncIfEnabled = () => {
+    try {
+      if (settingsStore.get("antigravity.syncPlugin")) {
+        syncGlobalAgyPlugin(true);
+      }
+    } catch {
+      // Never block Pi startup or session lifecycle on plugin sync failures.
+    }
+  };
+
+  pi.on("session_start", () => {
+    syncIfEnabled();
+  });
+
+  const unsubscribeSettings = settingsStore.onChange((settings, changedKey) => {
+    if (changedKey && changedKey !== "antigravity.syncPlugin") return;
+    if (!changedKey && !settings["antigravity.syncPlugin"]) return;
+    try {
+      syncGlobalAgyPlugin(settings["antigravity.syncPlugin"]);
+    } catch {
+      // Best-effort background sync; explicit /antigravity plugin surfaces errors.
+    }
+  });
+
+  pi.on("session_shutdown", () => {
+    unsubscribeSettings();
+  });
 
   let registered: AgyModelEntry[] = [];
 
@@ -214,9 +300,14 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
   pi.registerCommand("antigravity", {
     description:
-      "Antigravity status; `refresh` re-discovers models; `resume [session-id]` continues an earlier Antigravity session; `fork` branches into a new Pi + Antigravity session; `detach` starts a new one; `sessions` lists them",
+      "Antigravity status; `refresh` re-discovers models; `plugin [install|uninstall|status]` manages the global agy Compressor/Scout plugin; `resume [session-id]`, `fork`, `detach`, `sessions` manage sessions",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       const [action = "", ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
+
+      if (action === "plugin") {
+        handlePluginCommand(rest[0], ctx);
+        return;
+      }
 
       if (action === "refresh") {
         const models = await refreshModels(ctx.cwd);
@@ -276,6 +367,16 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
       const detection = await detectAgy();
       const report = formatDetectionReport(detection, loadCachedModels() ?? []);
+      const pluginStatus = getAgyPluginStatus("global");
+      report.push(
+        `Plugin: ${
+          pluginStatus.synced
+            ? `synced (${pluginStatus.targetDir})`
+            : pluginStatus.installed
+              ? `installed, out of sync (${pluginStatus.targetDir})`
+              : "not installed (run /antigravity plugin install)"
+        }`
+      );
       const binding = activeBinding(ctx);
       const nextResume = pendingSessionResume();
       const nextFork = pendingSessionFork();

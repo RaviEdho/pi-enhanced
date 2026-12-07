@@ -2,14 +2,13 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { rankFirstBatch, TopK } from "./ranking.js";
 import { classifyLine } from "./classifier.js";
 import { FileContentCache, type FileContent } from "./content-cache.js";
 import { FrecencyTracker } from "./frecency.js";
 import { fuzzyMatch, matchesConstraints, parseQueryConstraints, scoreFindPath } from "./matcher.js";
 import type { GitFileStatus, IndexedFile, SearchMatch, SearchQueryConstraints } from "./types.js";
-import { DEFAULT_IGNORED_DIRS, isHiddenDirectory } from "./visibility.js";
+import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.js";
 
 const execFileAsync = promisify(execFile);
 const GIT_REFRESH_INTERVAL_MS = 10_000;
@@ -222,11 +221,11 @@ export class FileIndexer {
     if (force || performance.now() - this.lastGitRefreshTime >= GIT_REFRESH_INTERVAL_MS) {
       await this.refreshGitStatus();
     }
-    const settings = EnhancedSettingsStore.getInstance();
-    this.includeHidden = settings.get("scout.includeHidden");
+    const visibility = readScoutVisibilitySettings();
+    this.includeHidden = visibility.includeHidden;
     this.visibleGitPaths = undefined;
     this.visibleGitDirectories = undefined;
-    if (settings.get("scout.respectGitIgnore")) {
+    if (visibility.respectGitIgnore) {
       try {
         // Git evaluates nested .gitignore, info/exclude, global excludes,
         // negations and tracked exceptions. Refresh each search so ignore-file

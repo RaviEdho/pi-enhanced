@@ -63,6 +63,8 @@ export interface EnhancedSettings {
   "feedback.askUser": boolean;
   /** Enable token output compressor for noisy bash/powershell outputs. */
   "compressor.enabled": boolean;
+  /** Sync global Antigravity plugin (Compressor hook & Scout MCP) to ~/.gemini/config/plugins/pi-enhanced. */
+  "antigravity.syncPlugin": boolean;
   /** Model used by the autonomous Git commit assistant, or "session" for the active Pi model. */
   "git.commitModel": string;
   /** Thinking effort for commit and summary, or "session" to inherit it. */
@@ -304,6 +306,14 @@ export const SETTING_DEFINITIONS: { [K in EnhancedSettingKey]: SettingDefinition
     defaultValue: true,
     options: ["enabled", "disabled"],
   },
+  "antigravity.syncPlugin": {
+    key: "antigravity.syncPlugin",
+    label: "Antigravity Plugin Sync",
+    category: "Agent Tools",
+    description: "Auto-sync the pi-enhanced Antigravity plugin (Compressor PreToolUse hook & Scout MCP) to ~/.gemini/config/plugins/pi-enhanced",
+    defaultValue: false,
+    options: ["enabled", "disabled"],
+  },
   "git.commitModel": {
     key: "git.commitModel",
     label: "Git Agent Model",
@@ -423,6 +433,7 @@ export const DEFAULT_ENHANCED_SETTINGS: EnhancedSettings = {
   "subagent.thinkingLevel": SETTING_DEFINITIONS["subagent.thinkingLevel"].defaultValue,
   "feedback.askUser": SETTING_DEFINITIONS["feedback.askUser"].defaultValue,
   "compressor.enabled": SETTING_DEFINITIONS["compressor.enabled"].defaultValue,
+  "antigravity.syncPlugin": SETTING_DEFINITIONS["antigravity.syncPlugin"].defaultValue,
   "git.commitModel": SETTING_DEFINITIONS["git.commitModel"].defaultValue,
   "git.thinkingLevel": SETTING_DEFINITIONS["git.thinkingLevel"].defaultValue,
   "compaction.thresholdPercent": SETTING_DEFINITIONS["compaction.thresholdPercent"].defaultValue,

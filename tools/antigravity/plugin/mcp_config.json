@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "pi-scout": {
+      "command": "node",
+      "args": ["../../scout/mcp.mjs"]
+    }
+  }
+}

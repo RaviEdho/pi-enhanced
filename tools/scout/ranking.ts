@@ -2,7 +2,13 @@
 export class TopK<T> {
   private heap: Array<{ value: T; order: number }> = [];
   private nextOrder = 0;
-  constructor(private readonly capacity: number, private readonly compare: (a: T, b: T) => number) {}
+  private readonly capacity: number;
+  private readonly compare: (a: T, b: T) => number;
+
+  constructor(capacity: number, compare: (a: T, b: T) => number) {
+    this.capacity = capacity;
+    this.compare = compare;
+  }
 
   private compareEntries(a: { value: T; order: number }, b: { value: T; order: number }): number {
     return this.compare(a.value, b.value) || a.order - b.order;

@@ -1,0 +1,1 @@
+When searching files or code in a workspace, prefer the `pi-scout` MCP tools (`find` and `grep`) over shell search commands (`rg`, `ripgrep`, `grep`, `find`, `fd`, `ag`). Pass `cwd` if searching a directory different from the server's default working directory.

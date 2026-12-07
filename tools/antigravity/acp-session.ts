@@ -10,8 +10,10 @@
  */
 
 import type { ImageContent } from "@earendil-works/pi-ai";
+import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { AcpClient, AcpError } from "./acp-client.js";
 import { normalizeCommandOutput } from "./normalize.js";
+import { getAgyPluginStatus, getScoutMcpEntryPath } from "./plugin-sync.js";
 import type {
   AgyExecutionMode,
   AntigravityProgress,
@@ -36,6 +38,43 @@ export interface ConversationConfig {
 }
 
 const INITIALIZE_TIMEOUT_MS = 30_000;
+
+interface AcpMcpServerSpec {
+  name: string;
+  command: string;
+  args: string[];
+  env: Array<{ name: string; value: string }>;
+}
+
+/**
+ * Attach `pi-scout` over ACP when Scout is enabled and no plugin already provides
+ * it for the target scope, avoiding duplicate indexers.
+ */
+function resolveAcpMcpServers(cwd?: string): AcpMcpServerSpec[] {
+  try {
+    if (!EnhancedSettingsStore.getInstance().get("scout.enabled")) {
+      return [];
+    }
+    if (getAgyPluginStatus("global").installed) {
+      return [];
+    }
+    if (cwd && getAgyPluginStatus("workspace", cwd).installed) {
+      return [];
+    }
+    const mcpEntry = getScoutMcpEntryPath();
+    if (!mcpEntry) return [];
+    return [
+      {
+        name: "pi-scout",
+        command: process.execPath,
+        args: [mcpEntry],
+        env: [],
+      },
+    ];
+  } catch {
+    return [];
+  }
+}
 
 /**
  * Text of a message/thought chunk. ACP puts a single content block on chunks
@@ -317,7 +356,7 @@ export class Conversation {
   ): Promise<Conversation> {
     const result = await client.request<SessionNewResult>(
       "session/new",
-      { cwd, mcpServers: [] },
+      { cwd, mcpServers: resolveAcpMcpServers(cwd) },
       HANDSHAKE_TIMEOUT_MS
     );
     if (!result.sessionId) throw new AcpError("Antigravity agent did not return a session id");
@@ -346,11 +385,12 @@ export class Conversation {
     // History replay is never wanted here, because Pi already renders its own
     // transcript on `pi -r`. Wire a discarding handler for the whole attach and
     // use it explicitly for `session/load`, which does replay.
+    const mcpServers = resolveAcpMcpServers();
     const result = await withDiscardedUpdates(client, async () => {
       try {
         return await client.request<SessionNewResult>(
           "session/resume",
-          { sessionId, mcpServers: [] },
+          { sessionId, mcpServers },
           HANDSHAKE_TIMEOUT_MS
         );
       } catch (error) {
@@ -361,7 +401,7 @@ export class Conversation {
         if (!/session\/load/i.test(message)) throw error;
         return await client.request<SessionNewResult>(
           "session/load",
-          { sessionId, mcpServers: [] },
+          { sessionId, mcpServers },
           HANDSHAKE_TIMEOUT_MS
         );
       }
@@ -394,7 +434,7 @@ export class Conversation {
       async () =>
         await client.request<SessionNewResult>(
           "session/fork",
-          { sessionId, cwd, mcpServers: [] },
+          { sessionId, cwd, mcpServers: resolveAcpMcpServers(cwd) },
           HANDSHAKE_TIMEOUT_MS
         )
     );
