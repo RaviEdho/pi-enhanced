@@ -28,7 +28,18 @@ import {
 import { clearToolComponents, confirmToolPermission, isToolCallSettled, trackToolCall } from "./tool-components.js";
 import { handleElicitationRequest } from "./elicitation.js";
 import { ensureTuiProbed, repaint, setUiContext } from "./live-ui.js";
-import { attachPipeSubmitHook } from "./pipe-input.js";
+import {
+  attachPipeEditorHooks,
+  clearPipeQueues,
+  drainAllPipeFollowUps,
+  drainHeldPipeSteers,
+  enqueuePipeFollowUp,
+  hasPendingPipeMessages,
+  hasQueuedPipeFollowUps,
+  holdPipeSteer,
+  restorePipeQueuesToEditor,
+  shiftPipeFollowUp,
+} from "./pipe-input.js";
 import { hideBorderSpinner, showBorderSpinner } from "./border-spinner.js";
 import { flushThinking, setThinking, resetThinking } from "./thinking-block.js";
 import {
@@ -57,6 +68,8 @@ import {
 import { estimateTurnCost } from "./pricing.js";
 import { promptPlanApproval } from "../../ux/plan/gate.js";
 import { PlanModeManager } from "../../ux/plan/manager.js";
+import { MANUAL_CONTINUE_PROMPT } from "../../ux/continue/prompt.js";
+import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import type { AgyDetection, AgyExecutionMode, PromptUsage, ToolCallRecord } from "./types.js";
 
 export const PIPE_ENTRY_TYPE = "antigravity-turn";
@@ -570,40 +583,88 @@ async function runPipeTurn(
     }
   }
 
-  // Echo the prompt as its own entry so the transcript reads user → answer,
-  // matching native Pi. TUI only; print mode already shows the prompt.
-  if (ctx.hasUI && displayUserEntry) {
+  const emitUserEntry = (entryText: string, imageCount = 0) => {
+    if (!ctx.hasUI) return;
     try {
       pi.appendEntry(PIPE_USER_ENTRY_TYPE, {
-        text: prompt,
-        ...(images.length > 0 ? { imageCount: images.length } : {}),
+        text: entryText,
+        ...(imageCount > 0 ? { imageCount } : {}),
       });
     } catch {
       // Non-fatal.
     }
+  };
+
+  // Echo the prompt as its own entry so the transcript reads user → answer,
+  // matching native Pi. TUI only; print mode already shows the prompt.
+  if (displayUserEntry) {
+    emitUserEntry(prompt, images.length);
   }
 
   // Pi's built-in spinner is tied to `turn_start`, which never fires here.
   let usingNativeWorking = false;
   let aborted = false;
+  let turnStarted = false;
   let turnError: string | undefined;
   let turnText: string | undefined;
   const controller = new AbortController();
   state.controller = controller;
+
+  const dispatchSteer = (steerText: string, alreadyDisplayed = false) => {
+    const active = state.conversation;
+    if (!active || !turnStarted) {
+      holdPipeSteer(steerText, ctx, { displayed: alreadyDisplayed });
+      return;
+    }
+
+    let displayed = alreadyDisplayed;
+    const status = active.steer(steerText, {
+      onBlocked: () => {
+        holdPipeSteer(steerText, ctx, { displayed });
+      },
+    });
+    if (status === "idle") {
+      enqueuePipeFollowUp(steerText, ctx);
+      return;
+    }
+    if (status === "blocked") {
+      holdPipeSteer(steerText, ctx, { displayed });
+      return;
+    }
+    if (!displayed) {
+      displayed = true;
+      closeActiveThought();
+      closeActiveText();
+      lastEmittedKind = undefined;
+      emitUserEntry(steerText);
+      if (ctx.hasUI) repaint();
+    }
+  };
+
+  const flushHeldSteers = () => {
+    for (const item of drainHeldPipeSteers(ctx)) {
+      dispatchSteer(item.text, item.displayed);
+    }
+  };
+
+  const abortTurn = () => {
+    aborted = true;
+    controller.abort();
+  };
+
   if (ctx.hasUI) {
     // Preferred: spinner embedded in the editor's top border (Pi's own slot),
     // reached through the documented editor factory.
     usingNativeWorking = showBorderSpinner(ctx, (editor) => {
-      attachPipeSubmitHook(editor, pi);
+      attachPipeEditorHooks(editor, pi, ctx, {
+        onSteer: (steerText) => dispatchSteer(steerText),
+        onAbort: abortTurn,
+      });
     });
     if (!usingNativeWorking) {
       ctx.ui.setWidget(
         LOADER_KEY,
-        (tui, theme) =>
-          new PipeLoader(tui, theme, "Working", () => {
-            aborted = true;
-            controller.abort();
-          }),
+        (tui, theme) => new PipeLoader(tui, theme, "Working", abortTurn),
         { placement: "aboveEditor" }
       );
     }
@@ -645,6 +706,13 @@ async function runPipeTurn(
       idleTimeoutMs: PIPE_IDLE_TIMEOUT_MS,
       signal: controller.signal,
       images,
+      onTurnStarted: () => {
+        turnStarted = true;
+        flushHeldSteers();
+      },
+      onInteractionSettled: () => {
+        flushHeldSteers();
+      },
       onProgress: (progress) => {
         if (progress.title && progress.title !== lastForwardedTitle) {
           lastForwardedTitle = progress.title;
@@ -988,6 +1056,7 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     settledToolCalls = new Set<string>();
     setUiContext(ctx.ui);
     if (ctx.hasUI) ensureTuiProbed(ctx);
+    clearPipeQueues(ctx);
     rehydrateExternalStats(ctx);
     // `/resume`, `/fork`, and `/reload` render transcript entries *before*
     // `session_start` fires, so only clear on fresh startup/new (outgoing
@@ -1031,6 +1100,7 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     state.stalenessChecked = false;
     state.armed = false;
     state.running = false;
+    clearPipeQueues();
     bypassNotified = false;
     emittedToolCalls = new Set<string>();
     settledToolCalls = new Set<string>();
@@ -1083,8 +1153,33 @@ async function runPipeWithPlanLoop(
       rejectIfPipeBusy(ctx);
       break;
     }
-    if (outcome.aborted) break;
-    if (!ctx.hasUI || outcome.error || !outcome.text) break;
+    if (outcome.aborted) {
+      restorePipeQueuesToEditor(ctx, { silentIfEmpty: true });
+      break;
+    }
+    if (outcome.error) {
+      if (hasPendingPipeMessages()) {
+        restorePipeQueuesToEditor(ctx, { silentIfEmpty: true });
+      }
+      break;
+    }
+    if (hasQueuedPipeFollowUps()) {
+      if (!state.armed) {
+        handoffFollowUpsToHost(pi, ctx);
+        break;
+      }
+      const followUp = shiftPipeFollowUp(ctx);
+      if (followUp !== undefined) {
+        if (followUp.trim() === "." && EnhancedSettingsStore.getInstance().get("continue.dotShortcut")) {
+          nextPrompt = MANUAL_CONTINUE_PROMPT;
+          nextOptions = { displayUserEntry: false };
+        } else {
+          nextPrompt = followUp;
+        }
+        continue;
+      }
+    }
+    if (!ctx.hasUI || !outcome.text) break;
     const decision = await promptPlanApproval(outcome.text, ctx);
     if (decision?.action === "execute") {
       PlanModeManager.getInstance().disable(ctx, true);
@@ -1093,6 +1188,22 @@ async function runPipeWithPlanLoop(
       nextPrompt = decision.feedback;
     }
   }
+  if (!state.armed && hasQueuedPipeFollowUps()) {
+    handoffFollowUpsToHost(pi, ctx);
+  }
+}
+
+function handoffFollowUpsToHost(pi: ExtensionAPI, ctx: ExtensionContext): void {
+  const queued = drainAllPipeFollowUps(ctx);
+  if (queued.length === 0) return;
+  queueMicrotask(() => {
+    for (let i = 0; i < queued.length; i += 1) {
+      pi.sendUserMessage(queued[i]!, {
+        expandPromptTemplates: true,
+        ...(i > 0 ? { deliverAs: "followUp" as const } : {}),
+      });
+    }
+  });
 }
 
 /**

@@ -217,6 +217,10 @@ export interface TurnHandlers {
   onProgress?: (progress: AntigravityProgress) => void;
   onPermission?: (request: PermissionRequest) => Promise<boolean>;
   onElicitation?: (request: ElicitationRequest) => Promise<ElicitationResponse>;
+  /** Fires right after the initial `session/prompt` request has been sent. */
+  onTurnStarted?: () => void;
+  /** Fires after a permission or elicitation request settles. */
+  onInteractionSettled?: () => void;
   signal?: AbortSignal;
   /** Optional images attached to the prompt. */
   images?: ImageContent[];
@@ -224,6 +228,51 @@ export interface TurnHandlers {
   timeoutMs?: number;
   /** Inactivity limit in ms (`0` disables; defaults to `PROMPT_TIMEOUT_FLOOR_MS` when both are omitted). */
   idleTimeoutMs?: number;
+}
+
+interface ActiveTurnState {
+  pendingPrompts: Set<Promise<void>>;
+  results: PromptResult[];
+  fatalError?: unknown;
+  wallTimeoutMs: number;
+  idleTimeoutMs: number;
+  activeInteractions: number;
+  aborted: boolean;
+  onInteractionSettled?: () => void;
+}
+
+const USAGE_KEYS = [
+  "inputTokens",
+  "outputTokens",
+  "cachedReadTokens",
+  "cachedWriteTokens",
+  "thoughtTokens",
+  "totalTokens",
+] as const;
+
+function mergeTurnUsage(results: PromptResult[]): PromptUsage | undefined {
+  const usages = results.map((r) => r.usage).filter((u): u is PromptUsage => Boolean(u));
+  if (usages.length === 0) return undefined;
+  if (usages.length === 1) return usages[0];
+  const merged: PromptUsage = {};
+  for (const key of USAGE_KEYS) {
+    let sum = 0;
+    let seen = false;
+    for (const usage of usages) {
+      const value = usage[key];
+      if (typeof value === "number" && Number.isFinite(value)) {
+        sum += value;
+        seen = true;
+      }
+    }
+    if (seen) merged[key] = sum;
+  }
+  return merged;
+}
+
+function isSteerBlockedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /waiting for a permission or question answer/i.test(message);
 }
 
 export interface TurnResult {
@@ -250,6 +299,7 @@ export interface TurnResult {
 export class Conversation {
   private readonly implementModeId: string;
   private configureQueue: Promise<void> = Promise.resolve();
+  private activeTurn?: ActiveTurnState;
 
   private constructor(
     private readonly client: AcpClient,
@@ -539,39 +589,58 @@ export class Conversation {
       }
     });
 
-    this.client.onRequest("session/request_permission", async (params) => {
-      const request = params as PermissionRequest;
-      const options = request.options ?? [];
-      const allowOption =
-        options.find((option) => option.kind === "allow_once" || option.kind === "allow_always") ??
-        options.find((option) => option.optionId === "allow");
-      const denyOption =
-        options.find((option) => option.kind === "reject_once" || option.kind === "reject_always") ??
-        options.find((option) => option.optionId === "deny");
-
-      // Deny when no approval channel exists. Never silently allow.
-      let allowed = false;
-      if (handlers.onPermission) {
-        try {
-          allowed = await handlers.onPermission(request);
-        } catch {
-          allowed = false;
+    const runInteraction = async <T>(fn: () => Promise<T>): Promise<T> => {
+      const turn = this.activeTurn;
+      if (turn) turn.activeInteractions += 1;
+      try {
+        return await fn();
+      } finally {
+        if (turn) {
+          turn.activeInteractions = Math.max(0, turn.activeInteractions - 1);
+          if (turn.activeInteractions === 0) {
+            turn.onInteractionSettled?.();
+          }
         }
       }
-      const chosen = allowed ? allowOption ?? denyOption : denyOption ?? allowOption;
-      return { outcome: { outcome: "selected", optionId: chosen?.optionId } };
+    };
+
+    this.client.onRequest("session/request_permission", async (params) => {
+      return await runInteraction(async () => {
+        const request = params as PermissionRequest;
+        const options = request.options ?? [];
+        const allowOption =
+          options.find((option) => option.kind === "allow_once" || option.kind === "allow_always") ??
+          options.find((option) => option.optionId === "allow");
+        const denyOption =
+          options.find((option) => option.kind === "reject_once" || option.kind === "reject_always") ??
+          options.find((option) => option.optionId === "deny");
+
+        // Deny when no approval channel exists. Never silently allow.
+        let allowed = false;
+        if (handlers.onPermission) {
+          try {
+            allowed = await handlers.onPermission(request);
+          } catch {
+            allowed = false;
+          }
+        }
+        const chosen = allowed ? allowOption ?? denyOption : denyOption ?? allowOption;
+        return { outcome: { outcome: "selected", optionId: chosen?.optionId } };
+      });
     });
 
     this.client.onRequest("elicitation/create", async (params) => {
-      const request = (params && typeof params === "object" ? params : {}) as ElicitationRequest;
-      if (!handlers.onElicitation) {
-        return { action: "decline" } satisfies ElicitationResponse;
-      }
-      try {
-        return await handlers.onElicitation(request);
-      } catch {
-        return { action: "cancel" } satisfies ElicitationResponse;
-      }
+      return await runInteraction(async () => {
+        const request = (params && typeof params === "object" ? params : {}) as ElicitationRequest;
+        if (!handlers.onElicitation) {
+          return { action: "decline" } satisfies ElicitationResponse;
+        }
+        try {
+          return await handlers.onElicitation(request);
+        } catch {
+          return { action: "cancel" } satisfies ElicitationResponse;
+        }
+      });
     });
 
     // Notify `session/cancel` so the agent aborts the active turn cleanly and
@@ -579,6 +648,7 @@ export class Conversation {
     // older agent does not settle within the grace window.
     let cancelGraceTimer: ReturnType<typeof setTimeout> | undefined;
     const abortListener = () => {
+      if (this.activeTurn) this.activeTurn.aborted = true;
       this.client.notify("session/cancel", { sessionId: this.sessionId });
       cancelGraceTimer = setTimeout(() => {
         this.client.close();
@@ -606,14 +676,37 @@ export class Conversation {
       promptBlocks.push({ type: "text", text: task });
     }
 
-    let response: PromptResult;
-    try {
-      response = await this.client.request<PromptResult>(
+    const turn: ActiveTurnState = {
+      pendingPrompts: new Set(),
+      results: [],
+      wallTimeoutMs,
+      idleTimeoutMs,
+      activeInteractions: 0,
+      aborted: Boolean(handlers.signal?.aborted),
+      onInteractionSettled: handlers.onInteractionSettled,
+    };
+    this.activeTurn = turn;
+
+    const trackInitial = this.trackPromptRequest(
+      turn,
+      this.client.request<PromptResult>(
         "session/prompt",
         { sessionId: this.sessionId, prompt: promptBlocks },
         { timeoutMs: wallTimeoutMs, idleTimeoutMs }
-      );
+      )
+    );
+    handlers.onTurnStarted?.();
+
+    try {
+      while (turn.pendingPrompts.size > 0) {
+        await Promise.allSettled([...turn.pendingPrompts]);
+      }
+      if (turn.fatalError !== undefined) {
+        throw turn.fatalError;
+      }
     } finally {
+      void trackInitial;
+      if (this.activeTurn === turn) this.activeTurn = undefined;
       if (cancelGraceTimer) clearTimeout(cancelGraceTimer);
       handlers.signal?.removeEventListener("abort", abortListener);
       // Stop routing updates/requests to this turn's buffers even if prompt failed.
@@ -622,12 +715,13 @@ export class Conversation {
       this.client.onRequest("elicitation/create", undefined);
     }
 
+    const finalResult = turn.results.at(-1);
     return {
       text: progress.text,
       thought: progress.thought,
       tools: progress.tools,
-      usage: response?.usage,
-      stopReason: response?.stopReason,
+      usage: mergeTurnUsage(turn.results),
+      stopReason: finalResult?.stopReason,
       context: progress.context,
       title: progress.title,
       ttftMs: firstTokenAt !== undefined ? firstTokenAt - requestedAt : undefined,
@@ -638,7 +732,58 @@ export class Conversation {
     };
   }
 
+  /**
+   * Steer the currently running turn by sending another `session/prompt` on
+   * the same `sessionId`. Returns `"blocked"` while a permission or
+   * elicitation prompt is awaiting an answer, or `"idle"` if no turn is active.
+   */
+  steer(text: string, options?: { onBlocked?: () => void }): "sent" | "blocked" | "idle" {
+    const turn = this.activeTurn;
+    if (!turn || turn.aborted || turn.pendingPrompts.size === 0) return "idle";
+    if (turn.activeInteractions > 0) return "blocked";
+
+    this.trackPromptRequest(
+      turn,
+      this.client.request<PromptResult>(
+        "session/prompt",
+        { sessionId: this.sessionId, prompt: [{ type: "text", text }] },
+        { timeoutMs: turn.wallTimeoutMs, idleTimeoutMs: turn.idleTimeoutMs }
+      ),
+      (error) => {
+        if (isSteerBlockedError(error)) {
+          options?.onBlocked?.();
+          return true;
+        }
+        return false;
+      }
+    );
+    return "sent";
+  }
+
+  private trackPromptRequest(
+    turn: ActiveTurnState,
+    requestPromise: Promise<PromptResult>,
+    ignoreError?: (error: unknown) => boolean
+  ): Promise<void> {
+    const tracked = requestPromise
+      .then(
+        (result) => {
+          turn.results.push(result);
+        },
+        (error) => {
+          if (ignoreError?.(error)) return;
+          turn.fatalError ??= error;
+        }
+      )
+      .finally(() => {
+        turn.pendingPrompts.delete(tracked);
+      });
+    turn.pendingPrompts.add(tracked);
+    return tracked;
+  }
+
   close(): void {
+    this.activeTurn = undefined;
     this.client.onNotification("session/update", undefined);
     this.client.onRequest("session/request_permission", undefined);
     this.client.onRequest("elicitation/create", undefined);
