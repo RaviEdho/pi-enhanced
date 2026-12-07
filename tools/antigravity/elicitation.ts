@@ -8,18 +8,12 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ExtensionSelectorComponent } from "@earendil-works/pi-coding-agent";
+import { QuestionnaireComponent, type QuestionnaireResult } from "../feedback/component.js";
 import {
-  Input,
-  matchesKey,
-  wrapTextWithAnsi,
-  type Component,
-  type Focusable,
-  type TUI,
-  type TuiMouseEvent,
-  type TuiMouseEventResult,
-} from "@earendil-works/pi-tui";
-import { DialogFrame } from "../../ux/dialog.js";
-import { formatNativeKeyHint } from "../../ux/context/format.js";
+  validateScalarAnswer,
+  type QuestionnaireItem,
+  type SingleAnswerDetail,
+} from "../feedback/types.js";
 import { sanitizeToolText } from "./tool-components.js";
 import type {
   ElicitationOption,
@@ -27,8 +21,6 @@ import type {
   ElicitationRequest,
   ElicitationResponse,
 } from "./types.js";
-
-type Theme = ExtensionContext["ui"]["theme"];
 
 export interface NormalizedOption {
   value: string | number | boolean;
@@ -171,438 +163,75 @@ export function parseElicitationFields(request: ElicitationRequest): Elicitation
   return fields;
 }
 
-function validateScalarInput(
-  field: ElicitationField,
-  raw: string
-): { ok: true; value?: unknown } | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    if (field.required) return { ok: false, error: "This field is required." };
-    return { ok: true, value: undefined };
-  }
-  if (field.kind === "number") {
-    const num = Number(trimmed);
-    if (!Number.isFinite(num)) return { ok: false, error: "Enter a valid number." };
-    if (field.integer && !Number.isInteger(num)) return { ok: false, error: "Enter a whole number." };
-    if (field.minimum !== undefined && num < field.minimum) {
-      return { ok: false, error: `Must be at least ${field.minimum}.` };
-    }
-    if (field.maximum !== undefined && num > field.maximum) {
-      return { ok: false, error: `Must be at most ${field.maximum}.` };
-    }
-    return { ok: true, value: num };
-  }
-  if (field.minLength !== undefined && trimmed.length < field.minLength) {
-    return { ok: false, error: `Must be at least ${field.minLength} characters.` };
-  }
-  if (field.maxLength !== undefined && trimmed.length > field.maxLength) {
-    return { ok: false, error: `Must be at most ${field.maxLength} characters.` };
-  }
-  return { ok: true, value: trimmed };
+function toQuestionnaireItems(fields: readonly ElicitationField[]): QuestionnaireItem[] {
+  return fields.map((field) => ({
+    question: field.label,
+    description: field.description,
+    kind: field.kind,
+    choices:
+      field.kind === "single" || field.kind === "multi"
+        ? field.options.map((opt) => ({
+            label: opt.label,
+            value: opt.value,
+            description: opt.description,
+          }))
+        : undefined,
+    allow_custom: Boolean(field.otherKey),
+    require_custom: field.kind === "single" && Boolean(field.otherKey),
+    required: field.required,
+    integer: field.integer,
+    minimum: field.minimum,
+    maximum: field.maximum,
+    minLength: field.minLength,
+    maxLength: field.maxLength,
+    default_value:
+      typeof field.defaultValue === "string" ||
+      typeof field.defaultValue === "number" ||
+      typeof field.defaultValue === "boolean"
+        ? field.defaultValue
+        : undefined,
+  }));
 }
 
-interface FieldState {
-  field: ElicitationField;
-  highlightedIndex: number;
-  selectedSingleIndex: number | null;
-  selectedMultiIndices: Set<number>;
-  selectedBoolean?: boolean;
-  input: Input;
-  answered: boolean;
-  error?: string;
-}
-
-function createFieldState(field: ElicitationField, theme: Theme): FieldState {
-  const placeholder =
-    field.kind === "number"
-      ? "Enter a number..."
-      : field.otherKey
-        ? CUSTOM_OPTION_LABEL
-        : "Type your answer...";
-  const input = new Input({
-    placeholder,
-    placeholderStyle: (text) => theme.fg("dim", text),
-  });
-  if (
-    (field.kind === "text" || field.kind === "number") &&
-    field.defaultValue !== undefined &&
-    field.defaultValue !== null
-  ) {
-    input.setValue(String(field.defaultValue));
-  }
-  let highlightedIndex = 0;
-  let selectedBoolean: boolean | undefined;
-  if (field.kind === "boolean" && typeof field.defaultValue === "boolean") {
-    selectedBoolean = field.defaultValue;
-    highlightedIndex = field.defaultValue ? 0 : 1;
-  }
-  return {
-    field,
-    highlightedIndex,
-    selectedSingleIndex: null,
-    selectedMultiIndices: new Set<number>(),
-    selectedBoolean,
-    input,
-    answered: false,
-  };
-}
-
-function rowCountFor(state: FieldState): number {
-  const { field } = state;
-  if (field.kind === "boolean") return 2;
-  if (field.kind === "single" || field.kind === "multi") {
-    return field.options.length + (field.otherKey ? 1 : 0);
-  }
-  return 0;
-}
-
-function isOnCustomRow(state: FieldState): boolean {
-  const { field } = state;
-  return Boolean(
-    field.otherKey &&
-      (field.kind === "single" || field.kind === "multi") &&
-      state.highlightedIndex === field.options.length
-  );
-}
-
-function buildContentFromStates(states: readonly FieldState[]): Record<string, unknown> {
+function buildContentFromAnswers(
+  fields: readonly ElicitationField[],
+  answers: readonly SingleAnswerDetail[]
+): Record<string, unknown> {
   const content: Record<string, unknown> = {};
-  for (const state of states) {
-    const { field } = state;
-    if (!state.answered) continue;
+  for (let i = 0; i < fields.length; i += 1) {
+    const field = fields[i]!;
+    const answer = answers[i];
+    if (!answer || answer.cancelled) continue;
 
     if (field.kind === "single") {
-      const custom = state.input.getValue().trim();
-      if (field.otherKey && state.selectedSingleIndex === field.options.length && custom) {
-        content[field.otherKey] = custom;
-      } else if (state.selectedSingleIndex !== null && field.options[state.selectedSingleIndex]) {
-        content[field.key] = field.options[state.selectedSingleIndex]!.value;
+      if (field.otherKey && answer.isCustom && answer.customText) {
+        content[field.otherKey] = answer.customText;
+      } else if (answer.selectedValues && answer.selectedValues.length > 0) {
+        content[field.key] = answer.selectedValues[0];
       }
       continue;
     }
 
     if (field.kind === "multi") {
-      const chosen = [...state.selectedMultiIndices]
-        .sort((a, b) => a - b)
-        .map((idx) => field.options[idx]?.value)
-        .filter((v): v is string | number | boolean => v !== undefined);
-      if (chosen.length > 0) {
-        content[field.key] = chosen;
+      if (answer.selectedValues && answer.selectedValues.length > 0) {
+        content[field.key] = answer.selectedValues;
       }
-      const custom = state.input.getValue().trim();
-      if (field.otherKey && custom) {
-        content[field.otherKey] = custom;
+      if (field.otherKey && answer.customText) {
+        content[field.otherKey] = answer.customText;
       }
       continue;
     }
 
-    if (field.kind === "boolean" && state.selectedBoolean !== undefined) {
-      content[field.key] = state.selectedBoolean;
+    if (field.kind === "boolean" && typeof answer.value === "boolean") {
+      content[field.key] = answer.value;
       continue;
     }
 
-    const parsed = validateScalarInput(field, state.input.getValue());
-    if (parsed.ok && parsed.value !== undefined) {
-      content[field.key] = parsed.value;
+    if (answer.value !== undefined) {
+      content[field.key] = answer.value;
     }
   }
   return content;
-}
-
-class ElicitationFormComponent implements Component, Focusable {
-  public focused = false;
-  private readonly frame: DialogFrame;
-  private readonly states: FieldState[];
-  private currentIndex = 0;
-
-  constructor(
-    private readonly tui: TUI,
-    private readonly theme: Theme,
-    private readonly title: string,
-    fields: ElicitationField[],
-    private readonly onDone: (response: ElicitationResponse) => void
-  ) {
-    this.frame = new DialogFrame(tui, theme);
-    this.states = fields.map((field) => createFieldState(field, theme));
-  }
-
-  invalidate(): void {
-    for (const st of this.states) st.input.invalidate();
-  }
-
-  private current(): FieldState {
-    return this.states[this.currentIndex]!;
-  }
-
-  private advanceOrSubmit(): void {
-    if (this.currentIndex < this.states.length - 1) {
-      this.currentIndex += 1;
-      this.frame.resetScroll();
-      this.tui.requestRender();
-      return;
-    }
-    this.onDone({ action: "accept", content: buildContentFromStates(this.states) });
-  }
-
-  private moveStep(delta: number): void {
-    const next = Math.max(0, Math.min(this.states.length - 1, this.currentIndex + delta));
-    if (next !== this.currentIndex) {
-      this.currentIndex = next;
-      this.frame.resetScroll();
-      this.tui.requestRender();
-    }
-  }
-
-  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    return this.frame.handleMouse(event);
-  }
-
-  handleInput(data: string): boolean {
-    if (
-      matchesKey(data, "escape") ||
-      matchesKey(data, "esc") ||
-      data === "\x1b" ||
-      data === "\x03"
-    ) {
-      this.onDone({ action: "cancel" });
-      return true;
-    }
-
-    if (this.frame.handleInput(data)) return true;
-
-    const st = this.current();
-    const { field } = st;
-    st.error = undefined;
-
-    // Text or number field: direct typing + Enter to confirm/advance
-    if (field.kind === "text" || field.kind === "number") {
-      if (matchesKey(data, "enter") || data === "\r" || data === "\n") {
-        const result = validateScalarInput(field, st.input.getValue());
-        if (!result.ok) {
-          st.error = result.error;
-          this.tui.requestRender();
-          return true;
-        }
-        st.answered = true;
-        this.advanceOrSubmit();
-        return true;
-      }
-      if (this.states.length > 1 && st.input.getValue().length === 0) {
-        if (matchesKey(data, "left") || data === "\x1b[D") {
-          this.moveStep(-1);
-          return true;
-        }
-        if (matchesKey(data, "right") || data === "\x1b[C") {
-          this.moveStep(1);
-          return true;
-        }
-      }
-      st.input.handleInput(data);
-      this.tui.requestRender();
-      return true;
-    }
-
-    const totalRows = rowCountFor(st);
-    const onCustom = isOnCustomRow(st);
-
-    if (matchesKey(data, "up") || data === "\x1b[A") {
-      st.highlightedIndex = st.highlightedIndex > 0 ? st.highlightedIndex - 1 : totalRows - 1;
-      this.tui.requestRender();
-      return true;
-    }
-
-    if (matchesKey(data, "down") || data === "\x1b[B") {
-      st.highlightedIndex = (st.highlightedIndex + 1) % totalRows;
-      this.tui.requestRender();
-      return true;
-    }
-
-    // Inline typing when focused on the custom-answer row
-    if (onCustom) {
-      if (matchesKey(data, "enter") || data === "\r" || data === "\n") {
-        const custom = st.input.getValue().trim();
-        if (field.kind === "single") {
-          if (!custom) {
-            st.error = "Type a custom answer or select an option above.";
-            this.tui.requestRender();
-            return true;
-          }
-          st.selectedSingleIndex = field.options.length;
-          st.answered = true;
-          this.advanceOrSubmit();
-          return true;
-        }
-        // Multi-select: Enter confirms toggled choices and/or typed custom text
-        if (st.selectedMultiIndices.size === 0 && !custom && field.required) {
-          st.error = "Select at least one option or enter a custom answer.";
-          this.tui.requestRender();
-          return true;
-        }
-        st.answered = true;
-        this.advanceOrSubmit();
-        return true;
-      }
-      if (this.states.length > 1 && st.input.getValue().length === 0) {
-        if (matchesKey(data, "left") || data === "\x1b[D") {
-          this.moveStep(-1);
-          return true;
-        }
-        if (matchesKey(data, "right") || data === "\x1b[C") {
-          this.moveStep(1);
-          return true;
-        }
-      }
-      st.input.handleInput(data);
-      this.tui.requestRender();
-      return true;
-    }
-
-    if (this.states.length > 1) {
-      if (matchesKey(data, "left") || data === "\x1b[D") {
-        this.moveStep(-1);
-        return true;
-      }
-      if (matchesKey(data, "right") || data === "\x1b[C") {
-        this.moveStep(1);
-        return true;
-      }
-    }
-
-    // Multi-select checkbox toggle with Space
-    if (field.kind === "multi" && (data === " " || matchesKey(data, "space"))) {
-      if (st.selectedMultiIndices.has(st.highlightedIndex)) {
-        st.selectedMultiIndices.delete(st.highlightedIndex);
-      } else {
-        st.selectedMultiIndices.add(st.highlightedIndex);
-      }
-      this.tui.requestRender();
-      return true;
-    }
-
-    if (matchesKey(data, "enter") || data === "\r" || data === "\n") {
-      if (field.kind === "boolean") {
-        st.selectedBoolean = st.highlightedIndex === 0;
-        st.answered = true;
-        this.advanceOrSubmit();
-        return true;
-      }
-      if (field.kind === "single") {
-        st.selectedSingleIndex = st.highlightedIndex;
-        st.answered = true;
-        this.advanceOrSubmit();
-        return true;
-      }
-      if (field.kind === "multi") {
-        const custom = st.input.getValue().trim();
-        if (st.selectedMultiIndices.size === 0 && !custom) {
-          // Convenience: if user hits Enter without toggling Space on any box,
-          // treat the highlighted option as selected unless field is optional.
-          st.selectedMultiIndices.add(st.highlightedIndex);
-        }
-        st.answered = true;
-        this.advanceOrSubmit();
-        return true;
-      }
-    }
-
-    return true;
-  }
-
-  render(width: number): string[] {
-    const st = this.current();
-    const { field } = st;
-    const innerWidth = Math.max(20, width - 4);
-    const content: string[] = [];
-
-    for (const line of field.label.split(/\r?\n/)) {
-      for (const wrapped of wrapTextWithAnsi(line, innerWidth)) {
-        content.push(`  ${this.theme.fg("text", wrapped)}`);
-      }
-    }
-    if (field.description) {
-      for (const wrapped of wrapTextWithAnsi(field.description, innerWidth)) {
-        content.push(`  ${this.theme.fg("muted", wrapped)}`);
-      }
-    }
-    content.push("");
-
-    const actions: string[] = [];
-    let focusActionIndex: number | undefined;
-
-    if (field.kind === "text" || field.kind === "number") {
-      st.input.focused = this.focused;
-      const inputLines = st.input.render(Math.max(16, innerWidth));
-      for (const line of inputLines) actions.push(`  ${line}`);
-      focusActionIndex = 0;
-    } else if (field.kind === "boolean") {
-      const labels = ["Yes", "No"];
-      for (let i = 0; i < labels.length; i += 1) {
-        const active = st.highlightedIndex === i;
-        const cursor = active ? this.theme.fg("accent", "→ ") : "  ";
-        const marker =
-          st.answered && st.selectedBoolean === (i === 0) ? this.theme.fg("success", " ✔") : "";
-        const label = active ? this.theme.fg("accent", labels[i]!) : this.theme.fg("text", labels[i]!);
-        actions.push(`${cursor}${label}${marker}`);
-        if (active) focusActionIndex = actions.length - 1;
-      }
-    } else {
-      const totalRows = rowCountFor(st);
-      for (let i = 0; i < totalRows; i += 1) {
-        const active = st.highlightedIndex === i;
-        const cursor = active ? this.theme.fg("accent", "→ ") : "  ";
-        const isCustom = i === field.options.length;
-        if (isCustom) {
-          st.input.focused = this.focused && active;
-          if (active) {
-            const rendered = st.input.render(Math.max(16, innerWidth - 4));
-            actions.push(`${cursor}${rendered[0] ?? ""}`);
-          } else {
-            const typed = st.input.getValue().trim();
-            const label = typed ? `${CUSTOM_OPTION_LABEL} (${typed})` : CUSTOM_OPTION_LABEL;
-            actions.push(`${cursor}${this.theme.fg("muted", label)}`);
-          }
-          if (active) focusActionIndex = actions.length - 1;
-          continue;
-        }
-
-        const opt = field.options[i]!;
-        let prefix = "";
-        let suffix = "";
-        if (field.kind === "multi") {
-          const checked = st.selectedMultiIndices.has(i);
-          prefix = checked ? `${this.theme.fg("accent", "[x]")} ` : `${this.theme.fg("dim", "[ ]")} `;
-        } else if (st.answered && st.selectedSingleIndex === i) {
-          suffix = this.theme.fg("success", " ✔");
-        }
-        const label = active ? this.theme.fg("accent", opt.label) : this.theme.fg("text", opt.label);
-        actions.push(`${cursor}${prefix}${label}${suffix}`);
-        if (active) focusActionIndex = actions.length - 1;
-      }
-    }
-
-    if (st.error) {
-      actions.push("");
-      actions.push(`  ${this.theme.fg("error", st.error)}`);
-    }
-
-    const hints: string[] = [];
-    if (field.kind === "multi") hints.push(formatNativeKeyHint(this.theme, "Space", "toggle"));
-    hints.push(formatNativeKeyHint(this.theme, "Enter", this.currentIndex < this.states.length - 1 ? "next" : "submit"));
-    if (this.states.length > 1) hints.push(formatNativeKeyHint(this.theme, "←/→", "question"));
-    hints.push(formatNativeKeyHint(this.theme, "Esc", "cancel"));
-
-    const metadata =
-      this.states.length > 1 ? `Question ${this.currentIndex + 1} of ${this.states.length}` : undefined;
-
-    return this.frame.render(width, {
-      title: this.title,
-      metadata,
-      content,
-      actions,
-      actionFocusLine: focusActionIndex,
-      hints,
-    });
-  }
 }
 
 async function promptUrlElicitation(
@@ -705,7 +334,18 @@ async function promptFieldsSequential(
       signal ? { signal } : undefined
     );
     if (raw === undefined) return { action: "cancel" };
-    const validated = validateScalarInput(field, raw);
+    const validated = validateScalarAnswer(
+      {
+        kind: field.kind === "number" ? "number" : "text",
+        required: field.required,
+        integer: field.integer,
+        minimum: field.minimum,
+        maximum: field.maximum,
+        minLength: field.minLength,
+        maxLength: field.maxLength,
+      },
+      raw
+    );
     if (!validated.ok) return { action: "cancel" };
     if (validated.value !== undefined) content[field.key] = validated.value;
   }
@@ -754,7 +394,22 @@ export async function handleElicitationRequest(
       signal?.addEventListener("abort", onAbort, { once: true });
       if (signal?.aborted) finish({ action: "cancel" });
 
-      return new ElicitationFormComponent(tui, theme, title, fields, finish);
+      return new QuestionnaireComponent(
+        tui,
+        theme,
+        toQuestionnaireItems(fields),
+        (result: QuestionnaireResult | undefined) => {
+          if (!result || result.cancelled) {
+            finish({ action: "cancel" });
+            return;
+          }
+          finish({
+            action: "accept",
+            content: buildContentFromAnswers(fields, result.answers),
+          });
+        },
+        { title, allowCustom: false }
+      );
     },
     { blocked: { kind: "question", message: summary } }
   );
