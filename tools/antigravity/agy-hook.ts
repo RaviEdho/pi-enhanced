@@ -50,6 +50,7 @@ function resolveDecision(): PreToolUseOutput["decision"] {
 }
 
 interface HookSettings {
+  syncPlugin: boolean;
   scoutEnabled: boolean;
   scoutInterceptShell: boolean;
   compressorEnabled: boolean;
@@ -57,6 +58,7 @@ interface HookSettings {
 
 function readHookSettings(): HookSettings {
   const defaults: HookSettings = {
+    syncPlugin: false,
     scoutEnabled: true,
     scoutInterceptShell: true,
     compressorEnabled: true,
@@ -67,6 +69,7 @@ function readHookSettings(): HookSettings {
     if (!existsSync(settingsPath)) return defaults;
     const raw = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
     return {
+      syncPlugin: typeof raw["antigravity.syncPlugin"] === "boolean" ? raw["antigravity.syncPlugin"] : defaults.syncPlugin,
       scoutEnabled: typeof raw["scout.enabled"] === "boolean" ? raw["scout.enabled"] : defaults.scoutEnabled,
       scoutInterceptShell:
         typeof raw["scout.interceptShell"] === "boolean" ? raw["scout.interceptShell"] : defaults.scoutInterceptShell,
@@ -78,12 +81,32 @@ function readHookSettings(): HookSettings {
   }
 }
 
+function isWorkspacePluginRoot(cwd?: string): boolean {
+  const pluginRoot = process.env.PLUGIN_ROOT?.trim();
+  if (!pluginRoot || !cwd) return false;
+  try {
+    return resolve(pluginRoot) === resolve(cwd, ".agents", "plugins", "pi-enhanced");
+  } catch {
+    return false;
+  }
+}
+
+function hasScoutMcpConfig(mcpPath: string): boolean {
+  if (!existsSync(mcpPath)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers?: Record<string, unknown> };
+    return Boolean(parsed?.mcpServers && typeof parsed.mcpServers === "object" && "pi-scout" in parsed.mcpServers);
+  } catch {
+    return false;
+  }
+}
+
 function hasInstalledScoutPlugin(cwd?: string): boolean {
   const globalMcp = join(homedir(), ".gemini", "config", "plugins", "pi-enhanced", "mcp_config.json");
-  if (existsSync(globalMcp)) return true;
+  if (hasScoutMcpConfig(globalMcp)) return true;
   if (cwd) {
     const workspaceMcp = join(resolve(cwd), ".agents", "plugins", "pi-enhanced", "mcp_config.json");
-    if (existsSync(workspaceMcp)) return true;
+    if (hasScoutMcpConfig(workspaceMcp)) return true;
   }
   return false;
 }
@@ -126,6 +149,9 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
   }
 
   const settings = readHookSettings();
+  if (!settings.syncPlugin && !isWorkspacePluginRoot(payload.cwd)) {
+    return null;
+  }
 
   // 1. Scout gate: steer standalone shell search commands to Scout MCP tools.
   if (

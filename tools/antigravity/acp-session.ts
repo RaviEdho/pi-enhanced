@@ -48,8 +48,8 @@ interface AcpMcpServerSpec {
 
 function hasInstalledScoutPlugin(cwd?: string): boolean {
   return (
-    getAgyPluginStatus("global").installed ||
-    Boolean(cwd && getAgyPluginStatus("workspace", cwd).installed)
+    getAgyPluginStatus("global").mcpInstalled ||
+    Boolean(cwd && getAgyPluginStatus("workspace", cwd).mcpInstalled)
   );
 }
 
@@ -59,7 +59,11 @@ function buildAcpSpawnOptions(cwd?: string): AcpSpawnOptions {
     env.PI_SCOUT_CWD = cwd;
   }
   try {
-    if (EnhancedSettingsStore.getInstance().get("scout.enabled")) {
+    const store = EnhancedSettingsStore.getInstance();
+    const syncPlugin = store.get("antigravity.syncPlugin");
+    const scoutEnabled = store.get("scout.enabled");
+    const hasWorkspaceScout = Boolean(cwd && getAgyPluginStatus("workspace", cwd).mcpInstalled);
+    if (scoutEnabled && (syncPlugin || hasWorkspaceScout)) {
       env.PI_SCOUT_MCP_SERVER = hasInstalledScoutPlugin(cwd) ? "pi-enhanced_pi-scout" : "pi-scout";
     }
   } catch {
@@ -72,12 +76,13 @@ function buildAcpSpawnOptions(cwd?: string): AcpSpawnOptions {
 }
 
 /**
- * Attach `pi-scout` over ACP when Scout is enabled and no plugin already provides
- * it for the target scope, avoiding duplicate indexers.
+ * Attach `pi-scout` over ACP when Antigravity plugin sync and Scout are enabled
+ * and no plugin already provides it for the target scope, avoiding duplicate indexers.
  */
 function resolveAcpMcpServers(cwd?: string): AcpMcpServerSpec[] {
   try {
-    if (!EnhancedSettingsStore.getInstance().get("scout.enabled")) {
+    const store = EnhancedSettingsStore.getInstance();
+    if (!store.get("antigravity.syncPlugin") || !store.get("scout.enabled")) {
       return [];
     }
     if (hasInstalledScoutPlugin(cwd)) {

@@ -22,6 +22,7 @@ import {
   installAgyPlugin,
   syncGlobalAgyPlugin,
   uninstallAgyPlugin,
+  type AgyPluginFeatures,
 } from "./plugin-sync.js";
 import {
   attachSession,
@@ -201,13 +202,22 @@ function formatDetectionReport(
   return lines;
 }
 
+function readPluginFeatures(store: EnhancedSettingsStore): AgyPluginFeatures {
+  return {
+    scoutEnabled: store.get("scout.enabled"),
+    scoutInterceptShell: store.get("scout.interceptShell"),
+    compressorEnabled: store.get("compressor.enabled"),
+  };
+}
+
 function handlePluginCommand(subcommand: string | undefined, ctx: ExtensionCommandContext): void {
   const action = (subcommand ?? "status").trim().toLowerCase();
   const store = EnhancedSettingsStore.getInstance();
+  const features = readPluginFeatures(store);
 
   if (action === "install" || action === "enable" || action === "sync") {
     store.set("antigravity.syncPlugin", true);
-    const targetDir = installAgyPlugin({ scope: "global" });
+    const targetDir = installAgyPlugin({ scope: "global", features });
     notify(
       ctx,
       `Antigravity: installed and synced pi-enhanced plugin to ${targetDir} (antigravity.syncPlugin=enabled).`,
@@ -230,7 +240,7 @@ function handlePluginCommand(subcommand: string | undefined, ctx: ExtensionComma
   }
 
   if (action === "status" || action === "") {
-    const status = getAgyPluginStatus("global");
+    const status = getAgyPluginStatus("global", ctx.cwd, features);
     const settingEnabled = store.get("antigravity.syncPlugin");
     const stateLabel = status.synced
       ? "synced"
@@ -259,7 +269,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
   const syncIfEnabled = () => {
     try {
       if (settingsStore.get("antigravity.syncPlugin")) {
-        syncGlobalAgyPlugin(true);
+        syncGlobalAgyPlugin(true, readPluginFeatures(settingsStore));
       }
     } catch {
       // Never block Pi startup or session lifecycle on plugin sync failures.
@@ -271,10 +281,22 @@ export function registerAntigravity(pi: ExtensionAPI): void {
   });
 
   const unsubscribeSettings = settingsStore.onChange((settings, changedKey) => {
-    if (changedKey && changedKey !== "antigravity.syncPlugin") return;
+    if (
+      changedKey &&
+      changedKey !== "antigravity.syncPlugin" &&
+      changedKey !== "scout.enabled" &&
+      changedKey !== "scout.interceptShell" &&
+      changedKey !== "compressor.enabled"
+    ) {
+      return;
+    }
     if (!changedKey && !settings["antigravity.syncPlugin"]) return;
     try {
-      syncGlobalAgyPlugin(settings["antigravity.syncPlugin"]);
+      syncGlobalAgyPlugin(settings["antigravity.syncPlugin"], {
+        scoutEnabled: settings["scout.enabled"],
+        scoutInterceptShell: settings["scout.interceptShell"],
+        compressorEnabled: settings["compressor.enabled"],
+      });
     } catch {
       // Best-effort background sync; explicit /antigravity plugin surfaces errors.
     }
@@ -363,7 +385,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
       const detection = await detectAgy();
       const report = formatDetectionReport(detection, loadCachedModels() ?? []);
-      const pluginStatus = getAgyPluginStatus("global");
+      const pluginStatus = getAgyPluginStatus("global", ctx.cwd, readPluginFeatures(settingsStore));
       report.push(
         `Plugin: ${
           pluginStatus.synced

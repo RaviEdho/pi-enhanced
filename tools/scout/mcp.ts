@@ -1,7 +1,9 @@
 import { existsSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { MAX_DIRECTORY_DEPTH, disposeScoutIndex, executeFind, executeGrep, type FindParams, type GrepParams } from "./engine.js";
+import { readScoutMcpGateSettings } from "./visibility.js";
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -133,6 +135,27 @@ function isDirectory(candidate: string | undefined): candidate is string {
   }
 }
 
+function isGlobalAntigravityPlugin(): boolean {
+  const pluginRoot = process.env.PLUGIN_ROOT?.trim();
+  if (!pluginRoot) return false;
+  try {
+    return resolve(pluginRoot) === resolve(join(homedir(), ".gemini", "config", "plugins", "pi-enhanced"));
+  } catch {
+    return false;
+  }
+}
+
+function getMcpDisabledReason(): string | undefined {
+  const { scoutEnabled, antigravitySyncPlugin } = readScoutMcpGateSettings();
+  if (isGlobalAntigravityPlugin() && !antigravitySyncPlugin) {
+    return "Antigravity plugin sync is disabled ('antigravity.syncPlugin': false). Use shell search commands instead.";
+  }
+  if (!scoutEnabled) {
+    return "Scout search tools are currently disabled ('scout.enabled': false). Use shell search commands instead.";
+  }
+  return undefined;
+}
+
 function isPluginRoot(candidate: string): boolean {
   const pluginRoot = process.env.PLUGIN_ROOT?.trim();
   if (!pluginRoot) return false;
@@ -220,6 +243,14 @@ export async function runMcpServer(argv: readonly string[] = process.argv.slice(
 
     if (req.method === "tools/call") {
       if (!hasId) return;
+      const disabledReason = getMcpDisabledReason();
+      if (disabledReason) {
+        sendResult(id, {
+          content: [{ type: "text", text: disabledReason }],
+          isError: true,
+        });
+        return;
+      }
       const toolName = typeof req.params?.name === "string" ? req.params.name : "";
       const rawArgs = (req.params?.arguments && typeof req.params.arguments === "object"
         ? req.params.arguments

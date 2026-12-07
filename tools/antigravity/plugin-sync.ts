@@ -14,10 +14,36 @@ export interface PluginPaths {
 
 export interface PluginStatus {
   installed: boolean;
+  mcpInstalled: boolean;
   synced: boolean;
   targetDir: string;
   hookEntry: string;
   mcpEntry: string;
+}
+
+export interface AgyPluginFeatures {
+  scoutEnabled?: boolean;
+  scoutInterceptShell?: boolean;
+  compressorEnabled?: boolean;
+}
+
+interface NormalizedPluginFeatures {
+  scoutEnabled: boolean;
+  scoutInterceptShell: boolean;
+  compressorEnabled: boolean;
+  needsHooks: boolean;
+}
+
+function normalizeFeatures(features?: AgyPluginFeatures): NormalizedPluginFeatures {
+  const scoutEnabled = features?.scoutEnabled ?? true;
+  const scoutInterceptShell = features?.scoutInterceptShell ?? true;
+  const compressorEnabled = features?.compressorEnabled ?? true;
+  return {
+    scoutEnabled,
+    scoutInterceptShell,
+    compressorEnabled,
+    needsHooks: compressorEnabled || (scoutEnabled && scoutInterceptShell),
+  };
 }
 
 function resolvePaths(): PluginPaths {
@@ -75,52 +101,105 @@ function buildMcpConfig(mcpEntry: string): string {
   )}\n`;
 }
 
-export function getAgyPluginStatus(scope: PluginScope = "global", workspaceDir = process.cwd()): PluginStatus {
+function hasScoutMcpEntry(mcpPath: string): boolean {
+  if (!existsSync(mcpPath)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers?: Record<string, unknown> };
+    return Boolean(parsed?.mcpServers && typeof parsed.mcpServers === "object" && "pi-scout" in parsed.mcpServers);
+  } catch {
+    return false;
+  }
+}
+
+export function getAgyPluginStatus(
+  scope: PluginScope = "global",
+  workspaceDir = process.cwd(),
+  features?: AgyPluginFeatures
+): PluginStatus {
   const paths = resolvePaths();
   const targetDir = resolvePluginTargetDir(scope, workspaceDir);
   const manifestPath = join(targetDir, "plugin.json");
   const hooksPath = join(targetDir, "hooks.json");
   const mcpPath = join(targetDir, "mcp_config.json");
   const rulePath = join(targetDir, "rules", "AGENTS.md");
+  const normalized = normalizeFeatures(features);
+  const mcpInstalled = hasScoutMcpEntry(mcpPath);
 
-  const installed = existsSync(manifestPath) && existsSync(hooksPath) && existsSync(mcpPath);
+  const installed = existsSync(manifestPath);
   if (!installed) {
-    return { installed: false, synced: false, targetDir, hookEntry: paths.hookEntry, mcpEntry: paths.mcpEntry };
+    return {
+      installed: false,
+      mcpInstalled,
+      synced: false,
+      targetDir,
+      hookEntry: paths.hookEntry,
+      mcpEntry: paths.mcpEntry,
+    };
   }
 
   try {
-    const hooksMatches = readFileSync(hooksPath, "utf8") === buildHooksConfig(paths.hookEntry);
-    const mcpMatches = readFileSync(mcpPath, "utf8") === buildMcpConfig(paths.mcpEntry);
-    const ruleMatches =
-      existsSync(rulePath) &&
-      readFileSync(rulePath, "utf8") === readFileSync(join(paths.pluginSrc, "rules", "AGENTS.md"), "utf8");
     const manifestMatches =
       readFileSync(manifestPath, "utf8") === readFileSync(join(paths.pluginSrc, "plugin.json"), "utf8");
+    const hooksMatches = normalized.needsHooks
+      ? existsSync(hooksPath) && readFileSync(hooksPath, "utf8") === buildHooksConfig(paths.hookEntry)
+      : !existsSync(hooksPath);
+    const mcpMatches = normalized.scoutEnabled
+      ? existsSync(mcpPath) && readFileSync(mcpPath, "utf8") === buildMcpConfig(paths.mcpEntry)
+      : !existsSync(mcpPath);
+    const ruleMatches = normalized.scoutEnabled
+      ? existsSync(rulePath) &&
+        readFileSync(rulePath, "utf8") === readFileSync(join(paths.pluginSrc, "rules", "AGENTS.md"), "utf8")
+      : !existsSync(rulePath);
     return {
       installed: true,
+      mcpInstalled,
       synced: hooksMatches && mcpMatches && ruleMatches && manifestMatches,
       targetDir,
       hookEntry: paths.hookEntry,
       mcpEntry: paths.mcpEntry,
     };
   } catch {
-    return { installed: true, synced: false, targetDir, hookEntry: paths.hookEntry, mcpEntry: paths.mcpEntry };
+    return {
+      installed: true,
+      mcpInstalled,
+      synced: false,
+      targetDir,
+      hookEntry: paths.hookEntry,
+      mcpEntry: paths.mcpEntry,
+    };
   }
 }
 
-export function installAgyPlugin(options: { scope: PluginScope; workspaceDir?: string }): string {
+export function installAgyPlugin(options: {
+  scope: PluginScope;
+  workspaceDir?: string;
+  features?: AgyPluginFeatures;
+}): string {
   const paths = resolvePaths();
   const targetDir = resolvePluginTargetDir(options.scope, options.workspaceDir);
   if (!existsSync(paths.pluginSrc)) {
     throw new Error(`Plugin template directory missing: ${paths.pluginSrc}`);
   }
+  const normalized = normalizeFeatures(options.features);
 
   rmSync(targetDir, { recursive: true, force: true });
   mkdirSync(targetDir, { recursive: true });
   cpSync(paths.pluginSrc, targetDir, { recursive: true });
 
-  writeFileSync(join(targetDir, "hooks.json"), buildHooksConfig(paths.hookEntry), "utf8");
-  writeFileSync(join(targetDir, "mcp_config.json"), buildMcpConfig(paths.mcpEntry), "utf8");
+  const hooksPath = join(targetDir, "hooks.json");
+  if (normalized.needsHooks) {
+    writeFileSync(hooksPath, buildHooksConfig(paths.hookEntry), "utf8");
+  } else {
+    rmSync(hooksPath, { force: true });
+  }
+
+  const mcpPath = join(targetDir, "mcp_config.json");
+  if (normalized.scoutEnabled) {
+    writeFileSync(mcpPath, buildMcpConfig(paths.mcpEntry), "utf8");
+  } else {
+    rmSync(mcpPath, { force: true });
+    rmSync(join(targetDir, "rules"), { recursive: true, force: true });
+  }
 
   for (const executable of [paths.hookEntry, paths.mcpEntry, resolve(dirname(paths.mcpEntry), "../compressor/cli.mjs")]) {
     if (existsSync(executable)) {
@@ -141,13 +220,14 @@ export function uninstallAgyPlugin(options: { scope: PluginScope; workspaceDir?:
 
 /**
  * Sync the global `agy` plugin at `~/.gemini/config/plugins/pi-enhanced` to
- * match `antigravity.syncPlugin`. Fast no-op when already in the desired state.
+ * match `antigravity.syncPlugin` and the active Scout/Compressor settings.
+ * Fast no-op when already in the desired state.
  */
-export function syncGlobalAgyPlugin(enabled: boolean): void {
-  const status = getAgyPluginStatus("global");
+export function syncGlobalAgyPlugin(enabled: boolean, features?: AgyPluginFeatures): void {
+  const status = getAgyPluginStatus("global", process.cwd(), features);
   if (enabled) {
     if (!status.synced) {
-      installAgyPlugin({ scope: "global" });
+      installAgyPlugin({ scope: "global", features });
     }
     return;
   }
