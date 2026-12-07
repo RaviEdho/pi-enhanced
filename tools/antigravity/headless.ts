@@ -67,7 +67,11 @@ export async function runTaskHeadless(options: AntigravityTaskOptions): Promise<
   const idleTimeoutMs = options.timeoutMs === undefined ? HEADLESS_IDLE_TIMEOUT_MS : 0;
 
   return new Promise<AntigravityTaskResult>((resolve, reject) => {
-    const child = spawn(command, args, { cwd: options.cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: options.cwd ? { ...process.env, PI_SCOUT_CWD: options.cwd } : undefined,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     let stdout = "";
     let stderr = "";
     let settled = false;

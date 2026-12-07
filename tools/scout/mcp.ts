@@ -1,3 +1,5 @@
+import { existsSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { MAX_DIRECTORY_DEPTH, disposeScoutIndex, executeFind, executeGrep, type FindParams, type GrepParams } from "./engine.js";
 
@@ -122,16 +124,54 @@ function sendError(id: string | number | null, code: number, message: string): v
   sendMessage({ jsonrpc: "2.0", id, error: { code, message } });
 }
 
-function resolveDefaultCwd(argv: readonly string[]): string {
-  const cwdFlag = argv.indexOf("--cwd");
-  if (cwdFlag >= 0 && argv[cwdFlag + 1]) {
-    return argv[cwdFlag + 1]!;
+function isDirectory(candidate: string | undefined): candidate is string {
+  if (!candidate) return false;
+  try {
+    return existsSync(candidate) && statSync(candidate).isDirectory();
+  } catch {
+    return false;
   }
-  return process.env.PI_SCOUT_CWD || process.cwd();
+}
+
+function isPluginRoot(candidate: string): boolean {
+  const pluginRoot = process.env.PLUGIN_ROOT?.trim();
+  if (!pluginRoot) return false;
+  try {
+    return resolve(candidate) === resolve(pluginRoot);
+  } catch {
+    return false;
+  }
+}
+
+function resolveDefaultCwd(argv: readonly string[]): { cwd: string; explicit: boolean } {
+  const cwdFlag = argv.indexOf("--cwd");
+  const flagValue = cwdFlag >= 0 ? argv[cwdFlag + 1]?.trim() : undefined;
+  if (isDirectory(flagValue)) {
+    return { cwd: resolve(flagValue), explicit: true };
+  }
+
+  const envCwd = process.env.PI_SCOUT_CWD?.trim();
+  if (isDirectory(envCwd)) {
+    return { cwd: resolve(envCwd), explicit: true };
+  }
+
+  // When launched from an Antigravity plugin, process.cwd() is PLUGIN_ROOT
+  // while PWD still holds the caller's workspace directory.
+  const processCwd = process.cwd();
+  if (isPluginRoot(processCwd)) {
+    const callerPwd = process.env.PWD?.trim();
+    if (isDirectory(callerPwd) && !isPluginRoot(callerPwd)) {
+      return { cwd: resolve(callerPwd), explicit: false };
+    }
+  }
+
+  return { cwd: processCwd, explicit: false };
 }
 
 export async function runMcpServer(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
-  let defaultCwd = resolveDefaultCwd(argv);
+  const resolved = resolveDefaultCwd(argv);
+  let defaultCwd = resolved.cwd;
+  const hasExplicitCwd = resolved.explicit;
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
@@ -148,9 +188,12 @@ export async function runMcpServer(argv: readonly string[] = process.argv.slice(
         ? req.params.protocolVersion
         : "2024-11-05";
       const rootUri = typeof req.params?.rootUri === "string" ? req.params.rootUri : undefined;
-      if (rootUri?.startsWith("file://")) {
+      if (!hasExplicitCwd && rootUri?.startsWith("file://")) {
         try {
-          defaultCwd = decodeURIComponent(rootUri.slice(7));
+          const decoded = decodeURIComponent(rootUri.slice(7));
+          if (isDirectory(decoded) && !isPluginRoot(decoded)) {
+            defaultCwd = resolve(decoded);
+          }
         } catch {
           // Keep existing defaultCwd
         }

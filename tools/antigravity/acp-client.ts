@@ -19,6 +19,13 @@ export interface RequestOptions {
   idleTimeoutMs?: number;
 }
 
+export interface AcpSpawnOptions {
+  /** Working directory for the spawned `agy acp` process. */
+  cwd?: string;
+  /** Extra environment variables merged onto `process.env`. */
+  env?: NodeJS.ProcessEnv;
+}
+
 /** Max delay accepted cleanly by Node `setTimeout` (signed 32-bit int). */
 const MAX_TIMER_MS = 2_147_483_647;
 
@@ -71,8 +78,12 @@ export class AcpClient {
     child.on("error", () => this.onExit());
   }
 
-  static spawn(command = "agy", args: string[] = ["acp"]): AcpClient {
-    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+  static spawn(command = "agy", args: string[] = ["acp"], options?: AcpSpawnOptions): AcpClient {
+    const child = spawn(command, args, {
+      cwd: options?.cwd,
+      env: options?.env ? { ...process.env, ...options.env } : undefined,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
     return new AcpClient(child);
   }
 

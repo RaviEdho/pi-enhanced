@@ -309,7 +309,7 @@ async function ensureConversation(
   // 1. Continue the session this Pi session already owns (or attached explicitly).
   const target = resumeTarget(ctx);
   if (target) {
-    const outcome = await resumeBinding(target, config);
+    const outcome = await resumeBinding(target, config, state.cwd);
     if (outcome.status === "resumed") {
       state.conversation = outcome.conversation;
       state.conversationModelId = entry.id;

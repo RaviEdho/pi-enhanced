@@ -11,7 +11,7 @@
 
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { AcpClient, AcpError } from "./acp-client.js";
+import { AcpClient, AcpError, type AcpSpawnOptions } from "./acp-client.js";
 import { normalizeCommandOutput } from "./normalize.js";
 import { getAgyPluginStatus, getScoutMcpEntryPath } from "./plugin-sync.js";
 import type {
@@ -46,6 +46,31 @@ interface AcpMcpServerSpec {
   env: Array<{ name: string; value: string }>;
 }
 
+function hasInstalledScoutPlugin(cwd?: string): boolean {
+  return (
+    getAgyPluginStatus("global").installed ||
+    Boolean(cwd && getAgyPluginStatus("workspace", cwd).installed)
+  );
+}
+
+function buildAcpSpawnOptions(cwd?: string): AcpSpawnOptions {
+  const env: NodeJS.ProcessEnv = {};
+  if (cwd) {
+    env.PI_SCOUT_CWD = cwd;
+  }
+  try {
+    if (EnhancedSettingsStore.getInstance().get("scout.enabled")) {
+      env.PI_SCOUT_MCP_SERVER = hasInstalledScoutPlugin(cwd) ? "pi-enhanced_pi-scout" : "pi-scout";
+    }
+  } catch {
+    // Ignore settings lookup errors when preparing child env.
+  }
+  return {
+    cwd,
+    env: Object.keys(env).length > 0 ? env : undefined,
+  };
+}
+
 /**
  * Attach `pi-scout` over ACP when Scout is enabled and no plugin already provides
  * it for the target scope, avoiding duplicate indexers.
@@ -55,10 +80,7 @@ function resolveAcpMcpServers(cwd?: string): AcpMcpServerSpec[] {
     if (!EnhancedSettingsStore.getInstance().get("scout.enabled")) {
       return [];
     }
-    if (getAgyPluginStatus("global").installed) {
-      return [];
-    }
-    if (cwd && getAgyPluginStatus("workspace", cwd).installed) {
+    if (hasInstalledScoutPlugin(cwd)) {
       return [];
     }
     const mcpEntry = getScoutMcpEntryPath();
@@ -67,8 +89,8 @@ function resolveAcpMcpServers(cwd?: string): AcpMcpServerSpec[] {
       {
         name: "pi-scout",
         command: process.execPath,
-        args: [mcpEntry],
-        env: [],
+        args: cwd ? [mcpEntry, "--cwd", cwd] : [mcpEntry],
+        env: cwd ? [{ name: "PI_SCOUT_CWD", value: cwd }] : [],
       },
     ];
   } catch {
@@ -234,8 +256,11 @@ async function withDiscardedUpdates<T>(client: AcpClient, fn: () => Promise<T>):
   }
 }
 
-async function initializeClient(timeoutMs = INITIALIZE_TIMEOUT_MS): Promise<AcpClient> {
-  const client = AcpClient.spawn();
+async function initializeClient(
+  timeoutMs = INITIALIZE_TIMEOUT_MS,
+  spawnOptions?: AcpSpawnOptions
+): Promise<AcpClient> {
+  const client = AcpClient.spawn("agy", ["acp"], spawnOptions);
   try {
     await client.request(
       "initialize",
@@ -380,12 +405,13 @@ export class Conversation {
     client: AcpClient,
     sessionId: string,
     ownsClient: boolean,
-    config: ConversationConfig = {}
+    config: ConversationConfig = {},
+    cwd?: string
   ): Promise<Conversation> {
     // History replay is never wanted here, because Pi already renders its own
     // transcript on `pi -r`. Wire a discarding handler for the whole attach and
     // use it explicitly for `session/load`, which does replay.
-    const mcpServers = resolveAcpMcpServers();
+    const mcpServers = resolveAcpMcpServers(cwd);
     const result = await withDiscardedUpdates(client, async () => {
       try {
         return await client.request<SessionNewResult>(
@@ -834,7 +860,7 @@ export class Conversation {
 /** One-shot delegation over a private agent process. */
 export async function runTaskAcp(options: AntigravityTaskOptions): Promise<AntigravityTaskResult> {
   const startedAt = Date.now();
-  const client = AcpClient.spawn();
+  const client = AcpClient.spawn("agy", ["acp"], buildAcpSpawnOptions(options.cwd));
   const wallTimeoutMs =
     options.timeoutMs !== undefined && options.timeoutMs > 0
       ? Math.min(options.timeoutMs, MAX_TIMER_MS)
@@ -922,9 +948,9 @@ async function openAgent(
 ): Promise<Conversation | undefined> {
   let client: AcpClient | undefined;
   try {
-    client = await initializeClient();
+    client = await initializeClient(INITIALIZE_TIMEOUT_MS, buildAcpSpawnOptions(cwd));
     return resumeId
-      ? await Conversation.resume(client, resumeId, true, config)
+      ? await Conversation.resume(client, resumeId, true, config, cwd)
       : await Conversation.start(client, cwd, true, config);
   } catch {
     client?.close();
@@ -940,11 +966,12 @@ export async function openConversation(
 }
 
 async function connectAndAttach(
-  attach: (client: AcpClient) => Promise<Conversation>
+  attach: (client: AcpClient) => Promise<Conversation>,
+  spawnOptions?: AcpSpawnOptions
 ): Promise<Conversation> {
   let client: AcpClient | undefined;
   try {
-    client = await initializeClient();
+    client = await initializeClient(INITIALIZE_TIMEOUT_MS, spawnOptions);
     return await attach(client);
   } catch (error) {
     client?.close();
@@ -961,9 +988,13 @@ async function connectAndAttach(
  */
 export async function resumeConversation(
   sessionId: string,
-  config: ConversationConfig = {}
+  config: ConversationConfig = {},
+  cwd?: string
 ): Promise<Conversation> {
-  return connectAndAttach((client) => Conversation.resume(client, sessionId, true, config));
+  return connectAndAttach(
+    (client) => Conversation.resume(client, sessionId, true, config, cwd),
+    buildAcpSpawnOptions(cwd)
+  );
 }
 
 /**
@@ -975,5 +1006,8 @@ export async function forkConversation(
   cwd: string,
   config: ConversationConfig = {}
 ): Promise<Conversation> {
-  return connectAndAttach((client) => Conversation.fork(client, sessionId, cwd, true, config));
+  return connectAndAttach(
+    (client) => Conversation.fork(client, sessionId, cwd, true, config),
+    buildAcpSpawnOptions(cwd)
+  );
 }

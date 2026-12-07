@@ -1,5 +1,6 @@
-import { realpathSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getFilterCommand } from "../compressor/command.js";
 import { parseSearchCommand } from "../scout/search-command.js";
@@ -48,6 +49,66 @@ function resolveDecision(): PreToolUseOutput["decision"] {
   return DEFAULT_REWRITE_DECISION;
 }
 
+interface HookSettings {
+  scoutEnabled: boolean;
+  scoutInterceptShell: boolean;
+  compressorEnabled: boolean;
+}
+
+function readHookSettings(): HookSettings {
+  const defaults: HookSettings = {
+    scoutEnabled: true,
+    scoutInterceptShell: true,
+    compressorEnabled: true,
+  };
+  try {
+    const baseDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent");
+    const settingsPath = join(baseDir, "enhanced-settings.json");
+    if (!existsSync(settingsPath)) return defaults;
+    const raw = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+    return {
+      scoutEnabled: typeof raw["scout.enabled"] === "boolean" ? raw["scout.enabled"] : defaults.scoutEnabled,
+      scoutInterceptShell:
+        typeof raw["scout.interceptShell"] === "boolean" ? raw["scout.interceptShell"] : defaults.scoutInterceptShell,
+      compressorEnabled:
+        typeof raw["compressor.enabled"] === "boolean" ? raw["compressor.enabled"] : defaults.compressorEnabled,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function hasInstalledScoutPlugin(cwd?: string): boolean {
+  const globalMcp = join(homedir(), ".gemini", "config", "plugins", "pi-enhanced", "mcp_config.json");
+  if (existsSync(globalMcp)) return true;
+  if (cwd) {
+    const workspaceMcp = join(resolve(cwd), ".agents", "plugins", "pi-enhanced", "mcp_config.json");
+    if (existsSync(workspaceMcp)) return true;
+  }
+  return false;
+}
+
+function resolveScoutMcpTarget(
+  tool: "find" | "grep",
+  cwd?: string
+): { serverName: string; schemaPath: string } | null {
+  const mcpRoot = join(homedir(), ".gemini", "antigravity-cli", "mcp");
+  const preferred = process.env.PI_SCOUT_MCP_SERVER?.trim();
+  const candidates = preferred
+    ? [preferred]
+    : hasInstalledScoutPlugin(cwd)
+      ? ["pi-enhanced_pi-scout", "pi-scout"]
+      : ["pi-scout", "pi-enhanced_pi-scout"];
+
+  for (const serverName of candidates) {
+    const schemaPath = join(mcpRoot, serverName, `${tool}.json`);
+    if (existsSync(schemaPath)) {
+      return { serverName, schemaPath };
+    }
+  }
+  return null;
+}
+
 export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput | null {
   const toolName = payload.toolCall?.name;
   if (toolName !== "run_command") {
@@ -64,22 +125,33 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
     return null;
   }
 
+  const settings = readHookSettings();
+
   // 1. Scout gate: steer standalone shell search commands to Scout MCP tools.
-  if (process.env.PI_SCOUT_AGY_DISABLED !== "1") {
+  if (
+    settings.scoutEnabled &&
+    settings.scoutInterceptShell &&
+    process.env.PI_SCOUT_AGY_DISABLED !== "1"
+  ) {
     const parsedSearch = parseSearchCommand(commandLine);
     if (parsedSearch) {
       const suggested = parsedSearch.type === "grep" ? "grep" : "find";
-      return {
-        decision: "deny",
-        reason:
-          `Shell search command blocked by pi-enhanced Scout hook. ` +
-          `Use the Scout MCP \`${suggested}\` tool instead (fast in-memory index, definition-first ranking, token-budgeted output).`,
-      };
+      const mcpTarget = resolveScoutMcpTarget(suggested, payload.cwd);
+      if (mcpTarget) {
+        return {
+          decision: "deny",
+          reason:
+            `Shell search command blocked by pi-enhanced Scout hook. ` +
+            `Use \`call_mcp_tool\` with ServerName \`${mcpTarget.serverName}\` and ToolName \`${suggested}\` instead ` +
+            `(read its schema at \`${mcpTarget.schemaPath}\` first if not yet loaded, and pass \`cwd\` when searching outside the workspace root).`,
+        };
+      }
     }
   }
 
   // 2. Compressor rewrite: wrap supported non-daemon commands through cli.mjs.
   if (
+    settings.compressorEnabled &&
     process.platform !== "win32" &&
     process.env.PI_COMPRESSOR_DISABLED !== "1" &&
     process.env.PI_FILTER_DISABLED !== "1" &&

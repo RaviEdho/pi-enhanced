@@ -495,10 +495,11 @@ function isUnsupportedForkError(message: string): boolean {
  */
 export async function resumeBinding(
   sessionId: string,
-  config: ConversationConfig
+  config: ConversationConfig,
+  cwd?: string
 ): Promise<ResumeOutcome> {
   try {
-    const conversation = await resumeConversation(sessionId, config);
+    const conversation = await resumeConversation(sessionId, config, cwd);
     return { status: "resumed", conversation };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
