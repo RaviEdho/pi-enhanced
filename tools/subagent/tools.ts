@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { isSubagentActive } from "./index.js";
 import { jobManager } from "./jobs.js";
-import { resolveSubagentModelOptions } from "./model.js";
+import { resolveAgySubagentExecution, resolveSubagentModelOptions } from "./model.js";
 import { runSubagent } from "./run.js";
 import {
   type BackgroundJob,
@@ -53,7 +53,7 @@ export function createSubagentToolDefinition(): ToolDefinition<typeof SubagentPa
     name: "subagent",
     label: "subagent",
     description:
-      "Delegate a task to an isolated subagent with its own clean context window. Uses the configured subagent model (the parent session model by default) and thinking level (inherits the parent's effort by default). Runs in the background by default (non-blocking, returns jobId) or synchronously (blocking with background: false).",
+      "Delegate a task to an isolated subagent with its own clean context window. Uses the configured subagent model (the parent session model by default) and thinking level (inherits the parent's effort by default). When configured with a google-antigravity/* model, delegates to Antigravity's own agent loop via 'agy'. Runs in the background by default (non-blocking, returns jobId) or synchronously (blocking with background: false; Antigravity 'request-review' policy always runs in foreground).",
     parameters: SubagentParametersSchema,
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       if (!isSubagentActive()) {
@@ -89,9 +89,15 @@ export function createSubagentToolDefinition(): ToolDefinition<typeof SubagentPa
 
       jobManager.setUIContext(ctx.ui);
 
-      // Determine execution mode (defaults to configured subagent.defaultMode unless explicitly set)
+      // Determine execution mode (defaults to configured subagent.defaultMode unless explicitly set;
+      // Antigravity 'request-review' policy forces foreground so interactive permission prompts can fire).
+      const { forceForeground } = resolveAgySubagentExecution(selection.options.model, ctx);
       const configuredMode = EnhancedSettingsStore.getInstance().get("subagent.defaultMode");
-      const isBackground = params.background !== undefined ? params.background : configuredMode === "background";
+      const isBackground = forceForeground
+        ? false
+        : params.background !== undefined
+          ? params.background
+          : configuredMode === "background";
 
       // Non-blocking background execution
       if (isBackground) {
@@ -124,6 +130,7 @@ export function createSubagentToolDefinition(): ToolDefinition<typeof SubagentPa
       try {
         const result = await runSubagent({
           ...options,
+          uiContext: { hasUI: ctx.hasUI, mode: ctx.mode, ui: ctx.ui },
           signal,
           onUpdate: (prog) => {
             onUpdate?.({

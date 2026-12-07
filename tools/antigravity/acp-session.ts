@@ -5,7 +5,7 @@
  * This module only orchestrates sessions and forwards observations. It exposes
  * two shapes:
  *
- *  - `runTaskAcp` / `runTaskHeadless`: one-shot delegation (the `antigravity_task` tool)
+ *  - `runTaskAcp` / `runTaskHeadless`: one-shot delegation (used when `subagent` routes to a `google-antigravity/*` model)
  *  - `Conversation`: a long-lived multi-turn session (pipe mode)
  */
 

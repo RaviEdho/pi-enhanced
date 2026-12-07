@@ -1,14 +1,14 @@
 /**
  * Antigravity subsystem registration.
  *
- * Provides two modes:
- *  - the `antigravity_task` tool: one-shot delegation from a normal Pi session
+ * Provides:
  *  - pipe mode: selecting an Antigravity model makes Pi a thin UI over the
  *    Antigravity agent loop (see pipe.ts)
+ *  - subagent delegation: setting `subagent.model` to an Antigravity model in
+ *    `/settings-enhanced` routes `subagent` / `/subagent` through `agy`
  *
- * Registered unconditionally (unlike settings-gated tools) so existing prompt
- * caches are never invalidated by a later toggle. Both modes are inert — and
- * say so — when the `agy` CLI is missing or not signed in.
+ * Pipe mode is inert — and says so — when the `agy` CLI is missing or not
+ * signed in.
  */
 
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -40,10 +40,7 @@ import {
   looksLikeSessionId,
   type AgySessionSummary,
 } from "./session-bindings.js";
-import { createAntigravityTaskToolDefinition } from "./tools.js";
 import type { AgyModelEntry } from "./catalog.js";
-
-export const ANTIGRAVITY_TOOL_NAME = "antigravity_task";
 
 function notify(ctx: ExtensionContext, message: string, type: "info" | "warning" | "error" = "info"): void {
   if (ctx.hasUI) ctx.ui.notify(message, type);
@@ -255,7 +252,6 @@ function handlePluginCommand(subcommand: string | undefined, ctx: ExtensionComma
 }
 
 export function registerAntigravity(pi: ExtensionAPI): void {
-  pi.registerTool(createAntigravityTaskToolDefinition());
   registerPipeRenderer(pi);
   registerPipeMode(pi);
 
@@ -402,7 +398,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         report.push("");
         report.push(
           `Select an ${AGY_PROVIDER_ID}/* model in /model to chat through Antigravity, ` +
-            "or call the 'antigravity_task' tool to delegate a one-off task."
+            "or set Subagent Model (subagent.model) in /settings-enhanced to delegate via 'subagent'."
         );
       } else {
         report.push("");

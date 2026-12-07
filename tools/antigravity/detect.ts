@@ -18,6 +18,14 @@ const DETECT_TIMEOUT_MS = 8000;
 /** Permissions presets that make `session/request_permission` a no-op. */
 const BYPASS_PERMISSIONS = new Set(["always-proceed"]);
 
+/**
+ * Whether `agy` will prompt for tool permissions (`request-review` or unset
+ * default) rather than bypassing them (`always-proceed`).
+ */
+export function agyRequiresPermissionReview(policy?: AgyPolicy): boolean {
+  return !BYPASS_PERMISSIONS.has(policy?.toolPermission ?? "");
+}
+
 function runCapture(
   command: string,
   args: string[],

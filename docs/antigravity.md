@@ -5,7 +5,7 @@
 Status: **implemented.** The direct-API provider and Antigravity Grounding web search were deleted;
 `tools/antigravity/` now ships the compliant integration in two modes:
 
-- **`antigravity_task` tool** — one-shot delegation from a normal Pi session.
+- **Subagent delegation (`subagent` / `/subagent`)** — when `subagent.model` is set to a `google-antigravity/*` model (or inherits one from pipe mode), `subagent` delegates to Antigravity's own loop via `agy acp` (foreground when `toolPermission` is `request-review` or unset, background allowed under `always-proceed`).
 - **Pipe mode** — selecting a `google-antigravity/*` model makes Pi a thin UI over Antigravity's
   agent loop. The `input` hook consumes the turn (`action: "handled"`), so Pi's agent never starts
   and no Pi model is ever called; `agy` owns the loop and the result is rendered as a TUI-only
@@ -267,14 +267,13 @@ Implemented under `tools/antigravity/` (with `/usage` in `ux/usage/antigravity.t
 
 ```text
 tools/antigravity/
-  index.ts            registers `antigravity_task`, `/antigravity`, pipe mode, and entry renderers
+  index.ts            registers `/antigravity`, pipe mode, and entry renderers
   detect.ts           locates `agy`, checks version and `agy acp --help`, reads `~/.gemini/antigravity-cli/settings.json`
   catalog.ts          discovers models via ACP `session/new`, collapses effort variants, registers virtual models, clamps effort
   acp-client.ts       minimal JSON-RPC 2.0 stdio transport for `agy acp`
   acp-session.ts      `Conversation` (multi-turn pipe sessions) and `runTaskAcp` (one-shot delegation)
-  headless.ts         fallback `agy -p --output-format stream-json` runner for `antigravity_task`
-  run.ts              delegation facade choosing ACP or headless fallback
-  tools.ts            `antigravity_task` tool definition and permission-warning confirmation
+  headless.ts         fallback `agy -p --output-format stream-json` runner for delegated tasks
+  run.ts              delegation facade choosing ACP or headless fallback (used by `tools/subagent/`)
   pipe.ts             pipe-mode lifecycle, multi-turn `Conversation` orchestration, `input` hook, telemetry
   pricing.ts          API-equivalent USD cost estimation from `@earendil-works/pi-ai` built-in catalogs
   session-bindings.ts persists which Antigravity session a Pi transcript continues; resume, list, picker labels
@@ -326,11 +325,11 @@ id and silently ignores a variant.
 
 ### Flows
 
-**One-shot delegation (`antigravity_task`):**
+**One-shot delegation (`subagent` with `google-antigravity/*`):**
 
 ```text
-antigravity_task({ task, cwd, model?, effort?, signal })
-  -> detect.ts           agy present? ACP available? read effective policy
+subagent({ task, ... }) with resolved model google-antigravity/<id>
+  -> detect.ts           agy present? ACP available? read effective policy (request-review -> foreground)
   -> run.ts              ACP primary (`acp-session.ts:runTaskAcp`), headless fallback (`headless.ts`)
   -> session/new + session/set_config_option (validated against advertised configOptions)
   -> stream session/update (text, thought, normalized tool calls, context usage, permission prompts)
@@ -364,7 +363,7 @@ user input -> input hook returns { action: "handled" } (Pi's agent loop never st
                          active custom editor (e.g. `PlanModeEditor`) and matching the clamped effort colour
 ```
 
-Under headless fallback (`antigravity_task` when `agy acp` is unavailable), model is chosen with
+Under headless fallback (when `agy acp` is unavailable), model is chosen with
 `--model` and effort with `--effort`, and tier/context/approval reporting is lost.
 
 ### 4.1 Session resumption
@@ -445,7 +444,7 @@ source of truth, and the warning exists so a transcript that is missing turns do
 complete. In the TUI the check runs detached (it must never delay a turn); headless runs await it so
 the warning is not lost when a short-lived process exits.
 
-**One-shot delegation stays one-shot.** `antigravity_task` reports its `sessionId` in the result
+**One-shot delegation stays one-shot.** Delegated `subagent` runs report their `sessionId` in the result
 details; it does not resume or extend a pipe-mode session, and pipe mode never adopts one of its
 sessions automatically.
 
@@ -679,7 +678,7 @@ agy -p "/usage" --output-format json
 #   4. attach a deleted id and confirm the warning, the cleared binding, and a fresh session
 # after implementation: transient checks only, no persisted test files
 npm run typecheck
-pi -e ./index.ts -p "use antigravity_task to report the current git branch"
+pi -e ./index.ts -p "use subagent to report the current git branch" # with subagent.model = google-antigravity/gemini-4-hydrogen
 ```
 
 Inference checks consume quota; run them deliberately. Permission-path checks require an isolated

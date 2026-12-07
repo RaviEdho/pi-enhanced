@@ -1,5 +1,8 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+export type SubagentUIContext = Pick<ExtensionContext, "hasUI" | "mode" | "ui">;
 
 export const MAX_SUBAGENT_OUTPUT_CHARS = 12000;
 
@@ -31,6 +34,8 @@ export interface SubagentRunOptions {
   model: Model<any>;
   thinkingLevel: ThinkingLevel;
   modelRuntime?: any;
+  /** Interactive UI context for foreground runs (e.g. Antigravity permission/question prompts). */
+  uiContext?: SubagentUIContext;
   signal?: AbortSignal;
   onUpdate?: (progress: SubagentProgress) => void;
 }
@@ -59,6 +64,8 @@ export interface SubagentResult {
   model: string;
   thinkingLevel: ThinkingLevel;
   escalation?: EscalationPayload;
+  sessionId?: string;
+  transport?: "acp" | "headless";
 }
 
 export interface BackgroundJob {

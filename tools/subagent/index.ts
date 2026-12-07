@@ -2,7 +2,11 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { resolveSessionToolState } from "../../ux/settings/session.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { jobManager, renderSubagentReportMessage } from "./jobs.js";
-import { resolveSubagentModelOptions } from "./model.js";
+import {
+  resetAgyBypassNotification,
+  resolveAgySubagentExecution,
+  resolveSubagentModelOptions,
+} from "./model.js";
 import { runSubagent } from "./run.js";
 import {
   createSubagentCancelToolDefinition,
@@ -93,9 +97,11 @@ async function handleSubagentCommand(args: string, ctx: ExtensionCommandContext)
 
   jobManager.setUIContext(ctx.ui);
 
-  // Background execution is determined by explicit flag or default setting
+  // Background execution is determined by explicit flag or default setting;
+  // Antigravity 'request-review' policy forces foreground so interactive permission prompts can fire.
+  const { forceForeground } = resolveAgySubagentExecution(selection.options.model, ctx);
   const defaultMode = EnhancedSettingsStore.getInstance().get("subagent.defaultMode");
-  const isBackground = isForeground ? false : defaultMode === "background";
+  const isBackground = isForeground || forceForeground ? false : defaultMode === "background";
   if (isBackground) {
     const startResult = jobManager.startJob({
       ...options,
@@ -133,6 +139,7 @@ async function handleSubagentCommand(args: string, ctx: ExtensionCommandContext)
 
       runSubagent({
         ...options,
+        uiContext: { hasUI: ctx.hasUI, mode: ctx.mode, ui: ctx.ui },
         signal: abortController.signal,
         onUpdate: (prog) => {
           const toolInfo = prog.currentTool ? ` (${prog.currentTool})` : "";
@@ -157,6 +164,7 @@ async function handleSubagentCommand(args: string, ctx: ExtensionCommandContext)
     try {
       result = await runSubagent({
         ...options,
+        uiContext: { hasUI: ctx.hasUI, mode: ctx.mode, ui: ctx.ui },
         signal: abortController.signal,
         onUpdate: (prog) => {
           if (!ctx.hasUI) {
@@ -311,6 +319,7 @@ export function registerSubagent(pi: ExtensionAPI): void {
 
   // Attach UI context on session start and restore session-scoped state to protect prompt cache
   pi.on("session_start", async (_event, ctx: ExtensionContext) => {
+    resetAgyBypassNotification();
     jobManager.setUIContext(ctx.ui);
 
     const entries = ctx.sessionManager?.getEntries?.() || [];
@@ -355,6 +364,7 @@ export function registerSubagent(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", async () => {
+    resetAgyBypassNotification();
     unsubscribeSettings();
     activeSessionEnabled = undefined;
     savedPi = undefined;

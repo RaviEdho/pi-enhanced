@@ -7,7 +7,13 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { PlanModeManager } from "../../ux/plan/manager.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
+import { clampEffort, isAgyModel, loadCachedModels } from "../antigravity/catalog.js";
+import { handleElicitationRequest } from "../antigravity/elicitation.js";
+import { runAntigravityTask } from "../antigravity/run.js";
+import { confirmToolPermission, isToolCallSettled } from "../antigravity/tool-components.js";
+import type { AntigravityEffort, ToolCallRecord } from "../antigravity/types.js";
 import {
   createFindToolDefinition,
   createGrepToolDefinition,
@@ -129,11 +135,120 @@ function buildEscalationResult(
   };
 }
 
+const AGY_EFFORTS = new Set<AntigravityEffort>(["low", "medium", "high", "xhigh"]);
+
+function resolveAgyEffort(
+  modelId: string,
+  thinkingLevel: SubagentRunOptions["thinkingLevel"]
+): AntigravityEffort | undefined {
+  if (thinkingLevel === "off") return undefined;
+  const cached = loadCachedModels()?.find((entry) => entry.id === modelId);
+  if (cached?.efforts.length) {
+    return clampEffort(thinkingLevel, cached.efforts);
+  }
+  return AGY_EFFORTS.has(thinkingLevel as AntigravityEffort)
+    ? (thinkingLevel as AntigravityEffort)
+    : undefined;
+}
+
+function formatAgyToolStep(call: ToolCallRecord): string {
+  const title = call.title?.trim();
+  if (!title) return call.name;
+  const short = title.length > 50 ? `${title.slice(0, 47)}...` : title;
+  return `${call.name}: ${short}`;
+}
+
+/**
+ * Delegates a subagent task to Antigravity's own agent loop (`agy acp` with
+ * headless fallback) so Antigravity keeps ownership of its tools and session.
+ */
+async function runAntigravitySubagent(options: SubagentRunOptions): Promise<SubagentResult> {
+  const settings = EnhancedSettingsStore.getInstance().getAll();
+  const timeoutMs = options.timeoutMs ?? settings["subagent.timeoutMs"];
+  const uiContext = options.uiContext;
+
+  options.onUpdate?.({
+    status: "Starting Antigravity…",
+    turns: 0,
+    tokens: 0,
+    recentSteps: [],
+  });
+
+  const outcome = await runAntigravityTask({
+    task: options.task,
+    cwd: options.cwd,
+    model: options.model.id,
+    effort: resolveAgyEffort(options.model.id, options.thinkingLevel),
+    mode: PlanModeManager.getInstance().isEnabled() ? "plan" : undefined,
+    timeoutMs,
+    signal: options.signal,
+    onPermission: uiContext
+      ? (request) => confirmToolPermission(request, uiContext, options.signal)
+      : undefined,
+    onElicitation: uiContext
+      ? (request) => handleElicitationRequest(request, uiContext, options.signal)
+      : undefined,
+    onProgress: (progress) => {
+      const recentSteps = progress.tools.slice(-5).map(formatAgyToolStep);
+      const activeTool = [...progress.tools].reverse().find((call) => !isToolCallSettled(call));
+      const currentTool = activeTool ? formatAgyToolStep(activeTool) : undefined;
+      const status = activeTool
+        ? `Executing ${activeTool.name}…`
+        : progress.text.trim()
+          ? "Antigravity responding…"
+          : progress.thought.trim()
+            ? "Antigravity thinking…"
+            : "Antigravity working…";
+      options.onUpdate?.({
+        status,
+        turns: Math.max(1, progress.tools.length),
+        tokens: 0,
+        currentTool,
+        recentSteps,
+      });
+    },
+  });
+
+  if (outcome.error || !outcome.result) {
+    throw new Error(outcome.error ?? "Antigravity task failed.");
+  }
+
+  const result = outcome.result;
+  const u = result.usage;
+  const input = u?.inputTokens ?? 0;
+  const outputTokens = u?.outputTokens ?? 0;
+  const reasoning = u?.thoughtTokens ?? 0;
+  const cacheRead = u?.cachedReadTokens ?? 0;
+  const cacheWrite = u?.cachedWriteTokens ?? 0;
+  const totalTokens = u?.totalTokens ?? input + outputTokens + reasoning + cacheRead + cacheWrite;
+
+  return {
+    output: result.text.trim() || "(Antigravity returned no text)",
+    turns: Math.max(1, result.tools.length),
+    usage: {
+      input,
+      output: outputTokens,
+      reasoning,
+      cacheRead,
+      cacheWrite,
+      totalTokens,
+    },
+    durationMs: result.durationMs,
+    model: `${options.model.provider}/${options.model.id}`,
+    thinkingLevel: options.thinkingLevel,
+    sessionId: result.sessionId,
+    transport: result.transport,
+  };
+}
+
 /**
  * Executes a task in an isolated in-process subagent session.
  * Uses the model and thinking level resolved at launch.
  */
 export async function runSubagent(options: SubagentRunOptions): Promise<SubagentResult> {
+  if (isAgyModel(options.model)) {
+    return runAntigravitySubagent(options);
+  }
   const startTime = Date.now();
   const cwd = options.cwd;
   const agentDir = getAgentDir();
