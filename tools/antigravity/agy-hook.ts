@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getFilterCommand } from "../compressor/command.js";
+import { resolveScoutSocketPath, spawnScoutDaemon } from "../scout/daemon-client.mjs";
 import { parseSearchCommand } from "../scout/search-command.js";
 
 interface PreToolUseInput {
@@ -276,6 +277,17 @@ export async function main(): Promise<void> {
     return;
   }
 
-  const output = evaluatePreToolUse(payload) ?? { decision: resolveDecision() };
+  const evaluated = evaluatePreToolUse(payload);
+  const rewrittenCmd = typeof evaluated?.overwrite?.CommandLine === "string" ? evaluated.overwrite.CommandLine : "";
+  if (
+    rewrittenCmd &&
+    process.env.PI_SCOUT_NO_DAEMON !== "1" &&
+    (rewrittenCmd.includes(resolveCliPath("../scout/cli.mjs")) || rewrittenCmd.includes("tools/scout/cli.mjs")) &&
+    (process.platform === "win32" || !existsSync(resolveScoutSocketPath()))
+  ) {
+    spawnScoutDaemon({ cwd: payload.cwd || process.cwd() });
+  }
+
+  const output = evaluated ?? { decision: resolveDecision() };
   process.stdout.write(`${JSON.stringify(output)}\n`);
 }

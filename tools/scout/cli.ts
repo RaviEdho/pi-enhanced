@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { formatScoutCliOutput } from "./daemon.js";
+import { spawnScoutDaemon } from "./daemon-client.mjs";
 import { disposeScoutIndex, executeParsedSearch } from "./engine.js";
 import { resolveTargetPath } from "./external.js";
 import { FrecencyTracker } from "./frecency.js";
@@ -48,13 +50,6 @@ function writeAndExit(text: string, exitCode: number): void {
   });
 }
 
-function stripEphemeralCursorNotice(output: string): string {
-  return output
-    .replace(/\s*\.\s*use cursor="[^"]+" for next page/g, "")
-    .replace(/\n*\[use cursor="[^"]+" for next page\]\s*$/g, "")
-    .trimEnd();
-}
-
 export async function runScoutCliCommand(
   command: string,
   parsed: ParsedSearchCommand,
@@ -65,17 +60,17 @@ export async function runScoutCliCommand(
       throw new Error(`Directory does not exist: ${parsed.cwd}`);
     }
     const res = await executeParsedSearch(parsed, cwd);
-
-    const body = stripEphemeralCursorNotice(res.output);
-    const header = `[pi-scout] Intercepted \`${command}\` (tip: use Scout MCP \`${parsed.type}\` for warm in-memory index & pagination)`;
-    return `${header}\n${body}`;
+    return formatScoutCliOutput(command, parsed.type, res.output, false);
   } finally {
     FrecencyTracker.saveIfInitialized();
     disposeScoutIndex();
   }
 }
 
-export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
+export async function main(
+  argv: readonly string[] = process.argv.slice(2),
+  options: { skipDaemonSpawn?: boolean } = {}
+): Promise<void> {
   const command = parseCommandArg(argv).trim();
   if (!command) {
     process.stderr.write("Usage: scout-exec -- <command>\n");
@@ -85,6 +80,9 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
 
   const parsed = process.env.PI_SCOUT_AGY_DISABLED === "1" ? null : parseSearchCommand(command);
   if (parsed) {
+    if (!options.skipDaemonSpawn && process.env.PI_SCOUT_NO_DAEMON !== "1") {
+      spawnScoutDaemon({ cwd: process.cwd() });
+    }
     try {
       const output = await runScoutCliCommand(command, parsed, process.cwd());
       writeAndExit(output, 0);
