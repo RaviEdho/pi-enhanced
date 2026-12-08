@@ -20,6 +20,17 @@ import { defaultThinkingSetting } from "./default-thinking.js";
 import { DiscordInputDialog } from "./input-dialog.js";
 import { withDiscordDialogSession } from "./dialog-session.js";
 import { selectDiscordModel } from "./model-dialog.js";
+import { DiscordScheduleDetailDialog } from "./schedule-detail-dialog.js";
+import {
+  cancelGatewaySchedule,
+  canCancelInMode,
+  formatScheduleOption,
+  formatSchedulesText,
+  isCancellableSchedule,
+  listGatewaySchedules,
+  scheduleModeSummary,
+  type GatewayScheduleSummary,
+} from "./schedules.js";
 import { gatewayPidRecord, readGatewayPid, resolvePiInvocation } from "./runtime/process.js";
 import { createGatewayBootService } from "./systemd.js";
 import { selectGatewayOption as selectDiscordOption } from "./select-dialog.js";
@@ -75,10 +86,12 @@ function toggleSetting(
 
 export async function handleDiscordCommand(args: string, ctx: ExtensionCommandContext): Promise<void> {
   const trimmed = args.trim();
-  const action = trimmed ? trimmed.toLowerCase().split(/\s+/, 1)[0] : "menu";
+  const match = trimmed.match(/^(\S+)(?:\s+([\s\S]*))?$/);
+  const action = match ? match[1]!.toLowerCase() : "menu";
+  const subArgs = match?.[2]?.trim() ?? "";
   try {
-    const run = (dialogCtx: ExtensionCommandContext) => executeDiscordCommand(action, dialogCtx);
-    if (["menu", "setup", "config", "configure", "teardown"].includes(action)) {
+    const run = (dialogCtx: ExtensionCommandContext) => executeDiscordCommand(action, subArgs, dialogCtx);
+    if (["menu", "setup", "config", "configure", "teardown"].includes(action) || ((action === "schedules" || action === "jobs") && !subArgs)) {
       await withDiscordDialogSession(ctx, run);
     } else {
       await run(ctx);
@@ -89,7 +102,7 @@ export async function handleDiscordCommand(args: string, ctx: ExtensionCommandCo
   }
 }
 
-async function executeDiscordCommand(action: string, ctx: ExtensionCommandContext): Promise<void> {
+async function executeDiscordCommand(action: string, subArgs: string, ctx: ExtensionCommandContext): Promise<void> {
   switch (action) {
     case "menu":
       await showDiscordMenu(ctx);
@@ -100,6 +113,10 @@ async function executeDiscordCommand(action: string, ctx: ExtensionCommandContex
     case "config":
     case "configure":
       await showConfigureMenu(ctx);
+      return;
+    case "schedules":
+    case "jobs":
+      await handleSchedulesCommand(subArgs, ctx);
       return;
     case "start":
       await startGateway(ctx);
@@ -123,15 +140,16 @@ async function executeDiscordCommand(action: string, ctx: ExtensionCommandContex
       notify(
         ctx,
         [
-          "/discord          Open the gateway menu (or setup if unconfigured)",
-          "/discord setup    Configure the bot, access allowlists, workspace, and optional home channel",
-          "/discord configure Open gateway settings (also /discord config)",
-          "/discord start    Start the independent background gateway",
-          "/discord restart  Restart the background gateway",
-          "/discord stop     Stop the gateway",
-          "/discord teardown Stop it and remove the saved bot config",
-          "/discord status   Check gateway health",
-          "/discord logs     Show recent gateway logs",
+          "/discord            Open the gateway menu (or setup if unconfigured)",
+          "/discord setup      Configure the bot, access allowlists, workspace, and optional home channel",
+          "/discord configure  Open gateway settings (also /discord config)",
+          "/discord schedules  List, inspect, and cancel scheduled gateway jobs",
+          "/discord start      Start the independent background gateway",
+          "/discord restart    Restart the background gateway",
+          "/discord stop       Stop the gateway",
+          "/discord teardown   Stop it and remove the saved bot config",
+          "/discord status     Check gateway health",
+          "/discord logs       Show recent gateway logs",
         ].join("\n"),
         "info"
       );
@@ -166,7 +184,7 @@ async function showDiscordMenu(ctx: ExtensionCommandContext): Promise<void> {
           : boot.failed ? "systemd service failed — see logs" : "stopped";
     const actions = [
       ...(pid || boot.active ? ["Restart", "Stop"] : ["Start"]),
-      "Settings", "View logs", "Remove configuration",
+      "Settings", "Scheduled jobs", "View logs", "Remove configuration",
     ];
     const selected = await selectDiscordOption(ctx, {
       title: "Discord Gateway",
@@ -187,6 +205,9 @@ async function showDiscordMenu(ctx: ExtensionCommandContext): Promise<void> {
         return;
       case "Settings":
         await showConfigureMenu(ctx);
+        continue;
+      case "Scheduled jobs":
+        await showSchedulesMenu(ctx);
         continue;
       case "Remove configuration":
         await teardownGateway(ctx);
@@ -1091,6 +1112,8 @@ function gatewayLaunchEnv(paths: DiscordGatewayPaths, invocation: { executable: 
     PI_ENHANCED_DISCORD_LOG_PATH: paths.log,
     PI_ENHANCED_DISCORD_SESSION_ROOT: paths.sessions,
     PI_ENHANCED_DISCORD_THREADS_PATH: paths.threads,
+    PI_ENHANCED_DISCORD_SCHEDULES_PATH: paths.schedules,
+    PI_ENHANCED_DISCORD_CONTROL_PATH: paths.control,
     PI_ENHANCED_DISCORD_RESTART_REQUEST_PATH: paths.restartRequest,
     PI_ENHANCED_DISCORD_START_REASON: startReason,
     PI_ENHANCED_DISCORD_PI_EXECUTABLE: invocation.executable,
@@ -1144,6 +1167,7 @@ async function teardownGateway(ctx: ExtensionCommandContext): Promise<void> {
 
   if (existsSync(paths.pid)) unlinkSync(paths.pid);
   if (existsSync(paths.schedules)) unlinkSync(paths.schedules);
+  if (existsSync(paths.control)) unlinkSync(paths.control);
   unlinkSync(paths.config);
   notify(ctx, `Discord gateway stopped and local bot configuration and schedules removed. Conversation sessions remain at ${paths.sessions}.`, "info");
 }
@@ -1234,6 +1258,121 @@ async function showStatus(ctx: ExtensionCommandContext): Promise<void> {
   }
   lines.push(`Logs: ${paths.log}`);
   notify(ctx, lines.join("\n"), status?.state === "failed" ? "error" : reload?.outcome === "rejected" ? "warning" : "info");
+}
+
+async function handleSchedulesCommand(subArgs: string, ctx: ExtensionCommandContext): Promise<void> {
+  const paths = getDiscordGatewayPaths();
+  if (subArgs) {
+    const cancelMatch = subArgs.match(/^cancel\s+(\S+)$/i);
+    if (!cancelMatch) {
+      notify(ctx, "Usage: /discord schedules [cancel <job-id>]", "error");
+      return;
+    }
+    const { boot } = await inspectGateway(paths);
+    const result = await cancelGatewaySchedule(paths, cancelMatch[1]!, boot.active);
+    notify(
+      ctx,
+      result.running
+        ? `Cancelled future runs for ${result.id}. The current run will finish.`
+        : `Cancelled scheduled job ${result.id}.`,
+      "info",
+    );
+    return;
+  }
+
+  if (!ctx.hasUI) {
+    const { boot } = await inspectGateway(paths);
+    const list = await listGatewaySchedules(paths, boot.active);
+    notify(ctx, formatSchedulesText(list), "info");
+    return;
+  }
+
+  await showSchedulesMenu(ctx);
+}
+
+async function showSchedulesMenu(ctx: ExtensionCommandContext): Promise<void> {
+  const paths = getDiscordGatewayPaths();
+  let selectedId: string | undefined;
+
+  while (true) {
+    const { boot } = await inspectGateway(paths);
+    const list = await listGatewaySchedules(paths, boot.active);
+    if (list.jobs.length === 0) {
+      notify(ctx, "No Discord gateway scheduled jobs found.", "info");
+      return;
+    }
+
+    const selected = await selectDiscordOption(ctx, {
+      title: "Discord Scheduled Jobs",
+      description: scheduleModeSummary(list.mode),
+      options: list.jobs.map((job) => formatScheduleOption(job)),
+      selectedOption: selectedId,
+    });
+    if (!selected) return;
+    selectedId = selected;
+
+    const job = list.jobs.find((entry) => entry.id === selected);
+    if (!job) continue;
+
+    const action = await showScheduleDetail(ctx, job, list.mode);
+    if (action !== "cancel") continue;
+
+    const approved = await confirmDiscordAction(ctx, {
+      title: "Cancel Scheduled Job?",
+      content: [
+        `Job: ${job.id}`,
+        `Kind: ${job.kind}`,
+        `Preview: ${job.preview}`,
+        "",
+        job.last?.outcome === "running"
+          ? "A run is currently in progress. It will finish, and all future runs will be cancelled."
+          : "All future runs for this job will be cancelled.",
+      ],
+      confirmLabel: "Cancel future runs",
+      rejectLabel: "Keep scheduled job",
+    });
+    if (!approved) continue;
+
+    const { boot: latestBoot } = await inspectGateway(paths);
+    const cancelled = await cancelGatewaySchedule(paths, job.id, latestBoot.active);
+    notify(
+      ctx,
+      cancelled.running
+        ? `Cancelled future runs for ${cancelled.id}. The current run will finish.`
+        : `Cancelled scheduled job ${cancelled.id}.`,
+      "info",
+    );
+  }
+}
+
+async function showScheduleDetail(
+  ctx: ExtensionCommandContext,
+  job: GatewayScheduleSummary,
+  mode: "live" | "stopped" | "legacy-running" | "starting",
+): Promise<"cancel" | undefined> {
+  const active = isCancellableSchedule(job);
+  const canCancel = active && canCancelInMode(mode);
+  const readOnlyReason = active && !canCancel
+    ? scheduleModeSummary(mode)
+    : undefined;
+
+  if (ctx.mode === "tui" && typeof ctx.ui.custom === "function") {
+    try {
+      return await ctx.ui.custom<"cancel" | undefined>((tui, theme, keybindings, done) =>
+        new DiscordScheduleDetailDialog(tui, theme, { job, canCancel, readOnlyReason }, done, keybindings)
+      );
+    } catch {
+      // Fall back to Pi's native prompts if custom rendering is unavailable.
+    }
+  }
+
+  const summary = formatSchedulesText({ jobs: [job], mode });
+  if (!canCancel) {
+    notify(ctx, summary, "info");
+    return undefined;
+  }
+  const choice = await ctx.ui.select(summary, ["Cancel future runs"]);
+  return choice === "Cancel future runs" ? "cancel" : undefined;
 }
 
 function showLogs(ctx: ExtensionCommandContext): void {

@@ -83,6 +83,7 @@ export interface DiscordGatewayPaths {
   sessions: string;
   threads: string;
   schedules: string;
+  control: string;
   restartRequest: string;
 }
 
@@ -98,6 +99,7 @@ export function getDiscordGatewayPaths(): DiscordGatewayPaths {
     sessions: join(directory, "sessions"),
     threads: join(directory, "threads.json"),
     schedules: join(directory, "schedules.json"),
+    control: join(directory, "control.json"),
     restartRequest: join(directory, "restart-request.json"),
   };
 }

@@ -12,8 +12,65 @@ const jobId = (id) => typeof id === "string" && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[
 const outcomes = new Set(["running", "sent", "completed", "blocked", "failed", "timed out", "access denied", "interrupted"]);
 const jobKinds = new Set(["reminder", "agent", "shell"]);
 export const scheduleUsesWorkspace = (kind) => kind === "agent" || kind === "shell";
-const active = (job) => job.nextAt !== null || job.last?.outcome === "running";
+export const isActiveSchedule = (job) => job.nextAt !== null || job.last?.outcome === "running";
+const active = isActiveSchedule;
 const sameScope = (job, scope) => job.userId === scope.userId && job.channelId === scope.channelId && job.guildId === scope.guildId && job.parentChannelId === scope.parentChannelId;
+
+export function compareSchedules(a, b) {
+  return Number(active(b)) - Number(active(a)) || (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity) || b.createdAt - a.createdAt;
+}
+
+export function operatorSummary(job) {
+  const base = summary(job);
+  return {
+    ...base,
+    userId: job.userId,
+    channelId: job.channelId,
+    guildId: job.guildId,
+    parentChannelId: job.parentChannelId,
+    createdAt: job.createdAt,
+    ...(job.cwd !== undefined ? { cwd: job.cwd } : {}),
+    ...(job.kind !== "shell" ? { text: job.text } : {}),
+  };
+}
+
+export function readScheduleJobs(path, { normalizeRunning = true } = {}) {
+  const jobs = new Map();
+  try {
+    if (statSync(path).size > 8 * 1024 * 1024) throw new Error("Schedule store exceeds its size limit");
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    if (saved?.version !== 1 || !Array.isArray(saved.jobs) || saved.jobs.length > 204 || !saved.jobs.every(validJob)) throw new Error("Invalid schedule store");
+    for (const raw of saved.jobs) {
+      if (jobs.has(raw.id)) throw new Error("Duplicate job ID");
+      const job = normalizeRunning && raw.last?.outcome === "running"
+        ? { ...raw, last: { ...raw.last, outcome: "interrupted" } }
+        : raw;
+      jobs.set(job.id, job);
+    }
+    return { jobs, unreadable: false };
+  } catch (error) {
+    if (error?.code === "ENOENT") return { jobs, unreadable: false };
+    return { jobs: new Map(), unreadable: true, error };
+  }
+}
+
+export function listOfflineSchedules(path) {
+  const { jobs, unreadable } = readScheduleJobs(path);
+  if (unreadable) throw new ScheduleError("Schedule storage is unreadable or invalid.");
+  return [...jobs.values()].sort(compareSchedules).map(operatorSummary);
+}
+
+export function cancelOfflineSchedule(path, id) {
+  const normalized = typeof id === "string" ? id.trim().toLowerCase() : "";
+  if (!jobId(normalized)) throw new ScheduleError("Invalid job ID.");
+  const { jobs, unreadable } = readScheduleJobs(path);
+  if (unreadable) throw new ScheduleError("Schedule storage is unreadable or invalid.");
+  const job = jobs.get(normalized);
+  if (!job || job.cancelled || !active(job)) throw new ScheduleError("No active job with that ID.");
+  const next = new Map(jobs).set(normalized, { ...job, nextAt: null, cancelled: true });
+  writePrivateJson(path, { version: 1, jobs: [...next.values()] });
+  return { id: normalized, running: false };
+}
 
 function validDestination(scope) {
   return snowflake(scope.userId) && snowflake(scope.channelId) && (scope.guildId === null ? scope.parentChannelId === null
@@ -45,20 +102,12 @@ export function createScheduler({ path, run, withRunSlot, trackTask = (task) => 
   let timer;
   let storageError = false;
   const inFlight = new Map();
-  try {
-    if (statSync(path).size > 8 * 1024 * 1024) throw new Error("Schedule store exceeds its size limit");
-    const saved = JSON.parse(readFileSync(path, "utf8"));
-    if (saved?.version !== 1 || !Array.isArray(saved.jobs) || saved.jobs.length > 204 || !saved.jobs.every(validJob)) throw new Error("Invalid schedule store");
-    for (const job of saved.jobs) {
-      if (jobs.has(job.id)) throw new Error("Duplicate job ID");
-      if (job.last?.outcome === "running") job.last = { ...job.last, outcome: "interrupted" };
-      jobs.set(job.id, job);
-    }
-  } catch (error) {
-    if (error?.code !== "ENOENT") {
-      readable = false;
-      logger(`Discord schedule storage could not be loaded: ${safeErrorName(error)}`);
-    }
+  const loaded = readScheduleJobs(path);
+  if (loaded.unreadable) {
+    readable = false;
+    logger(`Discord schedule storage could not be loaded: ${safeErrorName(loaded.error)}`);
+  } else {
+    jobs = loaded.jobs;
   }
 
   function update(job) {
@@ -108,9 +157,13 @@ export function createScheduler({ path, run, withRunSlot, trackTask = (task) => 
   function list(scope, page = 1) {
     checkScope(scope);
     if (!Number.isInteger(page) || page < 1 || page > 50) throw new ScheduleError("Page must be between 1 and 50.");
-    const visible = [...jobs.values()].filter((job) => sameScope(job, scope))
-      .sort((a, b) => Number(active(b)) - Number(active(a)) || (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity) || b.createdAt - a.createdAt);
+    const visible = [...jobs.values()].filter((job) => sameScope(job, scope)).sort(compareSchedules);
     return { jobs: visible.slice((page - 1) * 4, page * 4).map(summary), page, pages: Math.ceil(visible.length / 4) };
+  }
+
+  function listAll() {
+    if (closed || !readable) throw unavailable();
+    return [...jobs.values()].sort(compareSchedules).map(operatorSummary);
   }
 
   function cancel(scope, id) {
@@ -119,6 +172,16 @@ export function createScheduler({ path, run, withRunSlot, trackTask = (task) => 
     if (!job || !sameScope(job, scope) || job.cancelled || !active(job)) throw new ScheduleError("No active job with that ID in this conversation.");
     update({ ...job, nextAt: null, cancelled: true });
     return { id, running: job.last?.outcome === "running" };
+  }
+
+  function cancelById(id) {
+    if (closed || !readable) throw unavailable();
+    const normalized = typeof id === "string" ? id.trim().toLowerCase() : "";
+    if (!jobId(normalized)) throw new ScheduleError("Invalid job ID.");
+    const job = jobs.get(normalized);
+    if (!job || job.cancelled || !active(job)) throw new ScheduleError("No active job with that ID.");
+    update({ ...job, nextAt: null, cancelled: true });
+    return { id: normalized, running: job.last?.outcome === "running" };
   }
 
   async function execute(id) {
@@ -163,7 +226,7 @@ export function createScheduler({ path, run, withRunSlot, trackTask = (task) => 
     }
   }
 
-  return { create, list, cancel, tick,
+  return { create, list, listAll, cancel, cancelById, tick,
     start() {
       if (closed || timer) return;
       timer = setInterval(tick, 1000);

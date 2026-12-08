@@ -1,5 +1,5 @@
 import { readFileSync, unwatchFile, watch, watchFile } from "node:fs";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { DEFAULT_CHANNEL_SESSIONS, isValidChannelSessions } from "./channel-sessions.mjs";
 import { log } from "./logging.mjs";
@@ -13,6 +13,8 @@ export function loadGatewayConfig(env = process.env) {
   const threadsPath = env.PI_ENHANCED_DISCORD_THREADS_PATH;
   const restartRequestPath = env.PI_ENHANCED_DISCORD_RESTART_REQUEST_PATH;
   const logPath = env.PI_ENHANCED_DISCORD_LOG_PATH;
+  const schedulesPath = env.PI_ENHANCED_DISCORD_SCHEDULES_PATH || (configPath ? join(dirname(configPath), "schedules.json") : undefined);
+  const controlPath = env.PI_ENHANCED_DISCORD_CONTROL_PATH || (configPath ? join(dirname(configPath), "control.json") : undefined);
   const piExecutable = env.PI_ENHANCED_DISCORD_PI_EXECUTABLE || "pi";
   const piArgs = parseJsonArray(env.PI_ENHANCED_DISCORD_PI_ARGS);
   let previousGatewayState;
@@ -31,7 +33,7 @@ export function loadGatewayConfig(env = process.env) {
 
   return {
     config: readGatewayConfig(configPath),
-    paths: { configPath, pidPath, statusPath, sessionRoot, threadsPath, restartRequestPath, logPath },
+    paths: { configPath, pidPath, statusPath, sessionRoot, threadsPath, schedulesPath, controlPath, restartRequestPath, logPath },
     piExecutable,
     piArgs,
     startReason,

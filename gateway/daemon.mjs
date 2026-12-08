@@ -1,9 +1,9 @@
 import { realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client, GatewayIntentBits, Partials } from "discord.js";
 import { loadGatewayConfig, watchGatewayConfig } from "./runtime/config.mjs";
 import { createCommandHandlers } from "./runtime/commands.mjs";
+import { createControlIpc } from "./runtime/control-ipc.mjs";
 import { createDiscordRestTransport } from "./runtime/discord-rest.mjs";
 import { createInteractionManager } from "./runtime/interactions.mjs";
 import { createLifecycle } from "./runtime/lifecycle.mjs";
@@ -47,6 +47,7 @@ const sessions = createSessionManager({
   }),
   onSessionClosed: (session) => commands.cancelSession(session),
 });
+let controlIpc;
 const lifecycle = createLifecycle({
   client, config, paths,
   daemonPath: fileURLToPath(import.meta.url),
@@ -54,6 +55,7 @@ const lifecycle = createLifecycle({
   closeTransport: discordTransport.close,
   closeCommands: () => commands.close(),
   closeScheduler: () => scheduledJobs.close(),
+  closeControlIpc: () => controlIpc?.close(),
   closeConfigWatch: () => configWatch.close(),
 });
 const configWatch = watchGatewayConfig({
@@ -64,7 +66,7 @@ const channelSessions = createChannelSessionRegistry({
 });
 const scheduledReplies = createScheduledReplyRegistry(paths.sessionRoot);
 const scheduledJobs = createScheduledJobs({
-  client, configPath: paths.configPath, path: join(dirname(paths.configPath), "schedules.json"),
+  client, configPath: paths.configPath, path: paths.schedulesPath,
   sessions, lifecycle, threads, channelSessions, scheduledReplies,
 });
 const commands = createCommandHandlers({
@@ -122,6 +124,11 @@ client.on("interactionCreate", (interaction) => {
   });
 });
 
+try {
+  controlIpc = await createControlIpc({ controlPath: paths.controlPath, scheduledJobs });
+} catch (error) {
+  log(`Could not start Discord schedule control IPC: ${safeErrorName(error)}`);
+}
 lifecycle.start();
 try {
   await client.login(config.token);
