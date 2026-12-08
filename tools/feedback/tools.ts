@@ -1,4 +1,4 @@
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ThemeColor, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { Text } from "@earendil-works/pi-tui";
 import type { QuestionnaireResult } from "./component.js";
@@ -16,6 +16,52 @@ import {
 const CUSTOM_CHOICE_LABEL = "✎ Type custom answer...";
 // Avoid partially initialized component exports during sibling ask_user calls.
 let questionnaireModulePromise: Promise<typeof import("./component.js")> | undefined;
+
+export interface AskUserRenderableResult {
+  isError?: boolean;
+  content: Array<{ type: string; text?: string }>;
+  details?: AskUserResultDetails;
+}
+
+/**
+ * Format the settled `ask_user` / `ask_question` transcript result line.
+ * Shared so Antigravity pipe-mode elicitation matches Pi's native `ask_user`
+ * transcript output.
+ */
+export function formatAskUserResultText(
+  result: AskUserRenderableResult,
+  theme: Pick<ExtensionContext["ui"]["theme"], "fg"> | { fg: (color: ThemeColor, text: string) => string }
+): string {
+  if (result.isError) {
+    const errText = result.content[0]?.type === "text" ? result.content[0].text : "Failed to prompt user";
+    return theme.fg("error", `✗ ${errText}`);
+  }
+
+  const details = result.details;
+  const answers = details?.answers || [];
+
+  if (answers.length === 0 && details?.cancelled) {
+    return theme.fg("dim", "↷ Dismissed by user");
+  }
+
+  if (answers.length > 1 || (details?.cancelled && answers.length > 0)) {
+    if (details?.cancelled) {
+      return `${theme.fg("warning", `⚠ Answered ${answers.length} question(s)`)} ${theme.fg("dim", "(dismissed remaining)")}`;
+    }
+    return `${theme.fg("accent", "✔ Answered ")}${theme.fg("success", `${answers.length} questions`)}`;
+  }
+
+  const single = answers[0];
+  const resp = single?.response ?? details?.response ?? "";
+  const shortResponse = resp.length > 70 ? resp.slice(0, 67) + "…" : resp;
+
+  if (single?.isChoice || details?.isChoice) {
+    const tag = single?.isCustom || details?.isCustom ? theme.fg("warning", "[custom] ") : "";
+    return `${theme.fg("accent", "✔ Selected: ")}${tag}${theme.fg("success", `"${shortResponse}"`)}`;
+  }
+
+  return `${theme.fg("accent", "✔ User replied: ")}${theme.fg("success", `"${shortResponse}"`)}`;
+}
 
 /**
  * Creates the unified `ask_user` tool definition.
@@ -482,48 +528,15 @@ export function createAskUserToolDefinition(): ToolDefinition<
       return textComponent;
     },
     renderResult(result, _options, theme, _context) {
-      if (result.isError) {
-        const errText = result.content[0]?.type === "text" ? result.content[0].text : "Failed to prompt user";
-        return new Text(theme.fg("error", `✗ ${errText}`), 0, 0);
-      }
-
-      const details = result.details as AskUserResultDetails | undefined;
-      const answers = details?.answers || [];
-
-      if (answers.length === 0 && details?.cancelled) {
-        return new Text(theme.fg("dim", "↷ Dismissed by user"), 0, 0);
-      }
-
-      if (answers.length > 1 || (details?.cancelled && answers.length > 0)) {
-        if (details?.cancelled) {
-          return new Text(
-            `${theme.fg("warning", `⚠ Answered ${answers.length} question(s)`)} ${theme.fg("dim", "(dismissed remaining)")}`,
-            0,
-            0
-          );
-        }
-        return new Text(
-          `${theme.fg("accent", "✔ Answered ")}${theme.fg("success", `${answers.length} questions`)}`,
-          0,
-          0
-        );
-      }
-
-      const single = answers[0];
-      const resp = single?.response ?? details?.response ?? "";
-      const shortResponse = resp.length > 70 ? resp.slice(0, 67) + "…" : resp;
-
-      if (single?.isChoice || details?.isChoice) {
-        const tag = single?.isCustom || details?.isCustom ? theme.fg("warning", "[custom] ") : "";
-        return new Text(
-          `${theme.fg("accent", "✔ Selected: ")}${tag}${theme.fg("success", `"${shortResponse}"`)}`,
-          0,
-          0
-        );
-      }
-
       return new Text(
-        `${theme.fg("accent", "✔ User replied: ")}${theme.fg("success", `"${shortResponse}"`)}`,
+        formatAskUserResultText(
+          {
+            isError: result.isError,
+            content: result.content as Array<{ type: string; text?: string }>,
+            details: result.details as AskUserResultDetails | undefined,
+          },
+          theme
+        ),
         0,
         0
       );

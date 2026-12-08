@@ -6,6 +6,8 @@
  * ignored rather than rejected so a newer agent does not break us.
  */
 
+import type { AskUserResultDetails } from "../feedback/types.js";
+
 /** A single JSON-RPC envelope on the stdio transport. */
 export interface JsonRpcMessage {
   jsonrpc?: string;
@@ -135,6 +137,8 @@ export interface ToolCallRecord {
   fullOutputPath?: string;
   /** Milliseconds between the call starting and completing. */
   durationMs?: number;
+  /** Captured elicitation outcome for `ask_question` transcript rendering. */
+  askUser?: AskUserResultDetails;
 }
 
 export interface PermissionOption {

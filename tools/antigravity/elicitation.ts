@@ -11,6 +11,7 @@ import { ExtensionSelectorComponent } from "@earendil-works/pi-coding-agent";
 import { QuestionnaireComponent, type QuestionnaireResult } from "../feedback/component.js";
 import {
   validateScalarAnswer,
+  type AskUserResultDetails,
   type QuestionnaireItem,
   type SingleAnswerDetail,
 } from "../feedback/types.js";
@@ -232,6 +233,225 @@ function buildContentFromAnswers(
     }
   }
   return content;
+}
+
+function summarizeFieldAnswer(
+  field: ElicitationField,
+  content: Record<string, unknown>,
+  isSingleQuestion: boolean
+): SingleAnswerDetail {
+  if (field.kind === "single") {
+    const customRaw = field.otherKey ? content[field.otherKey] : undefined;
+    if (typeof customRaw === "string" && customRaw.trim()) {
+      const trimmed = customRaw.trim();
+      return {
+        question: field.label,
+        response: trimmed,
+        isChoice: true,
+        isCustom: true,
+        customText: trimmed,
+        value: trimmed,
+        cancelled: false,
+      };
+    }
+    if (content[field.key] !== undefined) {
+      const rawVal = content[field.key];
+      const match = field.options.find((opt) => opt.value === rawVal);
+      const label = match?.label ?? String(rawVal);
+      const val = match ? match.value : rawVal;
+      const selectedValues =
+        typeof val === "string" || typeof val === "number" || typeof val === "boolean"
+          ? [val]
+          : undefined;
+      return {
+        question: field.label,
+        response: label,
+        isChoice: true,
+        isCustom: false,
+        value: val,
+        selectedValues,
+        cancelled: false,
+      };
+    }
+    return {
+      question: field.label,
+      response: "(skipped)",
+      isChoice: true,
+      isCustom: false,
+      cancelled: true,
+    };
+  }
+
+  if (field.kind === "multi") {
+    const rawFieldValue = content[field.key];
+    const rawValues: unknown[] = Array.isArray(rawFieldValue) ? rawFieldValue : [];
+    const chosen: Array<{ label: string; value: string | number | boolean }> = [];
+    for (const rawVal of rawValues) {
+      const match = field.options.find((opt) => opt.value === rawVal);
+      if (match) {
+        chosen.push({ label: match.label, value: match.value });
+      } else if (typeof rawVal === "string" || typeof rawVal === "number" || typeof rawVal === "boolean") {
+        chosen.push({ label: String(rawVal), value: rawVal });
+      }
+    }
+    const rawOther = field.otherKey ? content[field.otherKey] : undefined;
+    const custom = typeof rawOther === "string" ? rawOther.trim() : "";
+    const labels = chosen.map((c) => c.label);
+    if (custom) labels.push(`Custom: ${custom}`);
+    const selectedValues = chosen.map((c) => c.value);
+    return {
+      question: field.label,
+      response: labels.length > 0 ? labels.join(", ") : "(None selected)",
+      isChoice: true,
+      isMulti: true,
+      isCustom: Boolean(custom),
+      customText: custom || undefined,
+      selectedValues,
+      value: custom ? [...selectedValues, custom] : selectedValues,
+      cancelled: false,
+    };
+  }
+
+  if (field.kind === "boolean") {
+    if (typeof content[field.key] === "boolean") {
+      const boolVal = content[field.key] as boolean;
+      return {
+        question: field.label,
+        response: boolVal ? "Yes" : "No",
+        isChoice: true,
+        value: boolVal,
+        selectedValues: [boolVal],
+        cancelled: false,
+      };
+    }
+    return {
+      question: field.label,
+      response: "(skipped)",
+      isChoice: true,
+      cancelled: true,
+    };
+  }
+
+  if (content[field.key] !== undefined) {
+    const val = content[field.key];
+    return {
+      question: field.label,
+      response: String(val),
+      isChoice: false,
+      isCustom: false,
+      value: val,
+      cancelled: false,
+    };
+  }
+
+  if (isSingleQuestion) {
+    return {
+      question: field.label,
+      response: "(Empty response)",
+      isChoice: false,
+      isCustom: false,
+      cancelled: false,
+    };
+  }
+
+  return {
+    question: field.label,
+    response: "(skipped)",
+    isChoice: false,
+    isCustom: false,
+    cancelled: true,
+  };
+}
+
+/**
+ * Summarize an ACP `elicitation/create` request and its settled response into
+ * `AskUserResultDetails`, matching Pi's native `ask_user` transcript summary.
+ */
+export function summarizeElicitationResponse(
+  request: ElicitationRequest,
+  response: ElicitationResponse
+): AskUserResultDetails {
+  if (response.action !== "accept") {
+    return { answers: [], cancelled: true };
+  }
+
+  if (request.mode === "url" || (!request.requestedSchema && request.url)) {
+    const question = sanitizeToolText(request.message?.trim() || "Antigravity requests an external action.");
+    const answer: SingleAnswerDetail = {
+      question,
+      response: "Yes",
+      isChoice: true,
+      value: true,
+      selectedValues: [true],
+      cancelled: false,
+    };
+    return {
+      question,
+      response: "Yes",
+      isChoice: true,
+      value: true,
+      selectedValues: [true],
+      answers: [answer],
+      cancelled: false,
+    };
+  }
+
+  const fields = parseElicitationFields(request);
+  if (fields.length === 0) {
+    const question = sanitizeToolText(request.message?.trim() || "Antigravity requests confirmation.");
+    const answer: SingleAnswerDetail = {
+      question,
+      response: "Yes",
+      isChoice: true,
+      value: true,
+      selectedValues: [true],
+      cancelled: false,
+    };
+    return {
+      question,
+      response: "Yes",
+      isChoice: true,
+      value: true,
+      selectedValues: [true],
+      answers: [answer],
+      cancelled: false,
+    };
+  }
+
+  const content = response.content ?? {};
+  const isSingleQuestion = fields.length === 1;
+  const answers = fields.map((field) => summarizeFieldAnswer(field, content, isSingleQuestion));
+
+  if (answers.length === 1) {
+    const single = answers[0]!;
+    if (single.cancelled) {
+      return {
+        question: single.question,
+        answers: [],
+        cancelled: true,
+      };
+    }
+    return {
+      question: single.question,
+      response: single.response,
+      isChoice: single.isChoice,
+      isMulti: single.isMulti,
+      isCustom: single.isCustom,
+      value: single.value,
+      selectedValues: single.selectedValues,
+      answers,
+      cancelled: false,
+    };
+  }
+
+  if (answers.every((a) => a.cancelled)) {
+    return { answers: [], cancelled: true };
+  }
+
+  return {
+    answers,
+    cancelled: false,
+  };
 }
 
 async function promptUrlElicitation(

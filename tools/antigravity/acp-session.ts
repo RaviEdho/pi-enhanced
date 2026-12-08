@@ -10,8 +10,10 @@
  */
 
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { AskUserResultDetails } from "../feedback/types.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { AcpClient, AcpError, type AcpSpawnOptions } from "./acp-client.js";
+import { summarizeElicitationResponse } from "./elicitation.js";
 import { normalizeCommandOutput } from "./normalize.js";
 import { getAgyPluginStatus, getScoutMcpEntryPath } from "./plugin-sync.js";
 import type {
@@ -529,6 +531,7 @@ export class Conversation {
       lastTokenAt = now;
     };
     const toolIndex = new Map<string, ToolCallRecord & { startedAt?: number }>();
+    const elicitationResults = new Map<string, AskUserResultDetails>();
     const wallTimeoutMs =
       handlers.timeoutMs !== undefined && handlers.timeoutMs > 0 ? handlers.timeoutMs : 0;
     const idleTimeoutMs =
@@ -601,7 +604,14 @@ export class Conversation {
               ? { path: pendingDiff.path, oldText: pendingDiff.oldText, newText: pendingDiff.newText }
               : undefined,
           };
-          if (update.toolCallId) toolIndex.set(update.toolCallId, entry);
+          if (update.toolCallId) {
+            const buffered = elicitationResults.get(update.toolCallId);
+            if (buffered) {
+              entry.askUser = buffered;
+              elicitationResults.delete(update.toolCallId);
+            }
+            toolIndex.set(update.toolCallId, entry);
+          }
           progress.tools.push(entry);
           emit();
           return;
@@ -630,7 +640,14 @@ export class Conversation {
             startedAt: Date.now(),
           };
           if (!entry) {
-            if (update.toolCallId) toolIndex.set(update.toolCallId, target);
+            if (update.toolCallId) {
+              const buffered = elicitationResults.get(update.toolCallId);
+              if (buffered) {
+                target.askUser = buffered;
+                elicitationResults.delete(update.toolCallId);
+              }
+              toolIndex.set(update.toolCallId, target);
+            }
             progress.tools.push(target);
           }
           if (update.status) target.status = update.status;
@@ -703,14 +720,30 @@ export class Conversation {
     this.client.onRequest("elicitation/create", async (params) => {
       return await runInteraction(async () => {
         const request = (params && typeof params === "object" ? params : {}) as ElicitationRequest;
+        let response: ElicitationResponse;
         if (!handlers.onElicitation) {
-          return { action: "decline" } satisfies ElicitationResponse;
+          response = { action: "decline" };
+        } else {
+          try {
+            response = await handlers.onElicitation(request);
+          } catch {
+            response = { action: "cancel" };
+          }
         }
-        try {
-          return await handlers.onElicitation(request);
-        } catch {
-          return { action: "cancel" } satisfies ElicitationResponse;
+        const details = summarizeElicitationResponse(request, response);
+        const isSettledStatus = (status?: string) => {
+          const lowered = status?.toLowerCase() ?? "";
+          return lowered.includes("complet") || lowered === "failed" || lowered === "cancelled";
+        };
+        const target =
+          (request.toolCallId ? toolIndex.get(request.toolCallId) : undefined) ??
+          [...progress.tools].reverse().find((call) => call.name === "ask_question" && !isSettledStatus(call.status));
+        if (target) {
+          target.askUser = details;
+        } else if (request.toolCallId) {
+          elicitationResults.set(request.toolCallId, details);
         }
+        return response;
       });
     });
 

@@ -29,6 +29,7 @@ import {
   renderDiff,
 } from "@earendil-works/pi-coding-agent";
 import { Spacer, Text, getCapabilities, hyperlink, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { formatAskUserResultText } from "../feedback/tools.js";
 import { activeTui, repaint } from "./live-ui.js";
 import type { PermissionRequest, ToolCallRecord } from "./types.js";
 
@@ -730,6 +731,19 @@ export function formatToolRecordResult(
   theme: Theme,
   options: { keyText?: (id: "app.tools.expand") => string; maxOutputChars?: number } = {}
 ): string {
+  const errorText = call.error ? sanitizeToolText(call.error) : "";
+  if (call.askUser) {
+    const isError = Boolean(call.error) || call.status === "failed";
+    return formatAskUserResultText(
+      {
+        isError,
+        content: errorText ? [{ type: "text", text: errorText }] : [],
+        details: call.askUser,
+      },
+      theme
+    );
+  }
+
   const sections: string[] = [];
   let rawOutput = call.output ? sanitizeToolText(call.output) : "";
   let outputClipped = false;
@@ -737,7 +751,6 @@ export function formatToolRecordResult(
     rawOutput = rawOutput.slice(0, options.maxOutputChars).trimEnd();
     outputClipped = true;
   }
-  const errorText = call.error ? sanitizeToolText(call.error) : "";
 
   if (call.diff?.oldText !== undefined && call.diff?.newText !== undefined) {
     const diffView = formatCallDiff(call.diff, expanded, theme, options.keyText);
