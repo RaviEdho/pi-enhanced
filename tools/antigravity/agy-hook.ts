@@ -27,9 +27,19 @@ function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-function resolveCompressorCliPath(): string {
+function resolveCliPath(relativePath: string): string {
   const here = dirname(realpathSync(fileURLToPath(import.meta.url)));
-  return resolve(here, "../compressor/cli.mjs");
+  return resolve(here, relativePath);
+}
+
+function wrapWithCli(cliPath: string, commandLine: string): PreToolUseOutput {
+  const wrapped = `${shellSingleQuote(process.execPath)} ${shellSingleQuote(cliPath)} -- ${shellSingleQuote(commandLine)}`;
+  return {
+    decision: resolveDecision(),
+    overwrite: {
+      CommandLine: wrapped,
+    },
+  };
 }
 
 function readStdin(): Promise<string> {
@@ -153,7 +163,8 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
     return null;
   }
 
-  // 1. Scout gate: steer standalone shell search commands to Scout MCP tools.
+  // 1. Scout rewrite/gate: intercept standalone shell search commands with Scout CLI
+  // (or steer to Scout MCP on platforms where POSIX shell quoting is unavailable).
   if (
     settings.scoutEnabled &&
     settings.scoutInterceptShell &&
@@ -171,8 +182,17 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
             `Use \`call_mcp_tool\` with ServerName \`${mcpTarget.serverName}\` and ToolName \`${suggested}\` instead ` +
             `(read its schema at \`${mcpTarget.schemaPath}\` first if not yet loaded, and pass \`cwd\` when searching outside the workspace root).`,
         };
+    const scoutCliPath = resolveCliPath("../scout/cli.mjs");
+    if (commandLine.includes(scoutCliPath) || commandLine.includes("tools/scout/cli.mjs")) {
+      return null;
+    }
+
       }
     }
+      if (process.platform !== "win32" && args.IsDaemon !== true) {
+        return wrapWithCli(scoutCliPath, commandLine);
+      }
+
   }
 
   // 2. Compressor rewrite: wrap supported non-daemon commands through cli.mjs.
@@ -183,7 +203,7 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
     process.env.PI_FILTER_DISABLED !== "1" &&
     args.IsDaemon !== true
   ) {
-    const cliPath = resolveCompressorCliPath();
+    const cliPath = resolveCliPath("../compressor/cli.mjs");
     if (commandLine.includes(cliPath) || commandLine.includes("tools/compressor/cli.mjs")) {
       return null;
     }
@@ -191,13 +211,7 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
     const allowGeneric = process.env.PI_COMPRESSOR_AGY_GENERIC === "1";
     const filterMatch = getFilterCommand(commandLine);
     if (filterMatch || allowGeneric) {
-      const wrapped = `${shellSingleQuote(process.execPath)} ${shellSingleQuote(cliPath)} -- ${shellSingleQuote(commandLine)}`;
-      return {
-        decision: resolveDecision(),
-        overwrite: {
-          CommandLine: wrapped,
-        },
-      };
+      return wrapWithCli(cliPath, commandLine);
     }
   }
 

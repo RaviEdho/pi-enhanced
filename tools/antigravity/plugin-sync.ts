@@ -31,6 +31,7 @@ interface NormalizedPluginFeatures {
   scoutEnabled: boolean;
   scoutInterceptShell: boolean;
   compressorEnabled: boolean;
+  needsPreToolUse: boolean;
   needsHooks: boolean;
 }
 
@@ -38,11 +39,13 @@ function normalizeFeatures(features?: AgyPluginFeatures): NormalizedPluginFeatur
   const scoutEnabled = features?.scoutEnabled ?? true;
   const scoutInterceptShell = features?.scoutInterceptShell ?? true;
   const compressorEnabled = features?.compressorEnabled ?? true;
+  const needsPreToolUse = compressorEnabled || (scoutEnabled && scoutInterceptShell);
   return {
     scoutEnabled,
     scoutInterceptShell,
     compressorEnabled,
-    needsHooks: compressorEnabled || (scoutEnabled && scoutInterceptShell),
+    needsPreToolUse,
+    needsHooks: true,
   };
 }
 
@@ -201,7 +204,12 @@ export function installAgyPlugin(options: {
     rmSync(join(targetDir, "rules"), { recursive: true, force: true });
   }
 
-  for (const executable of [paths.hookEntry, paths.mcpEntry, resolve(dirname(paths.mcpEntry), "../compressor/cli.mjs")]) {
+  for (const executable of [
+    paths.hookEntry,
+    paths.mcpEntry,
+    resolve(dirname(paths.mcpEntry), "cli.mjs"),
+    resolve(dirname(paths.mcpEntry), "../compressor/cli.mjs"),
+  ]) {
     if (existsSync(executable)) {
       chmodSync(executable, 0o755);
     }
