@@ -6,7 +6,6 @@ import { disposeScoutIndex, executeParsedSearch, loadFileIndexer } from "./engin
 import { resolveTargetPath } from "./external.js";
 import { FrecencyTracker } from "./frecency.js";
 import { parseSearchCommand } from "./search-command.js";
-import { isScoutMcpConfigured } from "./visibility.js";
 
 const DEFAULT_IDLE_MS = 15 * 60 * 1000;
 
@@ -48,22 +47,16 @@ function formatCursorNoticeForShell(output: string, command: string, warm: boole
 
 export function formatScoutCliOutput(
   command: string,
-  searchType: "find" | "grep",
+  _searchType: "find" | "grep",
   rawOutput: string,
   warm = false,
-  countTotalOnly = false,
-  mcpAvailable = true
+  countTotalOnly = false
 ): string {
   if (countTotalOnly) {
     return rawOutput.trim();
   }
   const body = formatCursorNoticeForShell(rawOutput, command, warm);
-  const details: string[] = [];
-  if (warm) details.push("warm");
-  if (mcpAvailable) {
-    details.push(`tip: use Scout MCP \`${searchType}\` for ${warm ? "pagination" : "warm in-memory index & pagination"}`);
-  }
-  const suffix = details.length > 0 ? ` (${details.join("; ")})` : "";
+  const suffix = warm ? " (warm)" : "";
   const header = `[pi-scout] Intercepted \`${command}\`${suffix}`;
   return `${header}\n${body}`;
 }
@@ -112,11 +105,10 @@ async function handleDaemonRequest(req: ScoutDaemonRequest): Promise<{
     }
     try {
       const res = await executeParsedSearch(parsed, cwd);
-      const mcpAvailable = isScoutMcpConfigured(cwd);
       return {
         response: {
           ok: true,
-          output: formatScoutCliOutput(req.command, parsed.type, res.output, true, parsed.countTotalOnly, mcpAvailable),
+          output: formatScoutCliOutput(req.command, parsed.type, res.output, true, parsed.countTotalOnly),
         },
       };
     } catch {

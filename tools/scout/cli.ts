@@ -6,7 +6,6 @@ import { disposeScoutIndex, executeParsedSearch } from "./engine.js";
 import { resolveTargetPath } from "./external.js";
 import { FrecencyTracker } from "./frecency.js";
 import { parseSearchCommand, type ParsedSearchCommand } from "./search-command.js";
-import { isScoutMcpConfigured } from "./visibility.js";
 
 function parseCliArgs(argv: readonly string[]): { command: string; noShellFallback: boolean } {
   let noShellFallback = false;
@@ -87,8 +86,7 @@ export async function runScoutCliCommand(
       throw new Error(`Directory does not exist: ${parsed.cwd}`);
     }
     const res = await executeParsedSearch(parsed, cwd);
-    const mcpAvailable = isScoutMcpConfigured(cwd);
-    return formatScoutCliOutput(command, parsed.type, res.output, false, parsed.countTotalOnly, mcpAvailable);
+    return formatScoutCliOutput(command, parsed.type, res.output, false, parsed.countTotalOnly);
   } finally {
     FrecencyTracker.saveIfInitialized();
     disposeScoutIndex();

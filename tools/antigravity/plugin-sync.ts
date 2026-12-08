@@ -8,17 +8,14 @@ export type PluginScope = "global" | "workspace";
 export interface PluginPaths {
   pluginSrc: string;
   hookEntry: string;
-  mcpEntry: string;
   globalTargetDir: string;
 }
 
 export interface PluginStatus {
   installed: boolean;
-  mcpInstalled: boolean;
   synced: boolean;
   targetDir: string;
   hookEntry: string;
-  mcpEntry: string;
 }
 
 export interface AgyPluginFeatures {
@@ -54,7 +51,6 @@ function resolvePaths(): PluginPaths {
   return {
     pluginSrc: resolve(here, "plugin"),
     hookEntry: resolve(here, "agy-hook.mjs"),
-    mcpEntry: resolve(here, "../scout/mcp.mjs"),
     globalTargetDir: join(homedir(), ".gemini", "config", "plugins", "pi-enhanced"),
   };
 }
@@ -114,31 +110,6 @@ function buildHooksConfig(hookEntry: string, features?: NormalizedPluginFeatures
   return `${JSON.stringify(config, null, 2)}\n`;
 }
 
-function buildMcpConfig(mcpEntry: string): string {
-  return `${JSON.stringify(
-    {
-      mcpServers: {
-        "pi-scout": {
-          command: process.execPath,
-          args: [mcpEntry],
-        },
-      },
-    },
-    null,
-    2
-  )}\n`;
-}
-
-function hasScoutMcpEntry(mcpPath: string): boolean {
-  if (!existsSync(mcpPath)) return false;
-  try {
-    const parsed = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers?: Record<string, unknown> };
-    return Boolean(parsed?.mcpServers && typeof parsed.mcpServers === "object" && "pi-scout" in parsed.mcpServers);
-  } catch {
-    return false;
-  }
-}
-
 export function getAgyPluginStatus(
   scope: PluginScope = "global",
   workspaceDir = process.cwd(),
@@ -151,17 +122,14 @@ export function getAgyPluginStatus(
   const mcpPath = join(targetDir, "mcp_config.json");
   const rulePath = join(targetDir, "rules", "AGENTS.md");
   const normalized = normalizeFeatures(features);
-  const mcpInstalled = hasScoutMcpEntry(mcpPath);
 
   const installed = existsSync(manifestPath);
   if (!installed) {
     return {
       installed: false,
-      mcpInstalled,
       synced: false,
       targetDir,
       hookEntry: paths.hookEntry,
-      mcpEntry: paths.mcpEntry,
     };
   }
 
@@ -171,29 +139,24 @@ export function getAgyPluginStatus(
     const hooksMatches = normalized.needsHooks
       ? existsSync(hooksPath) && readFileSync(hooksPath, "utf8") === buildHooksConfig(paths.hookEntry, normalized)
       : !existsSync(hooksPath);
-    const mcpMatches = normalized.scoutEnabled
-      ? existsSync(mcpPath) && readFileSync(mcpPath, "utf8") === buildMcpConfig(paths.mcpEntry)
-      : !existsSync(mcpPath);
-    const ruleMatches = normalized.scoutEnabled
+    const mcpRemoved = !existsSync(mcpPath);
+    const ruleActive = normalized.scoutEnabled && normalized.scoutInterceptShell;
+    const ruleMatches = ruleActive
       ? existsSync(rulePath) &&
         readFileSync(rulePath, "utf8") === readFileSync(join(paths.pluginSrc, "rules", "AGENTS.md"), "utf8")
       : !existsSync(rulePath);
     return {
       installed: true,
-      mcpInstalled,
-      synced: hooksMatches && mcpMatches && ruleMatches && manifestMatches,
+      synced: hooksMatches && mcpRemoved && ruleMatches && manifestMatches,
       targetDir,
       hookEntry: paths.hookEntry,
-      mcpEntry: paths.mcpEntry,
     };
   } catch {
     return {
       installed: true,
-      mcpInstalled,
       synced: false,
       targetDir,
       hookEntry: paths.hookEntry,
-      mcpEntry: paths.mcpEntry,
     };
   }
 }
@@ -221,19 +184,17 @@ export function installAgyPlugin(options: {
     rmSync(hooksPath, { force: true });
   }
 
-  const mcpPath = join(targetDir, "mcp_config.json");
-  if (normalized.scoutEnabled) {
-    writeFileSync(mcpPath, buildMcpConfig(paths.mcpEntry), "utf8");
-  } else {
-    rmSync(mcpPath, { force: true });
+  // Scout MCP is retired in favor of the warm Scout daemon + hook interception.
+  rmSync(join(targetDir, "mcp_config.json"), { force: true });
+  if (!normalized.scoutEnabled || !normalized.scoutInterceptShell) {
     rmSync(join(targetDir, "rules"), { recursive: true, force: true });
   }
 
   for (const executable of [
     paths.hookEntry,
-    paths.mcpEntry,
-    resolve(dirname(paths.mcpEntry), "cli.mjs"),
-    resolve(dirname(paths.mcpEntry), "../compressor/cli.mjs"),
+    resolve(dirname(paths.hookEntry), "../scout/cli.mjs"),
+    resolve(dirname(paths.hookEntry), "../scout/daemon.mjs"),
+    resolve(dirname(paths.hookEntry), "../compressor/cli.mjs"),
   ]) {
     if (existsSync(executable)) {
       chmodSync(executable, 0o755);
@@ -267,9 +228,4 @@ export function syncGlobalAgyPlugin(enabled: boolean, features?: AgyPluginFeatur
   if (status.installed) {
     uninstallAgyPlugin({ scope: "global" });
   }
-}
-
-export function getScoutMcpEntryPath(): string | undefined {
-  const { mcpEntry } = resolvePaths();
-  return existsSync(mcpEntry) ? mcpEntry : undefined;
 }

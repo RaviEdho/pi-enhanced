@@ -18,7 +18,6 @@ import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { AcpClient, AcpError, type AcpSpawnOptions } from "./acp-client.js";
 import { summarizeElicitationResponse } from "./elicitation.js";
 import { normalizeCommandOutput, normalizeSearchWebOutput } from "./normalize.js";
-import { getAgyPluginStatus, getScoutMcpEntryPath } from "./plugin-sync.js";
 import type {
   AgyExecutionMode,
   AntigravityProgress,
@@ -44,20 +43,6 @@ export interface ConversationConfig {
 
 const INITIALIZE_TIMEOUT_MS = 30_000;
 
-interface AcpMcpServerSpec {
-  name: string;
-  command: string;
-  args: string[];
-  env: Array<{ name: string; value: string }>;
-}
-
-function hasInstalledScoutPlugin(cwd?: string): boolean {
-  return (
-    getAgyPluginStatus("global").mcpInstalled ||
-    Boolean(cwd && getAgyPluginStatus("workspace", cwd).mcpInstalled)
-  );
-}
-
 function buildAcpSpawnOptions(cwd?: string): AcpSpawnOptions {
   const env: NodeJS.ProcessEnv = {};
   if (cwd) {
@@ -69,17 +54,6 @@ function buildAcpSpawnOptions(cwd?: string): AcpSpawnOptions {
     env.PI_AGY_TOOL_OUTPUT_DIR = toolOutputDir;
   } catch {
     toolOutputDir = undefined;
-  }
-  try {
-    const store = EnhancedSettingsStore.getInstance();
-    const syncPlugin = store.get("antigravity.syncPlugin");
-    const scoutEnabled = store.get("scout.enabled");
-    const hasWorkspaceScout = Boolean(cwd && getAgyPluginStatus("workspace", cwd).mcpInstalled);
-    if (scoutEnabled && (syncPlugin || hasWorkspaceScout)) {
-      env.PI_SCOUT_MCP_SERVER = hasInstalledScoutPlugin(cwd) ? "pi-enhanced_pi-scout" : "pi-scout";
-    }
-  } catch {
-    // Ignore settings lookup errors when preparing child env.
   }
   return {
     cwd,
@@ -172,34 +146,6 @@ function readTranscriptSearchOutput(
     // Best-effort fallback only.
   }
   return undefined;
-}
-
-/**
- * Attach `pi-scout` over ACP when Antigravity plugin sync and Scout are enabled
- * and no plugin already provides it for the target scope, avoiding duplicate indexers.
- */
-function resolveAcpMcpServers(cwd?: string): AcpMcpServerSpec[] {
-  try {
-    const store = EnhancedSettingsStore.getInstance();
-    if (!store.get("antigravity.syncPlugin") || !store.get("scout.enabled")) {
-      return [];
-    }
-    if (hasInstalledScoutPlugin(cwd)) {
-      return [];
-    }
-    const mcpEntry = getScoutMcpEntryPath();
-    if (!mcpEntry) return [];
-    return [
-      {
-        name: "pi-scout",
-        command: process.execPath,
-        args: cwd ? [mcpEntry, "--cwd", cwd] : [mcpEntry],
-        env: cwd ? [{ name: "PI_SCOUT_CWD", value: cwd }] : [],
-      },
-    ];
-  } catch {
-    return [];
-  }
 }
 
 /**
@@ -485,7 +431,7 @@ export class Conversation {
   ): Promise<Conversation> {
     const result = await client.request<SessionNewResult>(
       "session/new",
-      { cwd, mcpServers: resolveAcpMcpServers(cwd) },
+      { cwd, mcpServers: [] },
       HANDSHAKE_TIMEOUT_MS
     );
     if (!result.sessionId) throw new AcpError("Antigravity agent did not return a session id");
@@ -515,7 +461,7 @@ export class Conversation {
     // History replay is never wanted here, because Pi already renders its own
     // transcript on `pi -r`. Wire a discarding handler for the whole attach and
     // use it explicitly for `session/load`, which does replay.
-    const mcpServers = resolveAcpMcpServers(cwd);
+    const mcpServers: unknown[] = [];
     const result = await withDiscardedUpdates(client, async () => {
       try {
         return await client.request<SessionNewResult>(
@@ -564,7 +510,7 @@ export class Conversation {
       async () =>
         await client.request<SessionNewResult>(
           "session/fork",
-          { sessionId, cwd, mcpServers: resolveAcpMcpServers(cwd) },
+          { sessionId, cwd, mcpServers: [] },
           HANDSHAKE_TIMEOUT_MS
         )
     );

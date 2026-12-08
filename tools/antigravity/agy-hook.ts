@@ -140,47 +140,6 @@ function isWorkspacePluginRoot(cwd?: string): boolean {
   }
 }
 
-function hasScoutMcpConfig(mcpPath: string): boolean {
-  if (!existsSync(mcpPath)) return false;
-  try {
-    const parsed = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers?: Record<string, unknown> };
-    return Boolean(parsed?.mcpServers && typeof parsed.mcpServers === "object" && "pi-scout" in parsed.mcpServers);
-  } catch {
-    return false;
-  }
-}
-
-function hasInstalledScoutPlugin(cwd?: string): boolean {
-  const globalMcp = join(homedir(), ".gemini", "config", "plugins", "pi-enhanced", "mcp_config.json");
-  if (hasScoutMcpConfig(globalMcp)) return true;
-  if (cwd) {
-    const workspaceMcp = join(resolve(cwd), ".agents", "plugins", "pi-enhanced", "mcp_config.json");
-    if (hasScoutMcpConfig(workspaceMcp)) return true;
-  }
-  return false;
-}
-
-function resolveScoutMcpTarget(
-  tool: "find" | "grep",
-  cwd?: string
-): { serverName: string; schemaPath: string } | null {
-  const mcpRoot = join(homedir(), ".gemini", "antigravity-cli", "mcp");
-  const preferred = process.env.PI_SCOUT_MCP_SERVER?.trim();
-  const candidates = preferred
-    ? [preferred]
-    : hasInstalledScoutPlugin(cwd)
-      ? ["pi-enhanced_pi-scout", "pi-scout"]
-      : ["pi-scout", "pi-enhanced_pi-scout"];
-
-  for (const serverName of candidates) {
-    const schemaPath = join(mcpRoot, serverName, `${tool}.json`);
-    if (existsSync(schemaPath)) {
-      return { serverName, schemaPath };
-    }
-  }
-  return null;
-}
-
 export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput | null {
   const toolName = payload.toolCall?.name;
   if (toolName !== "run_command") {
@@ -202,11 +161,11 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
     return null;
   }
 
-  // 1. Scout rewrite/gate: intercept standalone shell search commands with Scout CLI
-  // (or steer to Scout MCP on platforms where POSIX shell quoting is unavailable).
+  // 1. Scout rewrite: intercept non-daemon shell search commands with Scout CLI.
   if (
     settings.scoutEnabled &&
     settings.scoutInterceptShell &&
+    args.IsDaemon !== true &&
     process.env.PI_SCOUT_AGY_DISABLED !== "1"
   ) {
     const scoutCliPath = resolveCliPath("../scout/cli.mjs");
@@ -216,25 +175,11 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
 
     const parsedSearch = parseSearchCommand(commandLine);
     if (parsedSearch) {
-      if (args.IsDaemon !== true) {
-        const decision = resolveScoutDecision();
-        return wrapWithCli(scoutCliPath, commandLine, {
-          decision,
-          noShellFallback: decision === "allow",
-        });
-      }
-
-      const suggested = parsedSearch.type === "grep" ? "grep" : "find";
-      const mcpTarget = resolveScoutMcpTarget(suggested, payload.cwd);
-      if (mcpTarget) {
-        return {
-          decision: "deny",
-          reason:
-            `Shell search command blocked by pi-enhanced Scout hook. ` +
-            `Use \`call_mcp_tool\` with ServerName \`${mcpTarget.serverName}\` and ToolName \`${suggested}\` instead ` +
-            `(read its schema at \`${mcpTarget.schemaPath}\` first if not yet loaded, and pass \`cwd\` when searching outside the workspace root).`,
-        };
-      }
+      const decision = resolveScoutDecision();
+      return wrapWithCli(scoutCliPath, commandLine, {
+        decision,
+        noShellFallback: decision === "allow",
+      });
     }
   }
 
