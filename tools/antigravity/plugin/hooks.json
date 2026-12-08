@@ -12,5 +12,31 @@
         ]
       }
     ]
+  },
+  "pi-enhanced-search-web": {
+    "PostToolUse": [
+      {
+        "matcher": "search_web",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../agy-hook.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "search_web",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../agy-hook.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
   }
 }

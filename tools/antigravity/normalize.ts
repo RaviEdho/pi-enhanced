@@ -1,3 +1,6 @@
+import { formatSearchResponseForLLM } from "../web/formatter.js";
+import type { SearchSource } from "../web/types.js";
+
 /**
  * Normalise Antigravity command output.
  *
@@ -95,4 +98,65 @@ export function normalizeCommandOutput(raw: string | undefined): NormalizedComma
   body = body.replace(/\s+$/, "");
 
   return { output: body, exitCode, timedOut, truncated, fullOutputPath };
+}
+
+const SEARCH_TIMESTAMPS = /^(?:Created At|Completed At):[^\n]*\n+/gim;
+const SEARCH_PREAMBLE = /^The search for .* returned the following summary:\s*\n+/i;
+const SEARCH_REDIRECT_NOTE = /\n*Note:\s*Source URLs are HTTP redirects;[^\n]*$/i;
+const SEARCH_SOURCES_SECTION = /(?:^|\n)Sources:\s*\n([\s\S]*)$/i;
+const MARKDOWN_SOURCE_LINE = /^\[\d+\]\s+\[(.+)\]\((https?:\/\/[^\s)]+)\)\s*$/;
+const URL_SOURCE_LINE = /^\[\d+\]\s+(https?:\/\/\S+)\s*$/;
+const LABELED_SOURCE_LINE = /^\[\d+\]\s+(.+?)\s+-\s+(https?:\/\/\S+)\s*$/;
+
+function parseSearchSources(block: string): SearchSource[] {
+  const sources: SearchSource[] = [];
+  for (const rawLine of block.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const md = MARKDOWN_SOURCE_LINE.exec(line);
+    if (md?.[1] && md[2]) {
+      sources.push({ title: md[1].trim(), url: md[2] });
+      continue;
+    }
+    const labeled = LABELED_SOURCE_LINE.exec(line);
+    if (labeled?.[1] && labeled[2]) {
+      sources.push({ title: labeled[1].trim(), url: labeled[2] });
+      continue;
+    }
+    const plain = URL_SOURCE_LINE.exec(line);
+    if (plain?.[1]) {
+      sources.push({ title: plain[1], url: plain[1] });
+    }
+  }
+  return sources;
+}
+
+/**
+ * Convert `agy`'s `search_web` summary into Pi's `web_search` transcript shape
+ * (`formatSearchResponseForLLM`), stripping Antigravity's wrapper preamble
+ * and redirect notice.
+ */
+export function normalizeSearchWebOutput(raw: string | undefined, query?: string): string {
+  if (!raw || !raw.trim()) return "";
+  let text = raw.replace(/\r\n?/g, "\n").trim();
+  text = text.replace(SEARCH_TIMESTAMPS, "").trim();
+  text = text.replace(SEARCH_PREAMBLE, "").trim();
+  text = text.replace(SEARCH_REDIRECT_NOTE, "").trim();
+  if (!text) return "";
+
+  const sourcesMatch = SEARCH_SOURCES_SECTION.exec(text);
+  if (sourcesMatch?.[1]) {
+    const sources = parseSearchSources(sourcesMatch[1]);
+    if (sources.length > 0) {
+      const answer = text.slice(0, sourcesMatch.index).trim();
+      return formatSearchResponseForLLM({
+        provider: "none",
+        query: query ?? "",
+        answer: answer || undefined,
+        sources,
+      });
+    }
+  }
+
+  return text;
 }

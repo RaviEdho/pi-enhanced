@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,18 @@ import { parseSearchCommand } from "../scout/search-command.js";
 interface PreToolUseInput {
   hookEventName?: string;
   cwd?: string;
+  toolCall?: {
+    id?: string;
+    name?: string;
+    args?: Record<string, unknown>;
+  };
+}
+
+interface PostToolUseInput {
+  hookEventName?: string;
+  conversationId?: string;
+  result?: unknown;
+  error?: unknown;
   toolCall?: {
     id?: string;
     name?: string;
@@ -218,6 +230,38 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
   return null;
 }
 
+export function handlePostToolUse(payload: PostToolUseInput): boolean {
+  const outputDir = process.env.PI_AGY_TOOL_OUTPUT_DIR?.trim();
+  const toolCallId = payload.toolCall?.id?.trim();
+  if (!outputDir || !toolCallId) {
+    return false;
+  }
+
+  const result = typeof payload.result === "string" ? payload.result : "";
+  const error = typeof payload.error === "string" ? payload.error : "";
+  const safeId = toolCallId.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const targetPath = join(outputDir, `${safeId}.json`);
+  const tmpPath = join(outputDir, `.${safeId}.${process.pid}.tmp`);
+
+  try {
+    mkdirSync(outputDir, { recursive: true });
+    writeFileSync(
+      tmpPath,
+      JSON.stringify({
+        id: toolCallId,
+        name: payload.toolCall?.name,
+        result,
+        error,
+      }),
+      "utf8"
+    );
+    renameSync(tmpPath, targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function main(): Promise<void> {
   const raw = (await readStdin()).trim();
   if (!raw) {
@@ -225,7 +269,13 @@ export async function main(): Promise<void> {
     return;
   }
 
-  const payload = JSON.parse(raw) as PreToolUseInput;
+  const payload = JSON.parse(raw) as PreToolUseInput & PostToolUseInput;
+  if (payload.hookEventName === "PostToolUse" || payload.hookEventName === "PostToolUseFailure") {
+    handlePostToolUse(payload);
+    process.stdout.write("{}\n");
+    return;
+  }
+
   const output = evaluatePreToolUse(payload) ?? { decision: resolveDecision() };
   process.stdout.write(`${JSON.stringify(output)}\n`);
 }

@@ -9,12 +9,15 @@
  *  - `Conversation`: a long-lived multi-turn session (pipe mode)
  */
 
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { AskUserResultDetails } from "../feedback/types.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { AcpClient, AcpError, type AcpSpawnOptions } from "./acp-client.js";
 import { summarizeElicitationResponse } from "./elicitation.js";
-import { normalizeCommandOutput } from "./normalize.js";
+import { normalizeCommandOutput, normalizeSearchWebOutput } from "./normalize.js";
 import { getAgyPluginStatus, getScoutMcpEntryPath } from "./plugin-sync.js";
 import type {
   AgyExecutionMode,
@@ -60,6 +63,13 @@ function buildAcpSpawnOptions(cwd?: string): AcpSpawnOptions {
   if (cwd) {
     env.PI_SCOUT_CWD = cwd;
   }
+  let toolOutputDir: string | undefined;
+  try {
+    toolOutputDir = mkdtempSync(join(tmpdir(), "pi-agy-tools-"));
+    env.PI_AGY_TOOL_OUTPUT_DIR = toolOutputDir;
+  } catch {
+    toolOutputDir = undefined;
+  }
   try {
     const store = EnhancedSettingsStore.getInstance();
     const syncPlugin = store.get("antigravity.syncPlugin");
@@ -74,7 +84,94 @@ function buildAcpSpawnOptions(cwd?: string): AcpSpawnOptions {
   return {
     cwd,
     env: Object.keys(env).length > 0 ? env : undefined,
+    toolOutputDir,
+    onClose: toolOutputDir
+      ? () => {
+          rmSync(toolOutputDir, { recursive: true, force: true });
+        }
+      : undefined,
   };
+}
+
+function consumeSpooledToolOutput(
+  toolOutputDir: string | undefined,
+  toolCallId: string | undefined
+): { result?: string; error?: string } | undefined {
+  if (!toolOutputDir || !toolCallId) return undefined;
+  const safeId = toolCallId.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const filePath = join(toolOutputDir, `${safeId}.json`);
+  if (!existsSync(filePath)) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as { result?: unknown; error?: unknown };
+    return {
+      result: typeof parsed.result === "string" ? parsed.result : undefined,
+      error: typeof parsed.error === "string" && parsed.error.trim() ? parsed.error : undefined,
+    };
+  } catch {
+    return undefined;
+  } finally {
+    try {
+      unlinkSync(filePath);
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+}
+
+function readTranscriptSearchOutput(
+  sessionId: string | undefined,
+  query: string | undefined,
+  consumedSteps: Set<number>
+): string | undefined {
+  if (!sessionId) return undefined;
+  const transcriptPath = join(
+    homedir(),
+    ".gemini",
+    "antigravity-cli",
+    "brain",
+    sessionId,
+    ".system_generated",
+    "logs",
+    "transcript_full.jsonl"
+  );
+  if (!existsSync(transcriptPath)) return undefined;
+  try {
+    const raw = readFileSync(transcriptPath, "utf8").trim();
+    if (!raw) return undefined;
+    const lines = raw.split("\n");
+    const expectedPrefix = query ? `The search for "${query}" returned the following summary:` : undefined;
+    let fallbackContent: { stepIndex: number; content: string } | undefined;
+
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i]?.trim();
+      if (!line) continue;
+      let step: { step_index?: unknown; type?: unknown; content?: unknown };
+      try {
+        step = JSON.parse(line) as { step_index?: unknown; type?: unknown; content?: unknown };
+      } catch {
+        continue;
+      }
+      if (step.type === "USER_INPUT") break;
+      if (step.type !== "GENERIC" || typeof step.content !== "string") continue;
+      const stepIndex = typeof step.step_index === "number" ? step.step_index : i;
+      if (consumedSteps.has(stepIndex)) continue;
+      const body = step.content.replace(/^(?:Created At|Completed At):[^\n]*\n+/gim, "").trim();
+      if (!/^The search for .* returned the following summary:/i.test(body)) continue;
+      if (expectedPrefix && body.startsWith(expectedPrefix)) {
+        consumedSteps.add(stepIndex);
+        return step.content;
+      }
+      fallbackContent ??= { stepIndex, content: step.content };
+    }
+
+    if (!expectedPrefix && fallbackContent) {
+      consumedSteps.add(fallbackContent.stepIndex);
+      return fallbackContent.content;
+    }
+  } catch {
+    // Best-effort fallback only.
+  }
+  return undefined;
 }
 
 /**
@@ -532,6 +629,7 @@ export class Conversation {
     };
     const toolIndex = new Map<string, ToolCallRecord & { startedAt?: number }>();
     const elicitationResults = new Map<string, AskUserResultDetails>();
+    const consumedTranscriptSteps = new Set<number>();
     const wallTimeoutMs =
       handlers.timeoutMs !== undefined && handlers.timeoutMs > 0 ? handlers.timeoutMs : 0;
     const idleTimeoutMs =
@@ -618,24 +716,73 @@ export class Conversation {
         }
         case "tool_call_update": {
           const entry = update.toolCallId ? toolIndex.get(update.toolCallId) : undefined;
+          const toolName = update.name ?? entry?.name ?? "tool";
+          const toolKind = update.kind ?? entry?.kind;
+          const isCommandTool = toolName === "run_command" || toolKind === "execute";
+          const isSearchTool = toolName === "search_web" || toolKind === "search";
           const rawOutput = update.rawOutput?.output;
+          const settledStatus =
+            typeof update.status === "string" &&
+            (update.status.toLowerCase().includes("complet") ||
+              update.status === "failed" ||
+              update.status === "cancelled");
+
+          let spooledError: string | undefined;
+          let searchRawOutput = rawOutput;
+          if (isSearchTool && !searchRawOutput?.trim() && settledStatus) {
+            const spooled = consumeSpooledToolOutput(this.client.toolOutputDir, update.toolCallId);
+            if (spooled) {
+              searchRawOutput = spooled.result;
+              spooledError = spooled.error;
+            } else if (!entry?.output) {
+              const args = update.args ?? entry?.args;
+              const queryArg =
+                typeof args?.query === "string"
+                  ? args.query
+                  : typeof args?.Query === "string"
+                    ? args.Query
+                    : undefined;
+              searchRawOutput = readTranscriptSearchOutput(
+                this.sessionId,
+                queryArg,
+                consumedTranscriptSteps
+              );
+            }
+          }
+
           // run_command returns an envelope, not raw stdout. `exit_code` is the
           // snake_case field the agent actually sends.
-          const normalized =
-            update.name === "run_command" || update.kind === "execute"
-              ? normalizeCommandOutput(rawOutput)
+          // search_web omits rawOutput over ACP, so normalize the hook/transcript
+          // summary into Pi's web_search format when present.
+          const normalized = isCommandTool
+            ? normalizeCommandOutput(rawOutput)
+            : isSearchTool
+              ? {
+                  output: normalizeSearchWebOutput(
+                    searchRawOutput,
+                    typeof (update.args ?? entry?.args)?.query === "string"
+                      ? ((update.args ?? entry?.args)?.query as string)
+                      : undefined
+                  ),
+                }
               : { output: rawOutput ?? "" };
           const output = normalized.output;
           const exitCode = update.rawOutput?.exit_code ?? update.rawOutput?.exitCode;
           const diff = diffPart(update.content) ?? update.diffContent?.find((part) => part.type === "diff");
-          if (output === undefined && diff === undefined && update.error === undefined && entry === undefined) {
+          if (
+            output === undefined &&
+            diff === undefined &&
+            update.error === undefined &&
+            spooledError === undefined &&
+            entry === undefined
+          ) {
             return;
           }
           const target: ToolCallRecord & { startedAt?: number } = entry ?? {
             id: update.toolCallId,
-            name: update.name ?? "tool",
+            name: toolName,
             title: update.title ?? "",
-            kind: update.kind,
+            kind: toolKind,
             args: update.args,
             startedAt: Date.now(),
           };
@@ -651,16 +798,19 @@ export class Conversation {
             progress.tools.push(target);
           }
           if (update.status) target.status = update.status;
-          if (output !== undefined) target.output = output;
+          if (output !== undefined && (output !== "" || target.output === undefined)) {
+            target.output = output;
+          }
           if (typeof exitCode === "number") target.exitCode = exitCode;
           else if ("exitCode" in normalized && typeof normalized.exitCode === "number") {
             target.exitCode = normalized.exitCode;
           }
-          if (normalized.truncated) {
+          if ("truncated" in normalized && normalized.truncated) {
             target.truncated = true;
             target.fullOutputPath = normalized.fullOutputPath;
           }
           if (update.error?.message) target.error = update.error.message;
+          else if (spooledError) target.error = spooledError;
           if (diff) {
             target.diff = {
               path: diff.path,

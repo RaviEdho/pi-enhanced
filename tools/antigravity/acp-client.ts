@@ -24,6 +24,10 @@ export interface AcpSpawnOptions {
   cwd?: string;
   /** Extra environment variables merged onto `process.env`. */
   env?: NodeJS.ProcessEnv;
+  /** Temporary directory where `agy` hooks spool tool outputs missing from ACP updates. */
+  toolOutputDir?: string;
+  /** Cleanup callback invoked when the ACP client closes or exits. */
+  onClose?: () => void;
 }
 
 /** Max delay accepted cleanly by Node `setTimeout` (signed 32-bit int). */
@@ -66,8 +70,15 @@ export class AcpClient {
   private readonly requestHandlers = new Map<string, RequestHandler>();
   private activeServerRequests = 0;
   private disposed = false;
+  readonly toolOutputDir?: string;
+  private onClose?: () => void;
 
-  private constructor(private readonly child: ChildProcessWithoutNullStreams) {
+  private constructor(
+    private readonly child: ChildProcessWithoutNullStreams,
+    options?: AcpSpawnOptions
+  ) {
+    this.toolOutputDir = options?.toolOutputDir;
+    this.onClose = options?.onClose;
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => this.onData(chunk));
     child.stderr.setEncoding("utf8");
@@ -84,7 +95,7 @@ export class AcpClient {
       env: options?.env ? { ...process.env, ...options.env } : undefined,
       stdio: ["pipe", "pipe", "pipe"],
     });
-    return new AcpClient(child);
+    return new AcpClient(child, options);
   }
 
   /** Register a notification handler, replacing any previous one. */
@@ -196,6 +207,7 @@ export class AcpClient {
     } catch {
       // ignore
     }
+    this.runCleanup();
   }
 
   private write(message: JsonRpcMessage): void {
@@ -277,6 +289,18 @@ export class AcpClient {
   private onExit(): void {
     this.disposed = true;
     this.failAll(new Error("Antigravity agent process exited"));
+    this.runCleanup();
+  }
+
+  private runCleanup(): void {
+    const cleanup = this.onClose;
+    this.onClose = undefined;
+    if (!cleanup) return;
+    try {
+      cleanup();
+    } catch {
+      // ignore cleanup errors
+    }
   }
 
   private beginServerRequest(): void {

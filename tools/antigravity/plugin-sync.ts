@@ -66,27 +66,52 @@ export function resolvePluginTargetDir(scope: PluginScope, workspaceDir = proces
     : join(resolve(workspaceDir), ".agents", "plugins", "pi-enhanced");
 }
 
-function buildHooksConfig(hookEntry: string): string {
-  return `${JSON.stringify(
-    {
-      "pi-enhanced-run-command": {
-        PreToolUse: [
+function buildHooksConfig(hookEntry: string, features?: NormalizedPluginFeatures): string {
+  const hookCommand = `${JSON.stringify(process.execPath)} ${JSON.stringify(hookEntry)}`;
+  const config: Record<string, unknown> = {};
+  if (!features || features.needsPreToolUse) {
+    config["pi-enhanced-run-command"] = {
+      PreToolUse: [
+        {
+          matcher: "run_command",
+          hooks: [
+            {
+              type: "command",
+              command: hookCommand,
+              timeout: 10,
+            },
+          ],
+        },
+      ],
+    };
+  }
+  config["pi-enhanced-search-web"] = {
+    PostToolUse: [
+      {
+        matcher: "search_web",
+        hooks: [
           {
-            matcher: "run_command",
-            hooks: [
-              {
-                type: "command",
-                command: `${JSON.stringify(process.execPath)} ${JSON.stringify(hookEntry)}`,
-                timeout: 10,
-              },
-            ],
+            type: "command",
+            command: hookCommand,
+            timeout: 10,
           },
         ],
       },
-    },
-    null,
-    2
-  )}\n`;
+    ],
+    PostToolUseFailure: [
+      {
+        matcher: "search_web",
+        hooks: [
+          {
+            type: "command",
+            command: hookCommand,
+            timeout: 10,
+          },
+        ],
+      },
+    ],
+  };
+  return `${JSON.stringify(config, null, 2)}\n`;
 }
 
 function buildMcpConfig(mcpEntry: string): string {
@@ -144,7 +169,7 @@ export function getAgyPluginStatus(
     const manifestMatches =
       readFileSync(manifestPath, "utf8") === readFileSync(join(paths.pluginSrc, "plugin.json"), "utf8");
     const hooksMatches = normalized.needsHooks
-      ? existsSync(hooksPath) && readFileSync(hooksPath, "utf8") === buildHooksConfig(paths.hookEntry)
+      ? existsSync(hooksPath) && readFileSync(hooksPath, "utf8") === buildHooksConfig(paths.hookEntry, normalized)
       : !existsSync(hooksPath);
     const mcpMatches = normalized.scoutEnabled
       ? existsSync(mcpPath) && readFileSync(mcpPath, "utf8") === buildMcpConfig(paths.mcpEntry)
@@ -191,7 +216,7 @@ export function installAgyPlugin(options: {
 
   const hooksPath = join(targetDir, "hooks.json");
   if (normalized.needsHooks) {
-    writeFileSync(hooksPath, buildHooksConfig(paths.hookEntry), "utf8");
+    writeFileSync(hooksPath, buildHooksConfig(paths.hookEntry, normalized), "utf8");
   } else {
     rmSync(hooksPath, { force: true });
   }
