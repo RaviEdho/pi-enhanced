@@ -2,7 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseQueryConstraints } from "./matcher.js";
 import type { ParsedSearchCommand } from "./search-command.js";
-import type { FindResultItem } from "./types.js";
+import type { FileCountItem, FindResultItem, GrepOutputMode, SearchMatch } from "./types.js";
 
 export const PAGE_SIZE_FIND = 30;
 export const PAGE_SIZE_GREP = 35;
@@ -16,6 +16,7 @@ export interface FindParams {
   type?: "file" | "directory";
   depth?: number;
   limit?: number;
+  offset?: number;
   cursor?: string;
 }
 
@@ -30,7 +31,10 @@ export interface GrepParams {
   literal?: boolean;
   context?: number;
   limit?: number;
+  offset?: number;
   cursor?: string;
+  outputMode?: GrepOutputMode;
+  countTotalOnly?: boolean;
 }
 
 let loadedIndexer: typeof import("./indexer.js") | undefined;
@@ -127,7 +131,7 @@ export async function executeFind(params: FindParams, cwd: string): Promise<{ ou
   const resolvedPaths = rawPaths.map((p) => resolveTargetPath(p, cwd));
   const targetPath = resolvedPaths[0];
   const limit = params.limit ?? search.limit ?? PAGE_SIZE_FIND;
-  const offset = previous?.nextOffset ?? 0;
+  const offset = previous?.nextOffset ?? params.offset ?? 0;
   const options = {
     path: targetPath,
     paths: resolvedPaths.length > 1 ? resolvedPaths : undefined,
@@ -177,12 +181,17 @@ export async function executeGrep(
   cwd: string
 ): Promise<{ output: string; details: any }> {
   const [modules, { FileIndexer }] = await Promise.all([loadScoutModules(), loadFileIndexer()]);
-  const [{ CursorStore }, { externalGrep, externalMultiGrep }, { formatGrepOutput }, { FrecencyTracker }] = modules;
+  const [
+    { CursorStore },
+    { externalGrep, externalMultiGrep },
+    { formatGrepOutput, formatGrepFilesOutput, formatGrepCountsOutput },
+    { FrecencyTracker },
+  ] = modules;
   const cursorStore = CursorStore.getInstance();
 
   let pattern = params.pattern;
   let patterns = params.patterns ? [...params.patterns] : undefined;
-  let offset = 0;
+  let offset = params.offset ?? 0;
   let limit = params.limit ?? PAGE_SIZE_GREP;
   let targetPath = params.path;
   let targetPaths = params.paths ? [...params.paths] : undefined;
@@ -191,6 +200,7 @@ export async function executeGrep(
   let ignoreCase = params.ignoreCase;
   let literal = params.literal;
   let context = params.context;
+  let outputMode: GrepOutputMode = params.outputMode ?? "matches";
 
   if (params.cursor) {
     const stored = cursorStore.get(params.cursor);
@@ -208,6 +218,7 @@ export async function executeGrep(
       ignoreCase = ignoreCase ?? stored.options?.ignoreCase;
       literal = literal ?? stored.options?.literal;
       context = context ?? stored.options?.context;
+      outputMode = stored.options?.outputMode ?? outputMode;
       if (params.limit === undefined && typeof stored.options?.limit === "number") {
         limit = stored.options.limit;
       }
@@ -235,134 +246,11 @@ export async function executeGrep(
 
   const effectivePaths = targetPaths?.length ? targetPaths : targetPath ? [targetPath] : [];
   const isExternal = effectivePaths.some((p) => shouldDelegateToExternal(p, cwd));
-
-  // Handle multi-pattern search when multiple patterns are present
-  if (patterns && patterns.length > 1) {
-    if (isExternal) {
-      const { matches, totalMatched } = await externalMultiGrep(
-        patterns,
-        {
-          path: targetPath,
-          paths: targetPaths,
-          glob,
-          globs,
-          ignoreCase,
-          context,
-          limit,
-          offset,
-        },
-        cwd
-      );
-
-      let nextCursor: string | undefined;
-      if (offset + matches.length < totalMatched) {
-        nextCursor = cursorStore.store("grep", patterns.join(" | "), offset + matches.length, {
-          ...params,
-          patterns,
-          path: targetPath,
-          paths: targetPaths,
-          glob,
-          globs,
-          ignoreCase,
-          context,
-          limit,
-        });
-      }
-
-      const output = formatGrepOutput(matches, totalMatched, nextCursor);
-      return {
-        output,
-        details: { totalMatched, count: matches.length, filesSearched: 0, external: true, patterns },
-      };
-    }
-
-    const indexer = FileIndexer.getInstance(cwd);
-    const frecency = FrecencyTracker.getInstance();
-
-    const { matches, totalMatched, filesSearched } = await indexer.multiGrep(patterns, {
-      path: targetPath,
-      paths: targetPaths,
-      glob,
-      globs,
-      ignoreCase,
-      context,
-      limit,
-      offset,
-    });
-
-    for (const m of matches) {
-      if (m.isDefinition) {
-        frecency.recordAccess(m.filePath);
-      }
-    }
-
-    let nextCursor: string | undefined;
-    if (offset + matches.length < totalMatched) {
-      nextCursor = cursorStore.store("grep", patterns.join(" | "), offset + matches.length, {
-        ...params,
-        patterns,
-        path: targetPath,
-        paths: targetPaths,
-        glob,
-        globs,
-        ignoreCase,
-        context,
-        limit,
-      });
-    }
-
-    const output = formatGrepOutput(matches, totalMatched, nextCursor);
-    return {
-      output,
-      details: { totalMatched, count: matches.length, filesSearched, patterns },
-    };
-  }
-
-  // Fallback to single pattern
-  const singlePattern = pattern!;
-
-  if (isExternal) {
-    const { matches, totalMatched } = await externalGrep(
-      singlePattern,
-      {
-        path: targetPath,
-        paths: targetPaths,
-        glob,
-        globs,
-        ignoreCase,
-        literal,
-        context,
-        limit,
-        offset,
-      },
-      cwd
-    );
-
-    let nextCursor: string | undefined;
-    if (offset + matches.length < totalMatched) {
-      nextCursor = cursorStore.store("grep", singlePattern, offset + matches.length, {
-        ...params,
-        path: targetPath,
-        paths: targetPaths,
-        glob,
-        globs,
-        ignoreCase,
-        literal,
-        context,
-      });
-    }
-
-    const output = formatGrepOutput(matches, totalMatched, nextCursor);
-    return {
-      output,
-      details: { totalMatched, count: matches.length, filesSearched: 0, external: true },
-    };
-  }
-
-  const indexer = FileIndexer.getInstance(cwd);
-  const frecency = FrecencyTracker.getInstance();
-
-  const { matches, totalMatched, filesSearched } = await indexer.grep(singlePattern, {
+  const isMulti = Boolean(patterns && patterns.length > 1);
+  const queryLabel = isMulti ? patterns!.join(" | ") : pattern!;
+  const cursorOptions = {
+    ...params,
+    patterns: isMulti ? patterns : undefined,
     path: targetPath,
     paths: targetPaths,
     glob,
@@ -371,25 +259,119 @@ export async function executeGrep(
     literal,
     context,
     limit,
-    offset,
-  });
+    outputMode,
+  };
 
-  // Record frecency access for files containing matched definitions
-  for (const m of matches) {
-    if (m.isDefinition) {
-      frecency.recordAccess(m.filePath);
+  let matches: SearchMatch[];
+  let totalMatched: number;
+  let filesSearched = 0;
+  let fileCounts: FileCountItem[] | undefined;
+  let totalFiles: number | undefined;
+
+  if (isMulti) {
+    if (isExternal) {
+      ({ matches, totalMatched, fileCounts, totalFiles } = await externalMultiGrep(
+        patterns!,
+        { path: targetPath, paths: targetPaths, glob, globs, ignoreCase, context, limit, offset, outputMode },
+        cwd
+      ));
+    } else {
+      const indexer = FileIndexer.getInstance(cwd);
+      ({ matches, totalMatched, filesSearched, fileCounts, totalFiles } = await indexer.multiGrep(patterns!, {
+        path: targetPath,
+        paths: targetPaths,
+        glob,
+        globs,
+        ignoreCase,
+        context,
+        limit,
+        offset,
+        outputMode,
+      }));
+    }
+  } else if (isExternal) {
+    ({ matches, totalMatched, fileCounts, totalFiles } = await externalGrep(
+      pattern!,
+      { path: targetPath, paths: targetPaths, glob, globs, ignoreCase, literal, context, limit, offset, outputMode },
+      cwd
+    ));
+  } else {
+    const indexer = FileIndexer.getInstance(cwd);
+    ({ matches, totalMatched, filesSearched, fileCounts, totalFiles } = await indexer.grep(pattern!, {
+      path: targetPath,
+      paths: targetPaths,
+      glob,
+      globs,
+      ignoreCase,
+      literal,
+      context,
+      limit,
+      offset,
+      enableFuzzyFallback: outputMode === "matches" && !params.countTotalOnly,
+      outputMode,
+    }));
+  }
+
+  if (!isExternal && outputMode === "matches") {
+    const frecency = FrecencyTracker.getInstance();
+    for (const m of matches) {
+      if (m.isDefinition) frecency.recordAccess(m.filePath);
     }
   }
 
-  let nextCursor: string | undefined;
-  if (offset + matches.length < totalMatched) {
-    nextCursor = cursorStore.store("grep", singlePattern, offset + matches.length, params);
+  if (params.countTotalOnly) {
+    return {
+      output: String(totalMatched),
+      details: {
+        totalMatched,
+        count: totalMatched,
+        filesSearched,
+        ...(isExternal ? { external: true } : {}),
+        ...(isMulti ? { patterns } : {}),
+      },
+    };
   }
 
-  const output = formatGrepOutput(matches, totalMatched, nextCursor);
+  if (outputMode === "count") {
+    const counts = fileCounts ?? [];
+    const totalFileCount = totalFiles ?? counts.length;
+    const nextCursor =
+      counts.length && offset + counts.length < totalFileCount
+        ? cursorStore.store("grep", queryLabel, offset + counts.length, cursorOptions)
+        : undefined;
+    return {
+      output: formatGrepCountsOutput(counts, totalFileCount, totalMatched, nextCursor),
+      details: {
+        totalMatched,
+        totalFiles: totalFileCount,
+        count: counts.length,
+        filesSearched,
+        outputMode,
+        ...(isExternal ? { external: true } : {}),
+      },
+    };
+  }
+
+  const nextCursor =
+    matches.length && offset + matches.length < totalMatched
+      ? cursorStore.store("grep", queryLabel, offset + matches.length, cursorOptions)
+      : undefined;
+
+  const output =
+    outputMode === "files"
+      ? formatGrepFilesOutput(matches, totalMatched, nextCursor)
+      : formatGrepOutput(matches, totalMatched, nextCursor);
+
   return {
     output,
-    details: { totalMatched, count: matches.length, filesSearched },
+    details: {
+      totalMatched,
+      count: matches.length,
+      filesSearched,
+      ...(outputMode !== "matches" ? { outputMode } : {}),
+      ...(isExternal ? { external: true } : {}),
+      ...(isMulti ? { patterns } : {}),
+    },
   };
 }
 
@@ -466,12 +448,16 @@ export async function executeParsedSearch(
         literal: parsed.literal,
         context: parsed.context,
         limit: parsed.limit,
+        offset: parsed.offset,
+        cursor: parsed.cursor,
+        outputMode: parsed.outputMode,
+        countTotalOnly: parsed.countTotalOnly,
       },
       cwd
     );
   }
 
-  return executeFind(
+  const findRes = await executeFind(
     {
       pattern: parsed.pattern,
       patterns: parsed.patterns,
@@ -480,7 +466,18 @@ export async function executeParsedSearch(
       type: parsed.findType,
       depth: parsed.depth,
       limit: parsed.limit,
+      offset: parsed.offset,
+      cursor: parsed.cursor,
     },
     cwd
   );
+
+  if (parsed.countTotalOnly) {
+    const total = Number(findRes.details?.totalMatched ?? 0);
+    return {
+      output: String(total),
+      details: { ...findRes.details, count: total },
+    };
+  }
+  return findRes;
 }

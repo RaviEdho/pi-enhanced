@@ -3,11 +3,28 @@ import { loadTsEntrypoint } from "../antigravity/node-ts.mjs";
 import { queryScoutDaemon } from "./daemon-client.mjs";
 
 function parseCommandArg(argv) {
-  const dashDash = argv.indexOf("--");
-  const rest = dashDash >= 0 ? argv.slice(dashDash + 1) : argv;
-  if (rest.length === 0) return "";
-  if (rest.length === 1) return rest[0] ?? "";
-  return rest.join(" ");
+  const filtered = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--no-shell-fallback") continue;
+    if (arg === "--b64" && i + 1 < argv.length) {
+      try {
+        return Buffer.from(argv[i + 1], "base64").toString("utf8");
+      } catch {
+        return "";
+      }
+    }
+    if (arg === "--") {
+      const rest = argv.slice(i + 1);
+      if (rest.length === 0) return "";
+      if (rest.length === 1) return rest[0] ?? "";
+      return rest.join(" ");
+    }
+    filtered.push(arg);
+  }
+  if (filtered.length === 0) return "";
+  if (filtered.length === 1) return filtered[0] ?? "";
+  return filtered.join(" ");
 }
 
 const argv = process.argv.slice(2);

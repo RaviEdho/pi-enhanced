@@ -6,6 +6,7 @@ import { disposeScoutIndex, executeParsedSearch, loadFileIndexer } from "./engin
 import { resolveTargetPath } from "./external.js";
 import { FrecencyTracker } from "./frecency.js";
 import { parseSearchCommand } from "./search-command.js";
+import { isScoutMcpConfigured } from "./visibility.js";
 
 const DEFAULT_IDLE_MS = 15 * 60 * 1000;
 
@@ -32,22 +33,38 @@ function resolveIdleTimeoutMs(): number {
   return Math.floor(parsed);
 }
 
-function stripEphemeralCursorNotice(output: string): string {
-  return output
-    .replace(/\s*\.\s*use cursor="[^"]+" for next page/g, "")
-    .replace(/\n*\[use cursor="[^"]+" for next page\]\s*$/g, "")
-    .trimEnd();
+function formatCursorNoticeForShell(output: string, command: string, warm: boolean): string {
+  if (!warm) {
+    return output
+      .replace(/\s*\.\s*use cursor="[^"]+" for next page/g, "")
+      .replace(/\n*\[use cursor="[^"]+" for next page\]\s*$/g, "")
+      .trimEnd();
+  }
+  const baseCommand = command.replace(/^(?:SCOUT_CURSOR=(?:"[^"]*"|'[^']*'|\S+)\s+)+/, "");
+  return output.replace(/use cursor="([^"]+)" for next page/g, (_m, cursor: string) => {
+    return `next page: SCOUT_CURSOR=${cursor} ${baseCommand}`;
+  });
 }
 
 export function formatScoutCliOutput(
   command: string,
   searchType: "find" | "grep",
   rawOutput: string,
-  warm = false
+  warm = false,
+  countTotalOnly = false,
+  mcpAvailable = true
 ): string {
-  const body = stripEphemeralCursorNotice(rawOutput);
-  const modeNote = warm ? "warm; " : "";
-  const header = `[pi-scout] Intercepted \`${command}\` (${modeNote}tip: use Scout MCP \`${searchType}\` for ${warm ? "pagination" : "warm in-memory index & pagination"})`;
+  if (countTotalOnly) {
+    return rawOutput.trim();
+  }
+  const body = formatCursorNoticeForShell(rawOutput, command, warm);
+  const details: string[] = [];
+  if (warm) details.push("warm");
+  if (mcpAvailable) {
+    details.push(`tip: use Scout MCP \`${searchType}\` for ${warm ? "pagination" : "warm in-memory index & pagination"}`);
+  }
+  const suffix = details.length > 0 ? ` (${details.join("; ")})` : "";
+  const header = `[pi-scout] Intercepted \`${command}\`${suffix}`;
   return `${header}\n${body}`;
 }
 
@@ -95,10 +112,11 @@ async function handleDaemonRequest(req: ScoutDaemonRequest): Promise<{
     }
     try {
       const res = await executeParsedSearch(parsed, cwd);
+      const mcpAvailable = isScoutMcpConfigured(cwd);
       return {
         response: {
           ok: true,
-          output: formatScoutCliOutput(req.command, parsed.type, res.output, true),
+          output: formatScoutCliOutput(req.command, parsed.type, res.output, true, parsed.countTotalOnly, mcpAvailable),
         },
       };
     } catch {

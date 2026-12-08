@@ -3,7 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { executeParsedSearch } from "./engine.js";
 import { resolveTargetPath } from "./external.js";
-import { isScoutActive } from "./register.js";
+import { isScoutActive, isScoutToolActive } from "./register.js";
 import {
   parseSearchCommand,
   splitShellTokens,
@@ -92,13 +92,19 @@ export function registerSearchInterceptor(pi: ExtensionAPI): void {
 
     const cwd = process.cwd();
     const suggestedTool = pending.command.type === "grep" ? "grep" : "find";
+    const toolActive = isScoutToolActive(suggestedTool);
 
-    const steeringHeader = [
+    const headerLines = [
       `[Enhanced Search Interceptor]`,
       `Executed via Pi's fast enhanced search engine (intercepted: \`${pending.rawCommand}\`).`,
-      `Tip: In future turns, use the built-in \`${suggestedTool}\` tool directly for faster in-memory execution and structured parameters.`,
-      "",
-    ].join("\n");
+    ];
+    if (toolActive) {
+      headerLines.push(
+        `Tip: In future turns, use the built-in \`${suggestedTool}\` tool directly for faster in-memory execution and structured parameters.`
+      );
+    }
+    headerLines.push("");
+    const steeringHeader = headerLines.join("\n");
 
     try {
       const res = await executeParsedSearch(pending.command, cwd);

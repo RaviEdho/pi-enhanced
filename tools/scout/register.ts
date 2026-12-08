@@ -22,6 +22,17 @@ export function isScoutActive(): boolean {
   return EnhancedSettingsStore.getInstance().get("scout.enabled");
 }
 
+export function isScoutToolActive(toolName: "find" | "grep"): boolean {
+  if (!isScoutActive()) return false;
+  if (savedPi) {
+    try {
+      const active = savedPi.getActiveTools();
+      if (active?.length) return active.includes(toolName);
+    } catch { /* Session runner may not be initialized yet. */ }
+  }
+  return true;
+}
+
 export function registerScout(pi: ExtensionAPI): void {
   savedPi = pi;
   pi.registerTool(createFindToolDefinition("find"));

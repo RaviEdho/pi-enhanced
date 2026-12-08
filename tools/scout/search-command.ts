@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type { GrepOutputMode } from "./types.js";
 
 const MAX_DIRECTORY_DEPTH = 15;
 
@@ -16,6 +17,10 @@ export type ParsedSearchCommand =
       literal?: boolean;
       context?: number;
       limit?: number;
+      offset?: number;
+      cursor?: string;
+      outputMode?: GrepOutputMode;
+      countTotalOnly?: boolean;
       cwd?: string;
     }
   | {
@@ -27,8 +32,21 @@ export type ParsedSearchCommand =
       findType?: "file" | "directory";
       depth?: number;
       limit?: number;
+      offset?: number;
+      cursor?: string;
+      countTotalOnly?: boolean;
       cwd?: string;
     };
+
+interface ParseMeta {
+  requiresXargsZero?: boolean;
+  requiresPipe?: boolean;
+}
+
+interface InternalParseResult {
+  cmd: ParsedSearchCommand;
+  meta?: ParseMeta;
+}
 
 export interface SplitResult {
   tokens: string[];
@@ -479,12 +497,36 @@ function splitIntoSegments(tokens: ShellToken[]): CommandSegment[] | null {
   return segments;
 }
 
+interface UnwrappedCommand {
+  words: ShellWord[];
+  scoutOffset?: number;
+  scoutCursor?: string;
+}
+
 /**
- * Strip safe environment assignments and command wrappers (`env`, `command`, `nice`, `timeout`).
+ * Strip safe environment assignments and command wrappers (`env`, `command`, `nice`, `timeout`),
+ * capturing optional `SCOUT_OFFSET` / `SCOUT_CURSOR` pagination assignments.
  */
-function unwrapCommandWords(words: ShellWord[]): ShellWord[] | null {
+function unwrapCommandWords(words: ShellWord[]): UnwrappedCommand | null {
   let idx = 0;
+  let scoutOffset: number | undefined;
+  let scoutCursor: string | undefined;
+
+  const captureEnvAssignment = (assignment: string) => {
+    const eq = assignment.indexOf("=");
+    if (eq <= 0) return;
+    const key = assignment.slice(0, eq);
+    const val = assignment.slice(eq + 1);
+    if (key === "SCOUT_OFFSET") {
+      const n = parseInt(val, 10);
+      if (!isNaN(n) && n >= 0) scoutOffset = n;
+    } else if (key === "SCOUT_CURSOR" && val.trim()) {
+      scoutCursor = val.trim();
+    }
+  };
+
   while (idx < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[idx].value)) {
+    captureEnvAssignment(words[idx].value);
     idx++;
   }
   if (idx >= words.length) return null;
@@ -515,6 +557,7 @@ function unwrapCommandWords(words: ShellWord[]): ShellWord[] | null {
           continue;
         }
         if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) {
+          captureEnvAssignment(w);
           idx++;
           continue;
         }
@@ -585,7 +628,7 @@ function unwrapCommandWords(words: ShellWord[]): ShellWord[] | null {
     }
   }
 
-  return idx < words.length ? words.slice(idx) : null;
+  return idx < words.length ? { words: words.slice(idx), scoutOffset, scoutCursor } : null;
 }
 
 function combineCdPath(prevCwd: string | undefined, nextDir: string): string {
@@ -668,47 +711,61 @@ export function parseSearchCommand(rawCmd: string): ParsedSearchCommand | null {
     }
   }
 
-  const primaryWords = unwrapCommandWords(segments[0].words);
-  if (!primaryWords || primaryWords.length === 0) return null;
+  const unwrappedPrimary = unwrapCommandWords(segments[0].words);
+  if (!unwrappedPrimary || unwrappedPrimary.words.length === 0) return null;
 
-  let parsed = parsePrimarySearchWords(primaryWords);
-  if (!parsed) return null;
+  let state = parsePrimarySearchWords(unwrappedPrimary.words);
+  if (!state) return null;
 
   if (cwdPrefix) {
-    parsed.cwd = combineCdPath(cwdPrefix, parsed.cwd ?? ".");
-    if (parsed.cwd === ".") parsed.cwd = cwdPrefix;
+    state.cmd.cwd = combineCdPath(cwdPrefix, state.cmd.cwd ?? ".");
+    if (state.cmd.cwd === ".") state.cmd.cwd = cwdPrefix;
+  }
+  if (unwrappedPrimary.scoutOffset !== undefined) {
+    state.cmd.offset = unwrappedPrimary.scoutOffset;
+  }
+  if (unwrappedPrimary.scoutCursor) {
+    state.cmd.cursor = unwrappedPrimary.scoutCursor;
   }
 
-  // Apply downstream pipe stages (`| head`, `| sort`, `| uniq`, `| cat`, `| grep ...` on find)
+  // Apply downstream pipe stages (`| head`, `| tail -n +K`, `| sed -n`, `| wc -l`, `| xargs grep`, `| grep ...`)
   for (let i = 1; i < segments.length; i++) {
-    const stageWords = unwrapCommandWords(segments[i].words);
-    if (!stageWords || stageWords.length === 0) return null;
-    parsed = applyPipeStage(parsed, stageWords);
-    if (!parsed) return null;
+    const unwrappedStage = unwrapCommandWords(segments[i].words);
+    if (!unwrappedStage || unwrappedStage.words.length === 0) return null;
+    state = applyPipeStage(state, unwrappedStage.words);
+    if (!state) return null;
   }
 
-  return parsed;
+  if (state.meta?.requiresXargsZero || state.meta?.requiresPipe) {
+    return null;
+  }
+
+  return state.cmd;
 }
 
-function parsePrimarySearchWords(words: ShellWord[]): ParsedSearchCommand | null {
+function parsePrimarySearchWords(words: ShellWord[]): InternalParseResult | null {
   const rawBin = words[0].value;
   const bin = path.basename(rawBin).toLowerCase().replace(/\.exe$/, "");
   const args = words.slice(1).map((w) => w.value);
 
   if (bin === "rg" || bin === "ripgrep") {
-    return parseRgCommand(args);
+    const cmd = parseRgCommand(args);
+    return cmd ? { cmd } : null;
   }
   if (bin === "grep" || bin === "egrep" || bin === "fgrep") {
-    return parseGrepCommand(args, {
+    const cmd = parseGrepCommand(args, {
       extended: bin === "egrep",
       literal: bin === "fgrep",
     });
+    return cmd ? { cmd } : null;
   }
   if (bin === "ag") {
-    return parseAgCommand(args);
+    const cmd = parseAgCommand(args);
+    return cmd ? { cmd } : null;
   }
   if (bin === "ack" || bin === "ack-grep") {
-    return parseAckCommand(args);
+    const cmd = parseAckCommand(args);
+    return cmd ? { cmd } : null;
   }
   if (bin === "git") {
     return parseGitSearchCommand(args);
@@ -717,13 +774,23 @@ function parsePrimarySearchWords(words: ShellWord[]): ParsedSearchCommand | null
     return parseFindCommand(words.slice(1));
   }
   if (bin === "fd" || bin === "fdfind") {
-    return parseFdCommand(args);
+    const cmd = parseFdCommand(args);
+    return cmd ? { cmd } : null;
+  }
+  if (bin === "tree") {
+    const cmd = parseTreeCommand(args);
+    return cmd ? { cmd } : null;
+  }
+  if (bin === "ls") {
+    return parseLsCommand(args);
   }
   if (bin === "select-string" || bin === "sls") {
-    return parseSelectStringCommand(args);
+    const cmd = parseSelectStringCommand(args);
+    return cmd ? { cmd } : null;
   }
   if (bin === "get-childitem" || bin === "gci") {
-    return parseGetChildItemCommand(args);
+    const cmd = parseGetChildItemCommand(args);
+    return cmd ? { cmd } : null;
   }
 
   return null;
@@ -806,6 +873,7 @@ function finalizeGrepPatterns(
     globs: string[];
     context?: number;
     limit?: number;
+    outputMode?: GrepOutputMode;
     cwd?: string;
   }
 ): ParsedSearchCommand | null {
@@ -849,8 +917,19 @@ function finalizeGrepPatterns(
     }
   }
 
+  // Route wildcard path arguments (e.g. `src/*.ts`, `tools/**/*.ts`) to globs rather than literal includePaths
+  const realPaths: string[] = [];
+  const allGlobs = [...options.globs];
+  for (const p of options.paths) {
+    if (p.includes("*") || p.includes("?")) {
+      allGlobs.push(p.replace(/^\.\//, ""));
+    } else {
+      realPaths.push(p);
+    }
+  }
+
   // Combine multiple globs neatly: merge positive `*.ext` globs into `*.{ext1,ext2}` when possible
-  const normalizedGlobs = normalizeGlobList(options.globs);
+  const normalizedGlobs = normalizeGlobList(allGlobs);
 
   let pattern: string | undefined;
   let multiPatterns: string[] | undefined;
@@ -863,7 +942,7 @@ function finalizeGrepPatterns(
     pattern = patterns.map((p) => `(?:${p})`).join("|");
   }
 
-  const paths = options.paths.length > 0 ? options.paths : undefined;
+  const paths = realPaths.length > 0 ? realPaths : undefined;
 
   return {
     type: "grep",
@@ -877,6 +956,7 @@ function finalizeGrepPatterns(
     literal,
     context: options.context,
     limit: options.limit,
+    outputMode: options.outputMode,
     cwd: options.cwd,
   };
 }
@@ -934,6 +1014,7 @@ function parseRgCommand(args: string[]): ParsedSearchCommand | null {
   let literal: boolean | undefined;
   let context: number | undefined;
   let limit: number | undefined;
+  let outputMode: GrepOutputMode | undefined;
   let wordRegexp = false;
   let lineRegexp = false;
 
@@ -982,12 +1063,18 @@ function parseRgCommand(args: string[]): ParsedSearchCommand | null {
       continue;
     }
 
+    if (arg === "--files-with-matches") {
+      outputMode = "files";
+      continue;
+    }
+    if (arg === "--count" || arg === "--count-matches") {
+      if (outputMode !== "files") outputMode = "count";
+      continue;
+    }
+
     // Output-shape, match-inverting, or visibility-changing flags
     if (
-      arg === "--files-with-matches" ||
       arg === "--files-without-match" ||
-      arg === "--count" ||
-      arg === "--count-matches" ||
       arg === "--only-matching" ||
       arg === "--invert-match" ||
       arg === "--quiet" ||
@@ -1107,7 +1194,10 @@ function parseRgCommand(args: string[]): ParsedSearchCommand | null {
         else if (c === "F") literal = true;
         else if (c === "w") wordRegexp = true;
         else if (c === "x") lineRegexp = true;
-        else if (c === "l" || c === "c" || c === "v" || c === "o" || c === "q" || c === "U" || c === "u" || c === "f" || c === "r") {
+        else if (c === "l") outputMode = "files";
+        else if (c === "c") {
+          if (outputMode !== "files") outputMode = "count";
+        } else if (c === "v" || c === "o" || c === "q" || c === "U" || c === "u" || c === "f" || c === "r") {
           return null;
         } else if (c === "e") {
           const rest = arg.slice(j + 1);
@@ -1175,6 +1265,7 @@ function parseRgCommand(args: string[]): ParsedSearchCommand | null {
     globs,
     context,
     limit,
+    outputMode,
   });
 }
 
@@ -1191,6 +1282,7 @@ function parseGrepCommand(
   let perl = false;
   let context: number | undefined;
   let limit: number | undefined;
+  let outputMode: GrepOutputMode | undefined;
   let wordRegexp = false;
   let lineRegexp = false;
 
@@ -1239,12 +1331,17 @@ function parseGrepCommand(
       lineRegexp = true;
       continue;
     }
+    if (arg === "--files-with-matches") {
+      outputMode = "files";
+      continue;
+    }
+    if (arg === "--count" || arg === "--count-matches") {
+      if (outputMode !== "files") outputMode = "count";
+      continue;
+    }
 
     if (
-      arg === "--files-with-matches" ||
       arg === "--files-without-match" ||
-      arg === "--count" ||
-      arg === "--count-matches" ||
       arg === "--only-matching" ||
       arg === "--invert-match" ||
       arg === "--quiet" ||
@@ -1340,7 +1437,10 @@ function parseGrepCommand(
           perl = false;
         } else if (c === "w") wordRegexp = true;
         else if (c === "x") lineRegexp = true;
-        else if (c === "l" || c === "L" || c === "c" || c === "v" || c === "o" || c === "q" || c === "Z" || c === "f") {
+        else if (c === "l") outputMode = "files";
+        else if (c === "c") {
+          if (outputMode !== "files") outputMode = "count";
+        } else if (c === "L" || c === "v" || c === "o" || c === "q" || c === "Z" || c === "f") {
           return null;
         } else if (c === "e") {
           const rest = arg.slice(j + 1);
@@ -1393,6 +1493,7 @@ function parseGrepCommand(
     globs,
     context,
     limit,
+    outputMode,
   });
 }
 
@@ -1405,6 +1506,7 @@ function parseAgCommand(args: string[]): ParsedSearchCommand | null {
   let literal: boolean | undefined;
   let context: number | undefined;
   let limit: number | undefined;
+  let outputMode: GrepOutputMode | undefined;
   let wordRegexp = false;
   const positionals: string[] = [];
   let endOfOptions = false;
@@ -1440,10 +1542,16 @@ function parseAgCommand(args: string[]): ParsedSearchCommand | null {
       wordRegexp = true;
       continue;
     }
+    if (arg === "--files-with-matches") {
+      outputMode = "files";
+      continue;
+    }
+    if (arg === "--count") {
+      if (outputMode !== "files") outputMode = "count";
+      continue;
+    }
     if (
-      arg === "--files-with-matches" ||
       arg === "--files-without-matches" ||
-      arg === "--count" ||
       arg === "--invert-match" ||
       arg === "--only-matching" ||
       arg === "--hidden" ||
@@ -1486,7 +1594,10 @@ function parseAgCommand(args: string[]): ParsedSearchCommand | null {
         else if (c === "S") ignoreCase = undefined;
         else if (c === "F" || c === "Q") literal = true;
         else if (c === "w") wordRegexp = true;
-        else if (c === "l" || c === "L" || c === "c" || c === "v" || c === "o" || c === "u" || c === "U") {
+        else if (c === "l") outputMode = "files";
+        else if (c === "c") {
+          if (outputMode !== "files") outputMode = "count";
+        } else if (c === "L" || c === "v" || c === "o" || c === "u" || c === "U") {
           return null;
         } else if (c === "g") {
           isFilenameSearch = true;
@@ -1542,6 +1653,7 @@ function parseAgCommand(args: string[]): ParsedSearchCommand | null {
     globs,
     context,
     limit,
+    outputMode,
   });
 }
 
@@ -1554,6 +1666,7 @@ function parseAckCommand(args: string[]): ParsedSearchCommand | null {
   let literal: boolean | undefined;
   let wordRegexp = false;
   let context: number | undefined;
+  let outputMode: GrepOutputMode | undefined;
   const positionals: string[] = [];
   let endOfOptions = false;
 
@@ -1599,10 +1712,16 @@ function parseAckCommand(args: string[]): ParsedSearchCommand | null {
       globs.push(expandRgType(arg.slice(7), false));
       continue;
     }
+    if (arg === "--files-with-matches") {
+      outputMode = "files";
+      continue;
+    }
+    if (arg === "--count") {
+      if (outputMode !== "files") outputMode = "count";
+      continue;
+    }
     if (
-      arg === "--files-with-matches" ||
       arg === "--files-without-matches" ||
-      arg === "--count" ||
       arg === "--invert-match" ||
       arg === "--output" ||
       arg.startsWith("--output=")
@@ -1630,7 +1749,11 @@ function parseAckCommand(args: string[]): ParsedSearchCommand | null {
           const rest = arg.slice(j + 1);
           filenamePat = rest || (i + 1 < args.length ? args[++i] : undefined);
           break;
-        } else if (c === "l" || c === "L" || c === "c" || c === "v" || c === "o" || c === "G" || c === "x") {
+        } else if (c === "l") {
+          outputMode = "files";
+        } else if (c === "c") {
+          if (outputMode !== "files") outputMode = "count";
+        } else if (c === "L" || c === "v" || c === "o" || c === "G" || c === "x") {
           return null;
         } else if (c === "C" || c === "A" || c === "B") {
           const rest = arg.slice(j + 1);
@@ -1667,10 +1790,83 @@ function parseAckCommand(args: string[]): ParsedSearchCommand | null {
     paths: positionals,
     globs,
     context,
+    outputMode,
   });
 }
 
-function parseGitSearchCommand(args: string[]): ParsedSearchCommand | null {
+function parseGitLsFilesCommand(args: string[], cwd?: string): InternalParseResult | null {
+  let gitFilter: "modified" | "untracked" | "deleted" | undefined;
+  const rawPaths: string[] = [];
+  let seenDashDash = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (seenDashDash) {
+      rawPaths.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      seenDashDash = true;
+      continue;
+    }
+    if (arg === "-m" || arg === "--modified") {
+      gitFilter = "modified";
+      continue;
+    }
+    if (arg === "-o" || arg === "--others") {
+      gitFilter = "untracked";
+      continue;
+    }
+    if (arg === "-d" || arg === "--deleted") {
+      gitFilter = "deleted";
+      continue;
+    }
+    if (arg === "-c" || arg === "--cached" || arg === "--exclude-standard" || arg === "--full-name") {
+      continue;
+    }
+    if (arg.startsWith("--exclude-from=") || arg.startsWith("--exclude-per-directory=")) {
+      return null;
+    }
+    if (arg.startsWith("-")) {
+      return null;
+    }
+    rawPaths.push(arg);
+  }
+
+  const paths: string[] = [];
+  const globs: string[] = [];
+  for (const p of rawPaths) {
+    if (p.includes("*") || p.includes("?")) {
+      globs.push(normalizeFindGlobPattern(p));
+    } else {
+      paths.push(p);
+    }
+  }
+
+  const gitToken = gitFilter ? `git:${gitFilter}` : "";
+  const patternParts = globs.length > 0
+    ? globs.map((g) => [g, gitToken].filter(Boolean).join(" "))
+    : gitToken
+      ? [gitToken]
+      : [];
+
+  return {
+    cmd: {
+      type: "find",
+      path: paths[0],
+      paths: paths.length > 1 ? paths : undefined,
+      pattern: patternParts.length === 1 ? patternParts[0] : undefined,
+      patterns: patternParts.length > 1 ? patternParts : undefined,
+      cwd,
+    },
+    meta: {
+      // Bare `git ls-files` without filters/pathspecs passes through unless piped (e.g. `| grep` or `| wc -l`)
+      requiresPipe: !gitFilter && paths.length === 0 && globs.length === 0,
+    },
+  };
+}
+
+function parseGitSearchCommand(args: string[]): InternalParseResult | null {
   let cwd: string | undefined;
   let i = 0;
 
@@ -1694,6 +1890,9 @@ function parseGitSearchCommand(args: string[]): ParsedSearchCommand | null {
   }
 
   const subcommand = args[i]?.toLowerCase();
+  if (subcommand === "ls-files") {
+    return parseGitLsFilesCommand(args.slice(i + 1), cwd);
+  }
   if (subcommand !== "grep") return null;
 
   const grepArgs = args.slice(i + 1);
@@ -1706,6 +1905,7 @@ function parseGitSearchCommand(args: string[]): ParsedSearchCommand | null {
   let lineRegexp = false;
   let context: number | undefined;
   let limit: number | undefined;
+  let outputMode: GrepOutputMode | undefined;
 
   const beforeDashDash: string[] = [];
   const afterDashDash: string[] = [];
@@ -1750,16 +1950,21 @@ function parseGitSearchCommand(args: string[]): ParsedSearchCommand | null {
       lineRegexp = true;
       continue;
     }
+    if (arg === "--files-with-matches" || arg === "--name-only") {
+      outputMode = "files";
+      continue;
+    }
+    if (arg === "--count") {
+      if (outputMode !== "files") outputMode = "count";
+      continue;
+    }
     if (
       arg === "--cached" ||
       arg === "--and" ||
       arg === "--or" ||
       arg === "--not" ||
       arg === "--invert-match" ||
-      arg === "--files-with-matches" ||
       arg === "--files-without-match" ||
-      arg === "--name-only" ||
-      arg === "--count" ||
       arg === "--only-matching" ||
       arg === "--quiet" ||
       arg === "--show-function" ||
@@ -1798,7 +2003,10 @@ function parseGitSearchCommand(args: string[]): ParsedSearchCommand | null {
           perl = false;
         } else if (c === "w") wordRegexp = true;
         else if (c === "x") lineRegexp = true;
-        else if (c === "v" || c === "l" || c === "L" || c === "c" || c === "o" || c === "q" || c === "p" || c === "W" || c === "f") {
+        else if (c === "l") outputMode = "files";
+        else if (c === "c") {
+          if (outputMode !== "files") outputMode = "count";
+        } else if (c === "v" || c === "L" || c === "o" || c === "q" || c === "p" || c === "W" || c === "f") {
           return null;
         } else if (c === "e") {
           const rest = arg.slice(k + 1);
@@ -1859,7 +2067,7 @@ function parseGitSearchCommand(args: string[]): ParsedSearchCommand | null {
     }
   }
 
-  return finalizeGrepPatterns(regexPatterns, {
+  const cmd = finalizeGrepPatterns(regexPatterns, {
     literal,
     wordRegexp,
     lineRegexp,
@@ -1869,8 +2077,10 @@ function parseGitSearchCommand(args: string[]): ParsedSearchCommand | null {
     globs,
     context,
     limit,
+    outputMode,
     cwd,
   });
+  return cmd ? { cmd } : null;
 }
 
 function normalizeFindGlobPattern(rawPattern: string): string {
@@ -1900,7 +2110,6 @@ const UNSUPPORTED_FIND_FLAGS = new Set([
   "-printf",
   "-fprintf",
   "-fprint",
-  "-print0",
   "-ls",
   "-fls",
   "-mtime",
@@ -1924,7 +2133,7 @@ const UNSUPPORTED_FIND_FLAGS = new Set([
   "-mindepth",
 ]);
 
-function parseFindCommand(words: ShellWord[]): ParsedSearchCommand | null {
+function parseFindCommand(words: ShellWord[]): InternalParseResult | null {
   const args = words.map((w) => w.value);
   const paths: string[] = [];
   let idx = 0;
@@ -1944,6 +2153,7 @@ function parseFindCommand(words: ShellWord[]): ParsedSearchCommand | null {
 
   let findType: "file" | "directory" | undefined;
   let maxDepth: number | undefined;
+  let requiresXargsZero = false;
   const branches: string[][] = [[]];
   const globalExcludes: string[] = [];
   let nextNegated = false;
@@ -1955,6 +2165,12 @@ function parseFindCommand(words: ShellWord[]): ParsedSearchCommand | null {
 
     if (UNSUPPORTED_FIND_FLAGS.has(arg)) {
       return null;
+    }
+
+    if (arg === "-print0") {
+      requiresXargsZero = true;
+      idx++;
+      continue;
     }
 
     if (arg === "(" || arg === ")" || arg === "-a" || arg === "-and" || arg === "-print") {
@@ -2050,13 +2266,16 @@ function parseFindCommand(words: ShellWord[]): ParsedSearchCommand | null {
   const targetPaths = paths.length > 0 ? paths : ["."];
 
   return {
-    type: "find",
-    path: targetPaths[0],
-    paths: targetPaths.length > 1 ? targetPaths : undefined,
-    pattern: nonEmptyBranches.length === 1 ? nonEmptyBranches[0] : undefined,
-    patterns: nonEmptyBranches.length > 1 ? nonEmptyBranches : undefined,
-    findType,
-    depth: findType === "directory" ? maxDepth ?? MAX_DIRECTORY_DEPTH : undefined,
+    cmd: {
+      type: "find",
+      path: targetPaths[0],
+      paths: targetPaths.length > 1 ? targetPaths : undefined,
+      pattern: nonEmptyBranches.length === 1 ? nonEmptyBranches[0] : undefined,
+      patterns: nonEmptyBranches.length > 1 ? nonEmptyBranches : undefined,
+      findType,
+      depth: findType === "directory" ? maxDepth ?? MAX_DIRECTORY_DEPTH : undefined,
+    },
+    meta: requiresXargsZero ? { requiresXargsZero: true } : undefined,
   };
 }
 
@@ -2252,6 +2471,109 @@ function parseFdCommand(args: string[]): ParsedSearchCommand | null {
   };
 }
 
+function parseTreeCommand(args: string[]): ParsedSearchCommand | null {
+  let dirsOnly = false;
+  let maxDepth: number | undefined;
+  const includes: string[] = [];
+  const excludes: string[] = [];
+  const paths: string[] = [];
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--dirsfirst" || arg === "--noreport" || arg === "--gitignore") continue;
+    if (arg === "-L") {
+      if (i + 1 >= args.length) return null;
+      const val = parseInt(args[++i], 10);
+      if (isNaN(val) || val < 1 || val > MAX_DIRECTORY_DEPTH) return null;
+      maxDepth = val;
+      continue;
+    }
+    if (arg === "-I") {
+      if (i + 1 >= args.length) return null;
+      for (const part of args[++i].split("|")) {
+        const norm = normalizeFindGlobPattern(part);
+        if (norm) excludes.push(norm.startsWith("!") ? norm : `!${norm}`);
+      }
+      continue;
+    }
+    if (arg === "-P") {
+      if (i + 1 >= args.length) return null;
+      for (const part of args[++i].split("|")) {
+        const norm = normalizeFindGlobPattern(part);
+        if (norm) includes.push(norm);
+      }
+      continue;
+    }
+    if (arg.startsWith("-") && !arg.startsWith("--")) {
+      for (let j = 1; j < arg.length; j++) {
+        const c = arg[j];
+        if (c === "d") dirsOnly = true;
+        else if (c === "C" || c === "n" || c === "f" || c === "F") continue;
+        else return null;
+      }
+      continue;
+    }
+    if (arg.startsWith("--")) return null;
+    paths.push(arg);
+  }
+
+  // Only intercept `tree -d` (directory discovery); keep mixed ASCII tree output untouched
+  if (!dirsOnly) return null;
+
+  const exclSuffix = excludes.join(" ");
+  const finalPatterns =
+    includes.length > 0
+      ? includes.map((p) => [p, exclSuffix].filter(Boolean).join(" "))
+      : exclSuffix
+        ? [exclSuffix]
+        : [];
+
+  return {
+    type: "find",
+    path: paths[0] || ".",
+    paths: paths.length > 1 ? paths : undefined,
+    pattern: finalPatterns.length === 1 ? finalPatterns[0] : undefined,
+    patterns: finalPatterns.length > 1 ? finalPatterns : undefined,
+    findType: "directory",
+    depth: maxDepth ?? MAX_DIRECTORY_DEPTH,
+  };
+}
+
+function parseLsCommand(args: string[]): InternalParseResult | null {
+  let recursive = false;
+  const paths: string[] = [];
+
+  for (const arg of args) {
+    if (arg === "--recursive") {
+      recursive = true;
+      continue;
+    }
+    if (arg.startsWith("--")) return null;
+    if (arg.startsWith("-") && arg.length > 1) {
+      for (let j = 1; j < arg.length; j++) {
+        const c = arg[j];
+        if (c === "R") recursive = true;
+        else if (c === "1" || c === "F" || c === "p") continue;
+        else return null;
+      }
+      continue;
+    }
+    paths.push(arg);
+  }
+
+  // Only intercept `ls -R` when piped (e.g. `ls -R src | grep foo`); keep plain listings untouched
+  if (!recursive) return null;
+
+  return {
+    cmd: {
+      type: "find",
+      path: paths[0] || ".",
+      paths: paths.length > 1 ? paths : undefined,
+    },
+    meta: { requiresPipe: true },
+  };
+}
+
 function parseSelectStringCommand(args: string[]): ParsedSearchCommand | null {
   const regexPatterns: string[] = [];
   const paths: string[] = [];
@@ -2259,6 +2581,7 @@ function parseSelectStringCommand(args: string[]): ParsedSearchCommand | null {
   let ignoreCase: boolean | undefined = true; // Select-String is case-insensitive by default
   let literal = false;
   let context: number | undefined;
+  let outputMode: GrepOutputMode | undefined;
   const positionals: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
@@ -2267,12 +2590,15 @@ function parseSelectStringCommand(args: string[]): ParsedSearchCommand | null {
 
     if (
       lower === "-notmatch" ||
-      lower === "-list" ||
       lower === "-quiet" ||
       lower === "-raw" ||
       lower === "-inputobject"
     ) {
       return null;
+    }
+    if (lower === "-list") {
+      outputMode = "files";
+      continue;
     }
     if (lower === "-casesensitive") {
       ignoreCase = false;
@@ -2321,6 +2647,7 @@ function parseSelectStringCommand(args: string[]): ParsedSearchCommand | null {
     paths,
     globs,
     context,
+    outputMode,
   });
 }
 
@@ -2400,16 +2727,23 @@ function parseGetChildItemCommand(args: string[]): ParsedSearchCommand | null {
   };
 }
 
-function applyPipeStage(parsed: ParsedSearchCommand, words: ShellWord[]): ParsedSearchCommand | null {
+function applyPipeStage(state: InternalParseResult, words: ShellWord[]): InternalParseResult | null {
+  const parsed = state.cmd;
+  const meta = state.meta;
   const bin = path.basename(words[0].value).toLowerCase().replace(/\.exe$/, "");
   const args = words.slice(1).map((w) => w.value);
+
+  // If `find -print0` was used, only `xargs -0` / `xargs --null` can consume it
+  if (meta?.requiresXargsZero && bin !== "xargs") {
+    return null;
+  }
 
   if (bin === "cat") {
     for (const a of args) {
       if (a === "--" || a === "-u") continue;
       return null;
     }
-    return parsed;
+    return { cmd: parsed };
   }
 
   if (bin === "less" || bin === "more") {
@@ -2417,7 +2751,7 @@ function applyPipeStage(parsed: ParsedSearchCommand, words: ShellWord[]): Parsed
       if (a.startsWith("-")) continue;
       return null;
     }
-    return parsed;
+    return { cmd: parsed };
   }
 
   if (bin === "uniq") {
@@ -2425,7 +2759,7 @@ function applyPipeStage(parsed: ParsedSearchCommand, words: ShellWord[]): Parsed
       if (a === "-i" || a === "--ignore-case") continue;
       return null;
     }
-    return parsed;
+    return { cmd: parsed };
   }
 
   if (bin === "sort") {
@@ -2445,7 +2779,24 @@ function applyPipeStage(parsed: ParsedSearchCommand, words: ShellWord[]): Parsed
       }
       return null;
     }
-    return parsed;
+    return { cmd: parsed };
+  }
+
+  if (bin === "wc") {
+    if (args.length !== 1 || (args[0] !== "-l" && args[0] !== "--lines")) {
+      return null;
+    }
+    if (parsed.type === "grep") {
+      // `rg -l | wc -l` and `rg -c | wc -l` count matching files; plain `rg | wc -l` counts matching lines
+      const nextMode: GrepOutputMode =
+        parsed.outputMode === "files" || parsed.outputMode === "count" ? "files" : "count";
+      return {
+        cmd: { ...parsed, outputMode: nextMode, countTotalOnly: true },
+      };
+    }
+    return {
+      cmd: { ...parsed, countTotalOnly: true },
+    };
   }
 
   if (bin === "head") {
@@ -2484,9 +2835,94 @@ function applyPipeStage(parsed: ParsedSearchCommand, words: ShellWord[]): Parsed
       return null;
     }
     return {
-      ...parsed,
-      limit: parsed.limit !== undefined ? Math.min(parsed.limit, n) : n,
+      cmd: {
+        ...parsed,
+        limit: parsed.limit !== undefined ? Math.min(parsed.limit, n) : n,
+      },
     };
+  }
+
+  if (bin === "tail") {
+    let startLine: number | undefined;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === "-n" || a === "--lines") {
+        if (i + 1 >= args.length) return null;
+        const raw = args[++i];
+        if (!raw.startsWith("+")) return null;
+        const val = parseInt(raw.slice(1), 10);
+        if (isNaN(val) || val < 1) return null;
+        startLine = val;
+        continue;
+      }
+      if (a.startsWith("--lines=")) {
+        const raw = a.slice(8);
+        if (!raw.startsWith("+")) return null;
+        const val = parseInt(raw.slice(1), 10);
+        if (isNaN(val) || val < 1) return null;
+        startLine = val;
+        continue;
+      }
+      if (/^-n\+\d+$/.test(a)) {
+        const val = parseInt(a.slice(3), 10);
+        if (isNaN(val) || val < 1) return null;
+        startLine = val;
+        continue;
+      }
+      if (/^\+\d+$/.test(a)) {
+        const val = parseInt(a.slice(1), 10);
+        if (isNaN(val) || val < 1) return null;
+        startLine = val;
+        continue;
+      }
+      return null;
+    }
+    if (startLine === undefined) return null;
+    return {
+      cmd: {
+        ...parsed,
+        offset: (parsed.offset ?? 0) + (startLine - 1),
+      },
+    };
+  }
+
+  if (bin === "sed") {
+    let quiet = false;
+    let expr: string | undefined;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === "-n" || a === "--quiet" || a === "--silent") {
+        quiet = true;
+        continue;
+      }
+      if (a === "-e") {
+        if (i + 1 >= args.length || expr !== undefined) return null;
+        expr = args[++i];
+        continue;
+      }
+      if (a.startsWith("-")) return null;
+      if (expr !== undefined) return null;
+      expr = a;
+    }
+    if (!quiet || !expr) return null;
+    const rangeMatch = expr.match(/^(\d+)(?:,(\d+))?p$/);
+    if (!rangeMatch) return null;
+    const start = parseInt(rangeMatch[1], 10);
+    const end = rangeMatch[2] ? parseInt(rangeMatch[2], 10) : start;
+    if (isNaN(start) || isNaN(end) || start < 1 || end < start) return null;
+    const count = end - start + 1;
+    return {
+      cmd: {
+        ...parsed,
+        offset: (parsed.offset ?? 0) + (start - 1),
+        limit: parsed.limit !== undefined ? Math.min(parsed.limit, count) : count,
+      },
+    };
+  }
+
+  if (bin === "xargs" && parsed.type === "find") {
+    const next = applyFindXargsGrep(parsed, args, Boolean(meta?.requiresXargsZero));
+    return next ? { cmd: next } : null;
   }
 
   // Downstream grep/rg filter on `find` results
@@ -2494,10 +2930,144 @@ function applyPipeStage(parsed: ParsedSearchCommand, words: ShellWord[]): Parsed
     parsed.type === "find" &&
     (bin === "grep" || bin === "egrep" || bin === "fgrep" || bin === "rg" || bin === "ripgrep" || bin === "ag")
   ) {
-    return applyFindGrepFilter(parsed, bin, args);
+    const next = applyFindGrepFilter(parsed, bin, args);
+    return next ? { cmd: next } : null;
   }
 
   return null;
+}
+
+function applyFindXargsGrep(
+  findCmd: Extract<ParsedSearchCommand, { type: "find" }>,
+  args: string[],
+  requiresZero: boolean
+): ParsedSearchCommand | null {
+  if (findCmd.findType === "directory") return null;
+
+  let sawZero = false;
+  let placeholder: string | undefined;
+  let idx = 0;
+
+  while (idx < args.length && args[idx].startsWith("-")) {
+    const a = args[idx];
+    if (a === "--") {
+      idx++;
+      break;
+    }
+    if (a === "-0" || a === "--null") {
+      sawZero = true;
+      idx++;
+      continue;
+    }
+    if (a === "-r" || a === "--no-run-if-empty" || a === "-t" || a === "--verbose") {
+      idx++;
+      continue;
+    }
+    if ((a === "-P" || a === "-n" || a === "-L" || a === "--max-procs" || a === "--max-args") && idx + 1 < args.length) {
+      idx += 2;
+      continue;
+    }
+    if (a === "-I" && idx + 1 < args.length) {
+      placeholder = args[idx + 1];
+      idx += 2;
+      continue;
+    }
+    if (a.startsWith("-I") && a.length > 2) {
+      placeholder = a.slice(2);
+      idx++;
+      continue;
+    }
+    if (/^-[PnL]\d+$/.test(a)) {
+      idx++;
+      continue;
+    }
+    return null;
+  }
+
+  if (requiresZero && !sawZero) return null;
+  if (idx >= args.length) return null;
+
+  const innerBin = path.basename(args[idx]).toLowerCase().replace(/\.exe$/, "");
+  let innerArgs = args.slice(idx + 1);
+
+  if (placeholder) {
+    if (innerArgs[innerArgs.length - 1] === placeholder) {
+      innerArgs = innerArgs.slice(0, -1);
+    }
+    if (innerArgs.includes(placeholder)) return null;
+  }
+
+  let grepCmd: ParsedSearchCommand | null = null;
+  if (innerBin === "rg" || innerBin === "ripgrep") {
+    grepCmd = parseRgCommand(innerArgs);
+  } else if (innerBin === "grep" || innerBin === "egrep" || innerBin === "fgrep") {
+    grepCmd = parseGrepCommand(innerArgs, {
+      extended: innerBin === "egrep",
+      literal: innerBin === "fgrep",
+    });
+  } else if (innerBin === "ag") {
+    grepCmd = parseAgCommand(innerArgs);
+  } else if (innerBin === "ack" || innerBin === "ack-grep") {
+    grepCmd = parseAckCommand(innerArgs);
+  }
+
+  if (!grepCmd || grepCmd.type !== "grep") return null;
+  if (grepCmd.path || grepCmd.paths?.length) return null;
+
+  // Convert `find` pattern/patterns into path exclusions (`!dir/`) and globs (`*.ts`, `*term*`)
+  const findBranches = findCmd.patterns?.length
+    ? findCmd.patterns
+    : findCmd.pattern
+      ? [findCmd.pattern]
+      : [];
+
+  const extraGlobs: string[] = [...(grepCmd.globs ?? (grepCmd.glob ? [grepCmd.glob] : []))];
+  const excludePaths: string[] = [];
+  const positiveGlobsFromBranches: string[] = [];
+
+  for (const branch of findBranches) {
+    const tokens = branch.split(/\s+/).filter(Boolean);
+    const branchPositives: string[] = [];
+    for (const tok of tokens) {
+      if (tok.startsWith("!") && tok.length > 1) {
+        const inner = tok.slice(1);
+        if (inner.includes("*")) {
+          if (!extraGlobs.includes(tok)) extraGlobs.push(tok);
+        } else {
+          if (!excludePaths.includes(tok)) excludePaths.push(tok);
+        }
+      } else if (!tok.startsWith("git:")) {
+        branchPositives.push(tok);
+      }
+    }
+    if (branchPositives.length > 1) {
+      // Multiple ANDed filename constraints in one OR branch can't be represented as a single OR glob
+      return null;
+    }
+    if (branchPositives.length === 1) {
+      const p = branchPositives[0];
+      const asGlob = p.includes("*") || p.includes("?") ? p : `*${p}*`;
+      positiveGlobsFromBranches.push(asGlob);
+    }
+  }
+
+  extraGlobs.push(...positiveGlobsFromBranches);
+  const normalizedGlobs = normalizeGlobList(extraGlobs);
+
+  const findPaths = findCmd.paths?.length ? [...findCmd.paths] : findCmd.path ? [findCmd.path] : [];
+  const combinedPaths = [...findPaths, ...excludePaths];
+
+  return {
+    ...grepCmd,
+    path: combinedPaths[0],
+    paths: combinedPaths.length > 1 ? combinedPaths : undefined,
+    glob: normalizedGlobs[0],
+    globs: normalizedGlobs.length > 1 ? normalizedGlobs : undefined,
+    limit: grepCmd.limit ?? findCmd.limit,
+    offset: findCmd.offset ?? grepCmd.offset,
+    cursor: findCmd.cursor ?? grepCmd.cursor,
+    cwd: findCmd.cwd ?? grepCmd.cwd,
+  };
 }
 
 function parseSimpleFilterTerms(rawPattern: string, literal: boolean, extended: boolean): string[] | null {

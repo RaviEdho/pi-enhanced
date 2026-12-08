@@ -55,6 +55,14 @@ export interface GrepResult {
   scanDurationMs: number;
 }
 
+export type GrepOutputMode = "matches" | "files" | "count";
+
+export interface FileCountItem {
+  filePath: string;
+  count: number;
+  isDefinition?: boolean;
+}
+
 export interface SearchQueryConstraints {
   /** Cleaned text pattern without special constraint tokens */
   pattern: string;

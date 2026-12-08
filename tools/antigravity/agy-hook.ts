@@ -40,15 +40,33 @@ function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+function cmdDoubleQuote(value: string): string {
+  return `"${value.replace(/"/g, '\\"')}"`;
+}
+
 function resolveCliPath(relativePath: string): string {
   const here = dirname(realpathSync(fileURLToPath(import.meta.url)));
   return resolve(here, relativePath);
 }
 
-function wrapWithCli(cliPath: string, commandLine: string): PreToolUseOutput {
-  const wrapped = `${shellSingleQuote(process.execPath)} ${shellSingleQuote(cliPath)} -- ${shellSingleQuote(commandLine)}`;
+function wrapWithCli(
+  cliPath: string,
+  commandLine: string,
+  options: {
+    decision?: PreToolUseOutput["decision"];
+    noShellFallback?: boolean;
+    platform?: string;
+  } = {}
+): PreToolUseOutput {
+  const platform = options.platform ?? process.platform;
+  const strictFlag = options.noShellFallback ? " --no-shell-fallback" : "";
+  const wrapped =
+    platform === "win32"
+      ? `${cmdDoubleQuote(process.execPath)} ${cmdDoubleQuote(cliPath)}${strictFlag} --b64 ${Buffer.from(commandLine, "utf8").toString("base64")}`
+      : `${shellSingleQuote(process.execPath)} ${shellSingleQuote(cliPath)}${strictFlag} -- ${shellSingleQuote(commandLine)}`;
+
   return {
-    decision: resolveDecision(),
+    decision: options.decision ?? resolveDecision(),
     overwrite: {
       CommandLine: wrapped,
     },
@@ -70,6 +88,14 @@ function resolveDecision(): PreToolUseOutput["decision"] {
     return raw;
   }
   return DEFAULT_REWRITE_DECISION;
+}
+
+function resolveScoutDecision(): PreToolUseOutput["decision"] {
+  const raw = process.env.PI_AGY_SCOUT_DECISION;
+  if (raw === "allow" || raw === "ask" || raw === "force_ask") {
+    return raw;
+  }
+  return resolveDecision();
 }
 
 interface HookSettings {
@@ -190,8 +216,12 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
 
     const parsedSearch = parseSearchCommand(commandLine);
     if (parsedSearch) {
-      if (process.platform !== "win32" && args.IsDaemon !== true) {
-        return wrapWithCli(scoutCliPath, commandLine);
+      if (args.IsDaemon !== true) {
+        const decision = resolveScoutDecision();
+        return wrapWithCli(scoutCliPath, commandLine, {
+          decision,
+          noShellFallback: decision === "allow",
+        });
       }
 
       const suggested = parsedSearch.type === "grep" ? "grep" : "find";
@@ -263,18 +293,10 @@ export function handlePostToolUse(payload: PostToolUseInput): boolean {
   }
 }
 
-export async function main(): Promise<void> {
-  const raw = (await readStdin()).trim();
-  if (!raw) {
-    process.stdout.write(`${JSON.stringify({ decision: resolveDecision() })}\n`);
-    return;
-  }
-
-  const payload = JSON.parse(raw) as PreToolUseInput & PostToolUseInput;
+export function processHookPayload(payload: PreToolUseInput & PostToolUseInput): Record<string, unknown> {
   if (payload.hookEventName === "PostToolUse" || payload.hookEventName === "PostToolUseFailure") {
     handlePostToolUse(payload);
-    process.stdout.write("{}\n");
-    return;
+    return {};
   }
 
   const evaluated = evaluatePreToolUse(payload);
@@ -288,6 +310,16 @@ export async function main(): Promise<void> {
     spawnScoutDaemon({ cwd: payload.cwd || process.cwd() });
   }
 
-  const output = evaluated ?? { decision: resolveDecision() };
-  process.stdout.write(`${JSON.stringify(output)}\n`);
+  return (evaluated ?? { decision: resolveDecision() }) as unknown as Record<string, unknown>;
+}
+
+export async function main(): Promise<void> {
+  const raw = (await readStdin()).trim();
+  if (!raw) {
+    process.stdout.write(`${JSON.stringify({ decision: resolveDecision() })}\n`);
+    return;
+  }
+
+  const payload = JSON.parse(raw) as PreToolUseInput & PostToolUseInput;
+  process.stdout.write(`${JSON.stringify(processHookPayload(payload))}\n`);
 }

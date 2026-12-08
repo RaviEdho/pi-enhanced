@@ -1,5 +1,5 @@
 import { FrecencyTracker } from "./frecency.js";
-import type { FindResultItem, GitFileStatus, SearchMatch } from "./types.js";
+import type { FileCountItem, FindResultItem, GitFileStatus, SearchMatch } from "./types.js";
 
 const MAX_OUTPUT_CHARS = 3500;
 const MAX_LINE_LENGTH = 160;
@@ -188,4 +188,57 @@ export function formatGrepOutput(
   }
 
   return output.trim();
+}
+
+/**
+ * Format `-l` (`--files-with-matches`) output as clean file paths with optional pagination notice.
+ */
+export function formatGrepFilesOutput(
+  files: SearchMatch[],
+  totalFiles: number,
+  cursor?: string
+): string {
+  if (files.length === 0) {
+    return "No matching files found.";
+  }
+
+  const lines = files.map((f) => `${f.filePath}${f.isDefinition ? " [def]" : ""}`);
+  const notices: string[] = [];
+  if (totalFiles > files.length) {
+    notices.push(`Showing ${files.length} of ${totalFiles} matching files`);
+  }
+  if (cursor) {
+    notices.push(`use cursor="${cursor}" for next page`);
+  }
+
+  let output = lines.join("\n");
+  if (notices.length > 0) {
+    output += `\n\n[${notices.join(". ")}]`;
+  }
+  return output;
+}
+
+/**
+ * Format `-c` (`--count`) output as per-file match counts with total summary.
+ */
+export function formatGrepCountsOutput(
+  fileCounts: FileCountItem[],
+  totalFiles: number,
+  totalMatches: number,
+  cursor?: string
+): string {
+  if (fileCounts.length === 0) {
+    return "No matches found.";
+  }
+
+  const lines = fileCounts.map((item) => `${item.filePath}: ${item.count}`);
+  const notices: string[] = [`${totalMatches} total matches across ${totalFiles} files`];
+  if (totalFiles > fileCounts.length) {
+    notices.unshift(`Showing ${fileCounts.length} of ${totalFiles} files`);
+  }
+  if (cursor) {
+    notices.push(`use cursor="${cursor}" for next page`);
+  }
+
+  return `${lines.join("\n")}\n\n[${notices.join(". ")}]`;
 }

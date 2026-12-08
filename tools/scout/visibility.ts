@@ -93,3 +93,34 @@ export function readScoutMcpGateSettings(): ScoutMcpGateSettings {
   const { scoutEnabled, antigravitySyncPlugin } = readCachedSettings();
   return { scoutEnabled, antigravitySyncPlugin };
 }
+
+function hasScoutMcpEntry(mcpPath: string): boolean {
+  if (!existsSync(mcpPath)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(mcpPath, "utf8")) as { mcpServers?: Record<string, unknown> };
+    return Boolean(parsed?.mcpServers && typeof parsed.mcpServers === "object" && "pi-scout" in parsed.mcpServers);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Check whether an Antigravity `pi-scout` MCP configuration is currently active
+ * so CLI/daemon steering messages only reference Scout MCP when it is available.
+ */
+export function isScoutMcpConfigured(cwd?: string): boolean {
+  if (process.env.PI_SCOUT_DISABLE_MCP_HINT === "1") return false;
+  const globalMcp = path.join(os.homedir(), ".gemini", "config", "plugins", "pi-enhanced", "mcp_config.json");
+  if (hasScoutMcpEntry(globalMcp)) return true;
+  if (cwd) {
+    const workspaceMcp = path.join(path.resolve(cwd), ".agents", "plugins", "pi-enhanced", "mcp_config.json");
+    if (hasScoutMcpEntry(workspaceMcp)) return true;
+  }
+  const preferred = process.env.PI_SCOUT_MCP_SERVER?.trim();
+  if (preferred) {
+    const schemaPath = path.join(os.homedir(), ".gemini", "antigravity-cli", "mcp", preferred, "find.json");
+    if (existsSync(schemaPath)) return true;
+  }
+  const standaloneSchema = path.join(os.homedir(), ".gemini", "antigravity-cli", "mcp", "pi-scout", "find.json");
+  return existsSync(standaloneSchema);
+}

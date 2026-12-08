@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { classifyLine } from "./classifier.js";
 import { parseQueryConstraints, scoreFindPath } from "./matcher.js";
 import { TopK } from "./ranking.js";
-import type { FindResultItem, SearchMatch, SearchQueryConstraints } from "./types.js";
+import type { FileCountItem, FindResultItem, GrepOutputMode, SearchMatch, SearchQueryConstraints } from "./types.js";
 import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.js";
 
 const execFileAsync = promisify(execFile);
@@ -103,6 +103,59 @@ export interface ExternalGrepOptions {
   context?: number;
   limit?: number;
   offset?: number;
+  outputMode?: GrepOutputMode;
+}
+
+function parseExternalFilesList(
+  rawOutput: string,
+  cwd: string,
+  offset: number,
+  limit: number
+): { matches: SearchMatch[]; totalMatched: number } {
+  const seen = new Set<string>();
+  const files: SearchMatch[] = [];
+  for (const line of rawOutput.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const displayPath = formatDisplayPath(trimmed, cwd);
+    if (seen.has(displayPath)) continue;
+    seen.add(displayPath);
+    files.push({
+      filePath: displayPath,
+      lineNumber: 1,
+      lineContent: "",
+      isDefinition: false,
+      isImport: false,
+      matchStart: 0,
+      matchEnd: 0,
+    });
+  }
+  return { matches: files.slice(offset, offset + limit), totalMatched: files.length };
+}
+
+function parseExternalCountsList(
+  rawOutput: string,
+  cwd: string,
+  offset: number,
+  limit: number
+): { matches: SearchMatch[]; totalMatched: number; fileCounts: FileCountItem[]; totalFiles: number } {
+  const counts: FileCountItem[] = [];
+  let totalMatched = 0;
+  for (const line of rawOutput.split(/\r?\n/)) {
+    const m = line.match(/^(.*):(\d+)$/);
+    if (!m) continue;
+    const count = parseInt(m[2], 10);
+    if (isNaN(count) || count <= 0) continue;
+    totalMatched += count;
+    counts.push({ filePath: formatDisplayPath(m[1], cwd), count });
+  }
+  counts.sort((a, b) => b.count - a.count);
+  return {
+    matches: [],
+    totalMatched,
+    fileCounts: counts.slice(offset, offset + limit),
+    totalFiles: counts.length,
+  };
 }
 
 function resolveTargetDirs(pathOpt: string | undefined, pathsOpt: readonly string[] | undefined, cwd: string): string[] {
@@ -138,23 +191,24 @@ export async function externalGrep(
   pattern: string,
   options: ExternalGrepOptions,
   cwd: string
-): Promise<{ matches: SearchMatch[]; totalMatched: number }> {
+): Promise<{ matches: SearchMatch[]; totalMatched: number; fileCounts?: FileCountItem[]; totalFiles?: number }> {
+  const outputMode = options.outputMode ?? "matches";
   const targetDirs = resolveTargetDirs(options.path, options.paths, cwd);
   const limit = options.limit ?? 40;
   const offset = options.offset ?? 0;
-  const contextLines = options.context ?? 0;
+  const contextLines = outputMode === "matches" ? (options.context ?? 0) : 0;
 
   // Build ripgrep arguments
   const rgArgs = [
-    "--line-number",
-    "--no-heading",
+    ...(outputMode === "files"
+      ? ["-l"]
+      : outputMode === "count"
+        ? ["--count", "--with-filename"]
+        : ["--line-number", "--no-heading", "-H", "--max-columns=500", "--max-columns-preview"]),
     "--color=never",
     "--no-ignore",
     "--hidden",
     "-g", "!.git/*",
-    "-H",
-    "--max-columns=500",
-    "--max-columns-preview",
   ];
 
   if (options.ignoreCase === true) {
@@ -188,11 +242,18 @@ export async function externalGrep(
     if (err && typeof err.stdout === "string" && err.stdout.length > 0) {
       rawOutput = err.stdout;
     } else if (err.code === 1) {
-      return { matches: [], totalMatched: 0 };
+      return outputMode === "count"
+        ? { matches: [], totalMatched: 0, fileCounts: [], totalFiles: 0 }
+        : { matches: [], totalMatched: 0 };
     } else {
       // Fallback to standard grep if rg is missing or errored without stdout
       try {
-        const grepArgs = ["-rn", "-H", "-I"];
+        const grepArgs =
+          outputMode === "files"
+            ? ["-rl", "-I"]
+            : outputMode === "count"
+              ? ["-rc", "-H", "-I"]
+              : ["-rn", "-H", "-I"];
         if (options.ignoreCase) grepArgs.push("-i");
         if (options.literal) grepArgs.push("-F");
         appendGrepGlobs(grepArgs, options.glob, options.globs);
@@ -210,10 +271,19 @@ export async function externalGrep(
         if (grepErr && typeof grepErr.stdout === "string" && grepErr.stdout.length > 0) {
           rawOutput = grepErr.stdout;
         } else {
-          return { matches: [], totalMatched: 0 };
+          return outputMode === "count"
+            ? { matches: [], totalMatched: 0, fileCounts: [], totalFiles: 0 }
+            : { matches: [], totalMatched: 0 };
         }
       }
     }
+  }
+
+  if (outputMode === "files") {
+    return parseExternalFilesList(rawOutput, cwd, offset, limit);
+  }
+  if (outputMode === "count") {
+    return parseExternalCountsList(rawOutput, cwd, offset, limit);
   }
 
   const rawItems = parseRawGrepOutput(rawOutput, cwd);
@@ -315,6 +385,7 @@ export interface ExternalMultiGrepOptions {
   context?: number;
   limit?: number;
   offset?: number;
+  outputMode?: GrepOutputMode;
 }
 
 /**
@@ -324,27 +395,30 @@ export async function externalMultiGrep(
   patterns: string[],
   options: ExternalMultiGrepOptions,
   cwd: string
-): Promise<{ matches: SearchMatch[]; totalMatched: number }> {
+): Promise<{ matches: SearchMatch[]; totalMatched: number; fileCounts?: FileCountItem[]; totalFiles?: number }> {
+  const outputMode = options.outputMode ?? "matches";
   if (patterns.length === 0) {
-    return { matches: [], totalMatched: 0 };
+    return outputMode === "count"
+      ? { matches: [], totalMatched: 0, fileCounts: [], totalFiles: 0 }
+      : { matches: [], totalMatched: 0 };
   }
 
   const targetDirs = resolveTargetDirs(options.path, options.paths, cwd);
   const limit = options.limit ?? 40;
   const offset = options.offset ?? 0;
-  const contextLines = options.context ?? 0;
+  const contextLines = outputMode === "matches" ? (options.context ?? 0) : 0;
 
   const rgArgs = [
-    "--line-number",
-    "--no-heading",
+    ...(outputMode === "files"
+      ? ["-l"]
+      : outputMode === "count"
+        ? ["--count", "--with-filename"]
+        : ["--line-number", "--no-heading", "-H", "--max-columns=500", "--max-columns-preview"]),
     "--color=never",
     "--no-ignore",
     "--hidden",
     "-g", "!.git/*",
-    "-H",
     "-F",
-    "--max-columns=500",
-    "--max-columns-preview",
   ];
 
   if (options.ignoreCase === true) {
@@ -378,11 +452,18 @@ export async function externalMultiGrep(
     if (err && typeof err.stdout === "string" && err.stdout.length > 0) {
       rawOutput = err.stdout;
     } else if (err.code === 1) {
-      return { matches: [], totalMatched: 0 };
+      return outputMode === "count"
+        ? { matches: [], totalMatched: 0, fileCounts: [], totalFiles: 0 }
+        : { matches: [], totalMatched: 0 };
     } else {
       // Fallback to grep
       try {
-        const grepArgs = ["-rn", "-H", "-I", "-F"];
+        const grepArgs =
+          outputMode === "files"
+            ? ["-rl", "-I", "-F"]
+            : outputMode === "count"
+              ? ["-rc", "-H", "-I", "-F"]
+              : ["-rn", "-H", "-I", "-F"];
         if (options.ignoreCase) grepArgs.push("-i");
         appendGrepGlobs(grepArgs, options.glob, options.globs);
         if (contextLines > 0) {
@@ -402,10 +483,19 @@ export async function externalMultiGrep(
         if (grepErr && typeof grepErr.stdout === "string" && grepErr.stdout.length > 0) {
           rawOutput = grepErr.stdout;
         } else {
-          return { matches: [], totalMatched: 0 };
+          return outputMode === "count"
+            ? { matches: [], totalMatched: 0, fileCounts: [], totalFiles: 0 }
+            : { matches: [], totalMatched: 0 };
         }
       }
     }
+  }
+
+  if (outputMode === "files") {
+    return parseExternalFilesList(rawOutput, cwd, offset, limit);
+  }
+  if (outputMode === "count") {
+    return parseExternalCountsList(rawOutput, cwd, offset, limit);
   }
 
   const rawItems = parseRawGrepOutput(rawOutput, cwd);

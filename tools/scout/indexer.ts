@@ -7,7 +7,7 @@ import { classifyLine } from "./classifier.js";
 import { FileContentCache, type FileContent } from "./content-cache.js";
 import { FrecencyTracker } from "./frecency.js";
 import { fuzzyMatch, matchesConstraints, parseQueryConstraints, scoreFindPath } from "./matcher.js";
-import type { GitFileStatus, IndexedFile, SearchMatch, SearchQueryConstraints } from "./types.js";
+import type { FileCountItem, GitFileStatus, GrepOutputMode, IndexedFile, SearchMatch, SearchQueryConstraints } from "./types.js";
 import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.js";
 
 const execFileAsync = promisify(execFile);
@@ -490,10 +490,12 @@ export class FileIndexer {
       limit?: number;
       offset?: number;
       enableFuzzyFallback?: boolean;
+      outputMode?: GrepOutputMode;
     }
-  ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number }> {
+  ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number; fileCounts?: FileCountItem[]; totalFiles?: number }> {
     await this.scan();
 
+    const outputMode = options?.outputMode ?? "matches";
     const limit = options?.limit ?? 40;
     const offset = options?.offset ?? 0;
     const contextLines = options?.context ?? 0;
@@ -514,6 +516,8 @@ export class FileIndexer {
     }
 
     const matches: SearchMatch[] = [];
+    const fileCountsMap = outputMode === "count" ? new Map<string, FileCountItem>() : undefined;
+    let totalCountMatches = 0;
     let filesSearched = 0;
 
     // Known binary extensions never enter content search. Other binary/size
@@ -558,10 +562,22 @@ export class FileIndexer {
         if (isMatch) {
           const { isDefinition, isImport } = classifyLine(line, { start: matchStart, end: matchEnd });
 
+          if (fileCountsMap) {
+            totalCountMatches++;
+            const existing = fileCountsMap.get(file.relativePath);
+            if (existing) {
+              existing.count++;
+              if (isDefinition) existing.isDefinition = true;
+            } else {
+              fileCountsMap.set(file.relativePath, { filePath: file.relativePath, count: 1, isDefinition });
+            }
+            continue;
+          }
+
           // Collect context lines
           let contextBefore: string[] | undefined;
           let contextAfter: string[] | undefined;
-          if (contextLines > 0) {
+          if (outputMode === "matches" && contextLines > 0) {
             const startBefore = Math.max(0, i - contextLines);
             contextBefore = lines.slice(startBefore, i);
             const endAfter = Math.min(lines.length, i + 1 + contextLines);
@@ -580,16 +596,35 @@ export class FileIndexer {
             contextAfter,
           });
 
+          if (outputMode === "files") {
+            break;
+          }
+
           // Early break if matches exceeded max scan capacity
           if (matches.length >= 300) break;
         }
       }
 
-      if (matches.length >= 300) break;
+      if (outputMode === "matches" && matches.length >= 300) break;
+    }
+
+    if (fileCountsMap) {
+      const sorted = [...fileCountsMap.values()].sort((a, b) => {
+        if (a.isDefinition && !b.isDefinition) return -1;
+        if (!a.isDefinition && b.isDefinition) return 1;
+        return b.count - a.count;
+      });
+      return {
+        matches: [],
+        totalMatched: totalCountMatches,
+        filesSearched,
+        fileCounts: sorted.slice(offset, offset + limit),
+        totalFiles: sorted.length,
+      };
     }
 
     // Fuzzy fallback: if exact/regex search produced zero hits, try fuzzy match on lines
-    if (matches.length === 0 && options?.enableFuzzyFallback !== false && pattern.length >= 3) {
+    if (outputMode === "matches" && matches.length === 0 && options?.enableFuzzyFallback !== false && pattern.length >= 3) {
       const first = new TopK<IndexedFile>(50, (a, b) => b.frecencyScore - a.frecencyScore);
       for (const file of candidateFiles) first.add(file);
       for await (const { file, content } of this.readCandidates(first.sorted())) {
@@ -656,10 +691,12 @@ export class FileIndexer {
       context?: number;
       limit?: number;
       offset?: number;
+      outputMode?: GrepOutputMode;
     }
-  ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number }> {
+  ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number; fileCounts?: FileCountItem[]; totalFiles?: number }> {
     await this.scan();
 
+    const outputMode = options?.outputMode ?? "matches";
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
     const contextLines = options?.context ?? 0;
@@ -679,6 +716,8 @@ export class FileIndexer {
     const ranked = rankFirstBatch(candidateFiles, (a, b) => b.frecencyScore - a.frecencyScore);
 
     const matches: SearchMatch[] = [];
+    const fileCountsMap = outputMode === "count" ? new Map<string, FileCountItem>() : undefined;
+    let totalCountMatches = 0;
     let filesSearched = 0;
 
     for await (const { file, content } of this.readCandidates(ranked)) {
@@ -688,14 +727,29 @@ export class FileIndexer {
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         let folded: string | undefined;
+        let matchedThisLine = false;
         for (const { pattern, ignoreCase, needle } of needles) {
           const haystack = ignoreCase ? (folded ??= line.toLowerCase()) : line;
           const idx = haystack.indexOf(needle);
           if (idx !== -1) {
+            matchedThisLine = true;
             const { isDefinition, isImport } = classifyLine(line, { start: idx, end: idx + pattern.length });
+
+            if (fileCountsMap) {
+              totalCountMatches++;
+              const existing = fileCountsMap.get(file.relativePath);
+              if (existing) {
+                existing.count++;
+                if (isDefinition) existing.isDefinition = true;
+              } else {
+                fileCountsMap.set(file.relativePath, { filePath: file.relativePath, count: 1, isDefinition });
+              }
+              break;
+            }
+
             let contextBefore: string[] | undefined;
             let contextAfter: string[] | undefined;
-            if (contextLines > 0) {
+            if (outputMode === "matches" && contextLines > 0) {
               const startBefore = Math.max(0, i - contextLines);
               contextBefore = lines.slice(startBefore, i);
               const endAfter = Math.min(lines.length, i + 1 + contextLines);
@@ -718,9 +772,27 @@ export class FileIndexer {
           }
         }
 
-        if (matches.length >= 250) break;
+        if (matchedThisLine && outputMode === "files") {
+          break;
+        }
+        if (outputMode === "matches" && matches.length >= 250) break;
       }
-      if (matches.length >= 250) break;
+      if (outputMode === "matches" && matches.length >= 250) break;
+    }
+
+    if (fileCountsMap) {
+      const sorted = [...fileCountsMap.values()].sort((a, b) => {
+        if (a.isDefinition && !b.isDefinition) return -1;
+        if (!a.isDefinition && b.isDefinition) return 1;
+        return b.count - a.count;
+      });
+      return {
+        matches: [],
+        totalMatched: totalCountMatches,
+        filesSearched,
+        fileCounts: sorted.slice(offset, offset + limit),
+        totalFiles: sorted.length,
+      };
     }
 
     matches.sort((a, b) => {

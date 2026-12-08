@@ -6,13 +6,40 @@ import { disposeScoutIndex, executeParsedSearch } from "./engine.js";
 import { resolveTargetPath } from "./external.js";
 import { FrecencyTracker } from "./frecency.js";
 import { parseSearchCommand, type ParsedSearchCommand } from "./search-command.js";
+import { isScoutMcpConfigured } from "./visibility.js";
 
-function parseCommandArg(argv: readonly string[]): string {
-  const dashDash = argv.indexOf("--");
-  const rest = dashDash >= 0 ? argv.slice(dashDash + 1) : argv;
-  if (rest.length === 0) return "";
-  if (rest.length === 1) return rest[0] ?? "";
-  return rest.join(" ");
+function parseCliArgs(argv: readonly string[]): { command: string; noShellFallback: boolean } {
+  let noShellFallback = false;
+  const filtered: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--no-shell-fallback") {
+      noShellFallback = true;
+      continue;
+    }
+    if (arg === "--b64" && i + 1 < argv.length) {
+      try {
+        return {
+          command: Buffer.from(argv[i + 1], "base64").toString("utf8"),
+          noShellFallback,
+        };
+      } catch {
+        return { command: "", noShellFallback };
+      }
+    }
+    if (arg === "--") {
+      const rest = argv.slice(i + 1);
+      return {
+        command: rest.length === 1 ? (rest[0] ?? "") : rest.join(" "),
+        noShellFallback,
+      };
+    }
+    filtered.push(arg);
+  }
+  return {
+    command: filtered.length === 1 ? (filtered[0] ?? "") : filtered.join(" "),
+    noShellFallback,
+  };
 }
 
 function executeShellCommand(command: string): Promise<{ rawOutput: string; exitCode: number }> {
@@ -60,7 +87,8 @@ export async function runScoutCliCommand(
       throw new Error(`Directory does not exist: ${parsed.cwd}`);
     }
     const res = await executeParsedSearch(parsed, cwd);
-    return formatScoutCliOutput(command, parsed.type, res.output, false);
+    const mcpAvailable = isScoutMcpConfigured(cwd);
+    return formatScoutCliOutput(command, parsed.type, res.output, false, parsed.countTotalOnly, mcpAvailable);
   } finally {
     FrecencyTracker.saveIfInitialized();
     disposeScoutIndex();
@@ -71,9 +99,10 @@ export async function main(
   argv: readonly string[] = process.argv.slice(2),
   options: { skipDaemonSpawn?: boolean } = {}
 ): Promise<void> {
-  const command = parseCommandArg(argv).trim();
+  const { command: rawCommand, noShellFallback } = parseCliArgs(argv);
+  const command = rawCommand.trim();
   if (!command) {
-    process.stderr.write("Usage: scout-exec -- <command>\n");
+    process.stderr.write("Usage: scout-exec [--no-shell-fallback] (-- <command> | --b64 <base64>)\n");
     process.exit(2);
     return;
   }
@@ -88,8 +117,17 @@ export async function main(
       writeAndExit(output, 0);
       return;
     } catch {
+      if (noShellFallback) {
+        process.stderr.write("Scout strict mode: refusing unparsed shell fallback.\n");
+        process.exit(1);
+        return;
+      }
       // Fail open: fall back to executing the original shell search command.
     }
+  } else if (noShellFallback) {
+    process.stderr.write("Scout strict mode: refusing unparsed shell fallback.\n");
+    process.exit(1);
+    return;
   }
 
   const { rawOutput, exitCode } = await executeShellCommand(command);
