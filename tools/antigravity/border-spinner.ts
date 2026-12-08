@@ -104,10 +104,34 @@ function capitalize(value: string): string {
 function effectiveEffort(ctx: ExtensionContext): string | undefined {
   const active = currentPipeEffort();
   if (active) return active;
-  const entry = loadCachedModels()?.find((m) => m.id === ctx.model?.id);
+  // Pi invalidates the extension ctx once its session is replaced or reloaded;
+  // every property access on it then throws. The animation timer may still
+  // tick before the spinner is torn down, so fall back to the level last seen.
+  const thinking = readThinkingLevel(ctx);
+  const entry = loadCachedModels()?.find((m) => m.id === readModelId(ctx));
   // Unsupported selections collapse to a level the agent can run; the raw
   // value is only used when no Antigravity model is resolvable.
-  return clampEffort(ctx.thinkingLevel, entry?.efforts) ?? ctx.thinkingLevel;
+  return clampEffort(thinking, entry?.efforts) ?? thinking;
+}
+
+let lastKnownThinkingLevel: string | undefined;
+
+/** `ctx.thinkingLevel` that never throws after the ctx went stale. */
+function readThinkingLevel(ctx: ExtensionContext): string | undefined {
+  try {
+    lastKnownThinkingLevel = ctx.thinkingLevel;
+  } catch {
+    // Stale ctx: reuse the last value read while the session was live.
+  }
+  return lastKnownThinkingLevel;
+}
+
+function readModelId(ctx: ExtensionContext): string | undefined {
+  try {
+    return ctx.model?.id;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -134,7 +158,16 @@ export class BorderSpinner implements Component {
   ) {
     this.readLevel = typeof levelOrColor === "function" ? levelOrColor : () => levelOrColor;
     this.readColor = borderColorFn ?? (() => resolveThinkingColor(theme, this.readLevel()));
-    const colorFn = (text: string) => this.readColor()(text);
+    const colorFn = (text: string) => {
+      // Runs on every animation frame (~12/s). A stale ctx, a disposed
+      // editor, or a theme lookup must never surface as an uncaught
+      // exception from a timer callback, which would take Pi down.
+      try {
+        return this.readColor()(text);
+      } catch {
+        return text;
+      }
+    };
     this.loader = new Loader(tui, colorFn, colorFn, message);
     this.message = message;
     this.lastLevel = this.readLevel();
@@ -304,16 +337,36 @@ export function setBorderSpinnerMessage(message: string): void {
 /** Remove the spinner and restore the editor the user had. */
 export function hideBorderSpinner(ctx: ExtensionContext): void {
   if (!installed) return;
-  const { editor, spinner, previous } = installed;
+  const { previous } = installed;
+  disposeInstalledSpinner();
+  try {
+    ctx.ui.setEditorComponent(previous ?? undefined);
+  } catch {
+    // Best-effort.
+  }
+}
+
+/**
+ * Stop the spinner without touching the extension ctx.
+ *
+ * Pi invalidates the ctx during session replacement (`/new`, `/resume`,
+ * `/fork`, `/reload`), after which even `ctx.ui` throws. The spinner's
+ * animation timer must be stopped *before* that happens, because it keeps
+ * reading the editor's border color (and through it `ctx.thinkingLevel`) on
+ * every frame. The replacement session installs its own editor, so the
+ * editor restore is intentionally skipped here.
+ */
+export function disposeInstalledSpinner(): void {
+  if (!installed) return;
+  const { editor, spinner } = installed;
   installed = undefined;
   try {
     editor.setWorkingStatusIndicator?.(undefined);
-    spinner.dispose();
   } catch {
     // Best-effort.
   }
   try {
-    ctx.ui.setEditorComponent(previous ?? undefined);
+    spinner.dispose();
   } catch {
     // Best-effort.
   }

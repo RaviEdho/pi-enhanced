@@ -45,14 +45,24 @@ function renderTitle(name: string, width: number): string {
 }
 
 function effectiveThinkingLevel(ctx: ExtensionContext | undefined): string {
-  const raw = ctx?.thinkingLevel || "off";
-  if (isAgyModel(ctx?.model)) {
+  // Pi invalidates the extension ctx after a session replacement or reload, and
+  // every property access on it then throws. This getter also runs from the
+  // working spinner's animation timer, so it must never propagate that error.
+  let model: unknown;
+  let raw: string | undefined;
+  try {
+    model = ctx?.model;
+    raw = ctx?.thinkingLevel;
+  } catch {
+    model = undefined;
+  }
+  if (isAgyModel(model as ExtensionContext["model"])) {
     const active = currentPipeEffort();
     if (active) return active;
-    const entry = loadCachedModels()?.find((m) => m.id === ctx?.model?.id);
-    return clampEffort(raw, entry?.efforts) ?? raw;
+    const entry = loadCachedModels()?.find((m) => m.id === (model as { id?: string } | undefined)?.id);
+    return clampEffort(raw || "off", entry?.efforts) ?? raw ?? "off";
   }
-  return raw;
+  return raw || lastThinkingLevel || "off";
 }
 
 function resolveThinkingBorderColor(level: string): ((s: string) => string) | undefined {
@@ -68,6 +78,16 @@ function resolveThinkingBorderColor(level: string): ((s: string) => string) | un
     }
   }
   return undefined;
+}
+
+/**
+ * Last thinking level observed on a live ctx. Used only after that ctx went
+ * stale, so the border keeps its last color instead of throwing.
+ */
+let lastThinkingLevel: string | undefined;
+
+function rememberThinkingLevel(level: string): void {
+  lastThinkingLevel = level;
 }
 
 /** Preserve Pi's editor controls and spinner, with responsive top-border labels. */
@@ -98,15 +118,21 @@ export class PlanModeEditor extends CustomEditor {
     //   levels on virtual Antigravity models never produce a wrong/two-tone border.
     Object.defineProperty(this, "borderColor", {
       get: () => {
+        let thinking = "off";
+        try {
+          thinking = effectiveThinkingLevel(this.ctx);
+          rememberThinkingLevel(thinking);
+        } catch {
+          thinking = lastThinkingLevel ?? "off";
+        }
         if (PlanModeManager.getInstance().isEnabled()) {
-          const thinking = effectiveThinkingLevel(this.ctx);
           return (s: string) => PlanModeManager.getInstance().formatPlanText(s, thinking);
         }
         if (this.getText().trimStart().startsWith("!")) {
           return this._nativeBorderColor || ((s: string) => s);
         }
         if (this.ctx) {
-          const themed = resolveThinkingBorderColor(effectiveThinkingLevel(this.ctx));
+          const themed = resolveThinkingBorderColor(thinking);
           if (themed) return themed;
         }
         return this._nativeBorderColor || ((s: string) => s);
@@ -135,7 +161,14 @@ export class PlanModeEditor extends CustomEditor {
 
   protected override renderTopBorder(width: number, hiddenLineCount: number): string {
     if (width <= 0) return "";
-    const name = stripVTControlCharacters(this.ctx?.sessionManager?.getSessionName?.() ?? "")
+    // Renders on every frame; the ctx throws once Pi invalidated it.
+    let sessionName = "";
+    try {
+      sessionName = this.ctx?.sessionManager?.getSessionName?.() ?? "";
+    } catch {
+      sessionName = "";
+    }
+    const name = stripVTControlCharacters(sessionName)
       .replace(/[\r\n\t]+/g, " ").trim();
     const overflow = hiddenLineCount > 0 ? ` ↑ ${hiddenLineCount} more ` : "";
     const indicator = this.status;

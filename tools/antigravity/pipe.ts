@@ -40,7 +40,7 @@ import {
   restorePipeQueuesToEditor,
   shiftPipeFollowUp,
 } from "./pipe-input.js";
-import { hideBorderSpinner, showBorderSpinner } from "./border-spinner.js";
+import { disposeInstalledSpinner, hideBorderSpinner, showBorderSpinner } from "./border-spinner.js";
 import { flushThinking, setThinking, resetThinking } from "./thinking-block.js";
 import {
   clearStreamBlocks,
@@ -172,8 +172,24 @@ export function rejectIfPipeBusy(ctx: ExtensionContext): boolean {
   return true;
 }
 
-/** Whether the active transcript branch has prior Antigravity activity to continue from. */
-export function hasPriorPipeTurn(ctx: ExtensionContext): boolean {
+/**
+ * Whether `ctx` still belongs to the active session.
+ *
+ * Pi invalidates the extension ctx when the session is replaced or reloaded
+ * (`/new`, `/resume`, `/fork`, `/reload`), after which every property access on
+ * it throws. A pipe turn that was still running at that point must stop
+ * touching the ctx instead of letting that error escape the input handler.
+ */
+function ctxIsLive(ctx: ExtensionContext): boolean {
+  try {
+    void ctx.hasUI;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the active transcript branch has prior Antigravity activity to continue from. */export function hasPriorPipeTurn(ctx: ExtensionContext): boolean {
   if (activeBinding(ctx) || state.sessionBinding || state.pendingResume || state.pendingForkFrom) {
     return true;
   }
@@ -882,6 +898,11 @@ async function runPipeTurn(
       durationMs: Date.now() - startedAt,
       error: errorMessage,
     };
+    // The session may have been replaced (see `session_shutdown`), which
+    // aborts the turn *and* invalidates the ctx. Nothing can be recorded or
+    // repainted on that session anymore, so stop here rather than throwing
+    // out of the input handler.
+    if (!ctxIsLive(ctx)) return { text: undefined, aborted, error: turnError };
     if (ctx.hasUI && streamedAnyText) {
       if (lastEmittedKind === "text") {
         if (finalizeStreamTurn(turnId, { error: errorMessage })) {
@@ -897,9 +918,14 @@ async function runPipeTurn(
   } finally {
     state.running = false;
     state.controller = undefined;
-    if (ctx.hasUI) {
+    // The session may have been replaced while this turn ran (see the
+    // `session_shutdown` handler), in which case the ctx is stale and every
+    // access throws. The spinner is already disposed in that case.
+    if (ctxIsLive(ctx)) {
       if (usingNativeWorking) hideBorderSpinner(ctx);
       else ctx.ui.setWidget(LOADER_KEY, undefined);
+    } else {
+      disposeInstalledSpinner();
     }
   }
   return { text: turnText, aborted, error: turnError };
@@ -1011,8 +1037,7 @@ function recordTurnTelemetry(
 }
 
 /** Rehydrate cumulative Antigravity footer telemetry from the active transcript branch. */
-function rehydrateExternalStats(ctx: ExtensionContext): void {
-  clearExternalTurnStats(AGY_PROVIDER_ID);
+function rehydrateExternalStats(ctx: ExtensionContext): void {  clearExternalTurnStats(AGY_PROVIDER_ID);
   for (const entry of ctx.sessionManager.getBranch()) {
     if (entry.type !== "custom" || entry.customType !== PIPE_ENTRY_TYPE) continue;
     const data = entry.data as Partial<PipeTurnEntry> | undefined;
@@ -1093,6 +1118,15 @@ export function registerPipeMode(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", async () => {
+    // Pi invalidates the extension ctx right after this handler returns
+    // (`session_shutdown` → `dispose()` → `invalidate()`), and every access
+    // to it then throws. A pipe turn can still be running (for example a
+    // long `run_command` or an open elicitation), so stop it and tear down
+    // the border spinner *now*: its animation timer reads the editor border
+    // color (and through it `ctx.thinkingLevel`) on every frame, and a frame
+    // after invalidation would crash Pi with an uncaught exception.
+    state.controller?.abort();
+    disposeInstalledSpinner();
     releaseConversation();
     state.sessionBinding = undefined;
     state.pendingResume = undefined;
