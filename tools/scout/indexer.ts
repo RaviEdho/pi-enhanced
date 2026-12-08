@@ -358,25 +358,43 @@ export class FileIndexer {
   /**
    * Helper to build clean constraints from explicit path and glob options
    */
-  public buildPathAndGlobConstraints(pathOpt?: string, globOpt?: string): SearchQueryConstraints {
+  public buildPathAndGlobConstraints(
+    pathOpt?: string,
+    globOpt?: string,
+    pathsOpt?: readonly string[],
+    globsOpt?: readonly string[]
+  ): SearchQueryConstraints {
     const constraints: SearchQueryConstraints = { pattern: "" };
 
-    if (pathOpt && pathOpt !== ".") {
-      let p = pathOpt.trim().replace(/\\/g, "/");
+    const rawPaths = pathsOpt?.length ? pathsOpt : pathOpt ? [pathOpt] : [];
+    const includePaths: string[] = [];
+    const excludePaths: string[] = [];
+    for (const rawPath of rawPaths) {
+      let p = rawPath.trim().replace(/\\/g, "/");
+      if (!p || p === ".") continue;
+      if (p.startsWith("!") && p.length > 1) {
+        excludePaths.push(p.slice(1).replace(/^\.\//, ""));
+        continue;
+      }
       if (path.isAbsolute(p)) {
         p = path.relative(this.cwd, p).replace(/\\/g, "/");
       }
       p = p.replace(/^\.\//, "");
       if (p && p !== ".") {
-        constraints.includePaths = [p];
+        includePaths.push(p);
       }
     }
+    if (includePaths.length > 0) {
+      constraints.includePaths = includePaths;
+    }
+    if (excludePaths.length > 0) {
+      constraints.excludePaths = excludePaths;
+    }
 
-    if (globOpt) {
-      const trimmed = globOpt.trim();
-      if (trimmed) {
-        constraints.globs = [trimmed];
-      }
+    const rawGlobs = globsOpt?.length ? globsOpt : globOpt ? [globOpt] : [];
+    const globs = rawGlobs.map((g) => g.trim()).filter(Boolean);
+    if (globs.length > 0) {
+      constraints.globs = globs;
     }
 
     return constraints;
@@ -387,13 +405,16 @@ export class FileIndexer {
    */
   public async findFiles(
     query: string | readonly SearchQueryConstraints[],
-    options?: { limit?: number; offset?: number; path?: string }
+    options?: { limit?: number; offset?: number; path?: string; paths?: readonly string[] }
   ): Promise<{ files: IndexedFile[]; totalMatched: number }> {
     const queries = typeof query === "string" ? [parseQueryConstraints(query)] : query;
     await this.scan();
     // Explicit Git filters should reflect staging/deletion changes immediately.
     if (queries.some((query) => query.gitFilter)) await this.refreshGitStatus();
-    const scope = options?.path ? path.relative(this.cwd, path.resolve(this.cwd, options.path)).replace(/\\/g, "/") : "";
+    const rawPaths = options?.paths?.length ? options.paths : options?.path ? [options.path] : [];
+    const scopes = rawPaths
+      .map((p) => path.relative(this.cwd, path.resolve(this.cwd, p)).replace(/\\/g, "/"))
+      .filter((s) => s && s !== ".");
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
 
@@ -401,7 +422,9 @@ export class FileIndexer {
     let totalMatched = 0;
 
     const considerFile = (file: IndexedFile, matchingQueries = queries) => {
-      if (scope && file.relativePath !== scope && !file.relativePath.startsWith(`${scope}/`)) return;
+      if (scopes.length > 0 && !scopes.some((scope) => file.relativePath === scope || file.relativePath.startsWith(`${scope}/`))) {
+        return;
+      }
       const matchScore = scoreFindPath(file.relativePath, matchingQueries, file.gitStatus);
       if (matchScore === undefined) return;
 
@@ -458,7 +481,9 @@ export class FileIndexer {
     pattern: string,
     options?: {
       path?: string;
+      paths?: readonly string[];
       glob?: string;
+      globs?: readonly string[];
       ignoreCase?: boolean;
       literal?: boolean;
       context?: number;
@@ -472,7 +497,7 @@ export class FileIndexer {
     const limit = options?.limit ?? 40;
     const offset = options?.offset ?? 0;
     const contextLines = options?.context ?? 0;
-    const constraints = this.buildPathAndGlobConstraints(options?.path, options?.glob);
+    const constraints = this.buildPathAndGlobConstraints(options?.path, options?.glob, options?.paths, options?.globs);
 
     // Smart case: if pattern is all lower case, default to case-insensitive
     const isAllLower = pattern.toLowerCase() === pattern;
@@ -624,7 +649,9 @@ export class FileIndexer {
     patterns: string[],
     options?: {
       path?: string;
+      paths?: readonly string[];
       glob?: string;
+      globs?: readonly string[];
       ignoreCase?: boolean;
       context?: number;
       limit?: number;
@@ -636,7 +663,7 @@ export class FileIndexer {
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
     const contextLines = options?.context ?? 0;
-    const constraints = this.buildPathAndGlobConstraints(options?.path, options?.glob);
+    const constraints = this.buildPathAndGlobConstraints(options?.path, options?.glob, options?.paths, options?.globs);
     const needles = patterns.map((pattern) => {
       const ignoreCase = options?.ignoreCase ?? (pattern.toLowerCase() === pattern);
       return { pattern, ignoreCase, needle: ignoreCase ? pattern.toLowerCase() : pattern };

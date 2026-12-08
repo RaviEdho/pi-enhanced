@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
-import { disposeScoutIndex, executeFind, executeGrep } from "./engine.js";
+import { existsSync } from "node:fs";
+import { disposeScoutIndex, executeParsedSearch } from "./engine.js";
+import { resolveTargetPath } from "./external.js";
 import { FrecencyTracker } from "./frecency.js";
 import { parseSearchCommand, type ParsedSearchCommand } from "./search-command.js";
 
@@ -59,28 +61,10 @@ export async function runScoutCliCommand(
   cwd = process.cwd()
 ): Promise<string> {
   try {
-    const res =
-      parsed.type === "grep"
-        ? await executeGrep(
-            {
-              pattern: parsed.pattern,
-              path: parsed.path,
-              glob: parsed.glob,
-              ignoreCase: parsed.ignoreCase,
-              literal: parsed.literal,
-              context: parsed.context,
-              limit: parsed.limit,
-            },
-            cwd
-          )
-        : await executeFind(
-            {
-              pattern: parsed.pattern,
-              path: parsed.path,
-              limit: parsed.limit,
-            },
-            cwd
-          );
+    if (parsed.cwd && !existsSync(resolveTargetPath(parsed.cwd, cwd))) {
+      throw new Error(`Directory does not exist: ${parsed.cwd}`);
+    }
+    const res = await executeParsedSearch(parsed, cwd);
 
     const body = stripEphemeralCursorNotice(res.output);
     const header = `[pi-scout] Intercepted \`${command}\` (tip: use Scout MCP \`${parsed.type}\` for warm in-memory index & pagination)`;

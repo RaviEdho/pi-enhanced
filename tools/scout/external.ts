@@ -95,12 +95,39 @@ function parseRawGrepOutput(rawOutput: string, cwd: string): RawLineItem[] {
 
 export interface ExternalGrepOptions {
   path?: string;
+  paths?: readonly string[];
   glob?: string;
+  globs?: readonly string[];
   ignoreCase?: boolean;
   literal?: boolean;
   context?: number;
   limit?: number;
   offset?: number;
+}
+
+function resolveTargetDirs(pathOpt: string | undefined, pathsOpt: readonly string[] | undefined, cwd: string): string[] {
+  const raw = pathsOpt?.length ? pathsOpt : [pathOpt || cwd];
+  return raw.map((p) => resolveTargetPath(p, cwd));
+}
+
+function appendRgGlobs(rgArgs: string[], globOpt: string | undefined, globsOpt: readonly string[] | undefined): void {
+  const globs = globsOpt?.length ? globsOpt : globOpt ? [globOpt] : [];
+  for (const g of globs) {
+    if (g.trim()) rgArgs.push("-g", g.trim());
+  }
+}
+
+function appendGrepGlobs(grepArgs: string[], globOpt: string | undefined, globsOpt: readonly string[] | undefined): void {
+  const globs = globsOpt?.length ? globsOpt : globOpt ? [globOpt] : [];
+  for (const raw of globs) {
+    const g = raw.trim();
+    if (!g) continue;
+    if (g.startsWith("!")) {
+      grepArgs.push(`--exclude=${g.slice(1)}`);
+    } else {
+      grepArgs.push(`--include=${g}`);
+    }
+  }
 }
 
 /**
@@ -112,7 +139,7 @@ export async function externalGrep(
   options: ExternalGrepOptions,
   cwd: string
 ): Promise<{ matches: SearchMatch[]; totalMatched: number }> {
-  const targetDir = resolveTargetPath(options.path || cwd, cwd);
+  const targetDirs = resolveTargetDirs(options.path, options.paths, cwd);
   const limit = options.limit ?? 40;
   const offset = options.offset ?? 0;
   const contextLines = options.context ?? 0;
@@ -142,15 +169,13 @@ export async function externalGrep(
     rgArgs.push("-F");
   }
 
-  if (options.glob) {
-    rgArgs.push("-g", options.glob);
-  }
+  appendRgGlobs(rgArgs, options.glob, options.globs);
 
   if (contextLines > 0) {
     rgArgs.push("-C", String(Math.min(5, contextLines)));
   }
 
-  rgArgs.push("-e", pattern, "--", targetDir);
+  rgArgs.push("-e", pattern, "--", ...targetDirs);
 
   let rawOutput = "";
   try {
@@ -170,17 +195,11 @@ export async function externalGrep(
         const grepArgs = ["-rn", "-H", "-I"];
         if (options.ignoreCase) grepArgs.push("-i");
         if (options.literal) grepArgs.push("-F");
-        if (options.glob) {
-          if (options.glob.startsWith("!")) {
-            grepArgs.push(`--exclude=${options.glob.slice(1)}`);
-          } else {
-            grepArgs.push(`--include=${options.glob}`);
-          }
-        }
+        appendGrepGlobs(grepArgs, options.glob, options.globs);
         if (contextLines > 0) {
           grepArgs.push("-C", String(Math.min(5, contextLines)));
         }
-        grepArgs.push("-e", pattern, "--", targetDir);
+        grepArgs.push("-e", pattern, "--", ...targetDirs);
 
         const { stdout } = await execFileAsync("grep", grepArgs, {
           maxBuffer: 10 * 1024 * 1024,
@@ -289,7 +308,9 @@ export async function externalGrep(
 
 export interface ExternalMultiGrepOptions {
   path?: string;
+  paths?: readonly string[];
   glob?: string;
+  globs?: readonly string[];
   ignoreCase?: boolean;
   context?: number;
   limit?: number;
@@ -308,7 +329,7 @@ export async function externalMultiGrep(
     return { matches: [], totalMatched: 0 };
   }
 
-  const targetDir = resolveTargetPath(options.path || cwd, cwd);
+  const targetDirs = resolveTargetDirs(options.path, options.paths, cwd);
   const limit = options.limit ?? 40;
   const offset = options.offset ?? 0;
   const contextLines = options.context ?? 0;
@@ -334,9 +355,7 @@ export async function externalMultiGrep(
     rgArgs.push("-S");
   }
 
-  if (options.glob) {
-    rgArgs.push("-g", options.glob);
-  }
+  appendRgGlobs(rgArgs, options.glob, options.globs);
 
   if (contextLines > 0) {
     rgArgs.push("-C", String(Math.min(5, contextLines)));
@@ -346,7 +365,7 @@ export async function externalMultiGrep(
     rgArgs.push("-e", pat);
   }
 
-  rgArgs.push("--", targetDir);
+  rgArgs.push("--", ...targetDirs);
 
   let rawOutput = "";
   try {
@@ -365,20 +384,14 @@ export async function externalMultiGrep(
       try {
         const grepArgs = ["-rn", "-H", "-I", "-F"];
         if (options.ignoreCase) grepArgs.push("-i");
-        if (options.glob) {
-          if (options.glob.startsWith("!")) {
-            grepArgs.push(`--exclude=${options.glob.slice(1)}`);
-          } else {
-            grepArgs.push(`--include=${options.glob}`);
-          }
-        }
+        appendGrepGlobs(grepArgs, options.glob, options.globs);
         if (contextLines > 0) {
           grepArgs.push("-C", String(Math.min(5, contextLines)));
         }
         for (const pat of patterns) {
           grepArgs.push("-e", pat);
         }
-        grepArgs.push("--", targetDir);
+        grepArgs.push("--", ...targetDirs);
 
         const { stdout } = await execFileAsync("grep", grepArgs, {
           maxBuffer: 10 * 1024 * 1024,
@@ -477,6 +490,7 @@ export async function externalMultiGrep(
 
 export interface ExternalFindOptions {
   path?: string;
+  paths?: readonly string[];
   limit?: number;
   offset?: number;
 }
@@ -495,7 +509,7 @@ export async function externalFind(
   cwd: string
 ): Promise<{ items: FindResultItem[]; totalMatched: number }> {
   const queries = typeof query === "string" ? [parseQueryConstraints(query)] : query;
-  const targetDir = resolveTargetPath(options.path || cwd, cwd);
+  const targetDirs = resolveTargetDirs(options.path, options.paths, cwd);
   const limit = options.limit ?? 30;
   const offset = options.offset ?? 0;
 
@@ -503,7 +517,7 @@ export async function externalFind(
   try {
     const { stdout } = await execFileAsync(
       "rg",
-      ["--files", "--no-ignore", "--hidden", "-g", "!.git/*", "--max-depth=15", targetDir],
+      ["--files", "--no-ignore", "--hidden", "-g", "!.git/*", "--max-depth=15", ...targetDirs],
       {
         maxBuffer: 10 * 1024 * 1024,
         timeout: 10000,
@@ -514,7 +528,7 @@ export async function externalFind(
     try {
       const { stdout } = await execFileAsync(
         "find",
-        [targetDir, "-maxdepth", "15", "-not", "(", "-path", "*/.git/*", "-prune", ")", "-type", "f"],
+        [...targetDirs, "-maxdepth", "15", "-not", "(", "-path", "*/.git/*", "-prune", ")", "-type", "f"],
         {
           maxBuffer: 10 * 1024 * 1024,
           timeout: 10000,
@@ -522,7 +536,7 @@ export async function externalFind(
       );
       rawOutput = stdout;
     } catch {
-      throw new Error(`Could not scan files in ${formatDisplayPath(targetDir, cwd)}. Check that the path is readable or try a narrower directory.`);
+      throw new Error(`Could not scan files in ${targetDirs.map((d) => formatDisplayPath(d, cwd)).join(", ")}. Check that the path is readable or try a narrower directory.`);
     }
   }
 
@@ -547,7 +561,7 @@ export async function findDirectories(
   options: ExternalFindOptions & { depth: number },
   cwd: string,
 ): Promise<{ items: FindResultItem[]; totalMatched: number }> {
-  const root = resolveTargetPath(options.path || cwd, cwd);
+  const roots = resolveTargetDirs(options.path, options.paths, cwd);
   const limit = options.limit ?? 30;
   const offset = options.offset ?? 0;
   const { includeHidden } = readScoutVisibilitySettings();
@@ -575,6 +589,8 @@ export async function findDirectories(
     }
   }
 
-  await walk(root, "", 1);
+  for (const root of roots) {
+    await walk(root, "", 1);
+  }
   return { items: scored.sorted().slice(offset, offset + limit), totalMatched };
 }

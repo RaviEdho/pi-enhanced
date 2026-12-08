@@ -182,8 +182,17 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
     settings.scoutInterceptShell &&
     process.env.PI_SCOUT_AGY_DISABLED !== "1"
   ) {
+    const scoutCliPath = resolveCliPath("../scout/cli.mjs");
+    if (commandLine.includes(scoutCliPath) || commandLine.includes("tools/scout/cli.mjs")) {
+      return null;
+    }
+
     const parsedSearch = parseSearchCommand(commandLine);
     if (parsedSearch) {
+      if (process.platform !== "win32" && args.IsDaemon !== true) {
+        return wrapWithCli(scoutCliPath, commandLine);
+      }
+
       const suggested = parsedSearch.type === "grep" ? "grep" : "find";
       const mcpTarget = resolveScoutMcpTarget(suggested, payload.cwd);
       if (mcpTarget) {
@@ -194,17 +203,8 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
             `Use \`call_mcp_tool\` with ServerName \`${mcpTarget.serverName}\` and ToolName \`${suggested}\` instead ` +
             `(read its schema at \`${mcpTarget.schemaPath}\` first if not yet loaded, and pass \`cwd\` when searching outside the workspace root).`,
         };
-    const scoutCliPath = resolveCliPath("../scout/cli.mjs");
-    if (commandLine.includes(scoutCliPath) || commandLine.includes("tools/scout/cli.mjs")) {
-      return null;
-    }
-
       }
     }
-      if (process.platform !== "win32" && args.IsDaemon !== true) {
-        return wrapWithCli(scoutCliPath, commandLine);
-      }
-
   }
 
   // 2. Compressor rewrite: wrap supported non-daemon commands through cli.mjs.

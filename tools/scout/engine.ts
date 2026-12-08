@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { parseQueryConstraints } from "./matcher.js";
+import type { ParsedSearchCommand } from "./search-command.js";
 import type { FindResultItem } from "./types.js";
 
 export const PAGE_SIZE_FIND = 30;
@@ -11,6 +12,7 @@ export interface FindParams {
   pattern?: string;
   patterns?: string[];
   path?: string;
+  paths?: string[];
   type?: "file" | "directory";
   depth?: number;
   limit?: number;
@@ -21,7 +23,9 @@ export interface GrepParams {
   pattern?: string;
   patterns?: string[];
   path?: string;
+  paths?: string[];
   glob?: string;
+  globs?: string[];
   ignoreCase?: boolean;
   literal?: boolean;
   context?: number;
@@ -119,14 +123,21 @@ export async function executeFind(params: FindParams, cwd: string): Promise<{ ou
   const queries = (patterns.length ? patterns : [""]).map(parseQueryConstraints);
   const type = search.type ?? "file";
   const depth = search.depth ?? 1;
-  const targetPath = search.path?.trim() ? resolveTargetPath(search.path, cwd) : undefined;
+  const rawPaths = search.paths?.length ? search.paths : search.path?.trim() ? [search.path.trim()] : [];
+  const resolvedPaths = rawPaths.map((p) => resolveTargetPath(p, cwd));
+  const targetPath = resolvedPaths[0];
   const limit = params.limit ?? search.limit ?? PAGE_SIZE_FIND;
   const offset = previous?.nextOffset ?? 0;
-  const options = { path: targetPath, limit, offset };
+  const options = {
+    path: targetPath,
+    paths: resolvedPaths.length > 1 ? resolvedPaths : undefined,
+    limit,
+    offset,
+  };
 
   let items: FindResultItem[];
   let totalMatched: number;
-  const external = shouldDelegateToExternal(targetPath, cwd);
+  const external = resolvedPaths.some((p) => shouldDelegateToExternal(p, cwd));
   if (type === "directory") {
     if (!Number.isInteger(depth) || depth < 1 || depth > MAX_DIRECTORY_DEPTH) {
       throw new Error(`Directory search depth must be an integer from 1 to ${MAX_DIRECTORY_DEPTH}.`);
@@ -153,7 +164,7 @@ export async function executeFind(params: FindParams, cwd: string): Promise<{ ou
   }
 
   const nextCursor = items.length && offset + items.length < totalMatched
-    ? cursorStore.store("find", patterns.join(" | "), offset + items.length, { patterns, type, depth, path: targetPath, limit })
+    ? cursorStore.store("find", patterns.join(" | "), offset + items.length, { patterns, type, depth, path: targetPath, paths: options.paths, limit })
     : undefined;
   return {
     output: formatFindOutput(items, totalMatched, nextCursor, type),
@@ -174,7 +185,9 @@ export async function executeGrep(
   let offset = 0;
   let limit = params.limit ?? PAGE_SIZE_GREP;
   let targetPath = params.path;
+  let targetPaths = params.paths ? [...params.paths] : undefined;
   let glob = params.glob;
+  let globs = params.globs ? [...params.globs] : undefined;
   let ignoreCase = params.ignoreCase;
   let literal = params.literal;
   let context = params.context;
@@ -189,7 +202,9 @@ export async function executeGrep(
         pattern = stored.query;
       }
       targetPath = targetPath ?? stored.options?.path;
+      targetPaths = targetPaths ?? stored.options?.paths;
       glob = glob ?? stored.options?.glob;
+      globs = globs ?? stored.options?.globs;
       ignoreCase = ignoreCase ?? stored.options?.ignoreCase;
       literal = literal ?? stored.options?.literal;
       context = context ?? stored.options?.context;
@@ -218,14 +233,19 @@ export async function executeGrep(
     };
   }
 
+  const effectivePaths = targetPaths?.length ? targetPaths : targetPath ? [targetPath] : [];
+  const isExternal = effectivePaths.some((p) => shouldDelegateToExternal(p, cwd));
+
   // Handle multi-pattern search when multiple patterns are present
   if (patterns && patterns.length > 1) {
-    if (targetPath && shouldDelegateToExternal(targetPath, cwd)) {
+    if (isExternal) {
       const { matches, totalMatched } = await externalMultiGrep(
         patterns,
         {
           path: targetPath,
+          paths: targetPaths,
           glob,
+          globs,
           ignoreCase,
           context,
           limit,
@@ -240,7 +260,9 @@ export async function executeGrep(
           ...params,
           patterns,
           path: targetPath,
+          paths: targetPaths,
           glob,
+          globs,
           ignoreCase,
           context,
           limit,
@@ -259,7 +281,9 @@ export async function executeGrep(
 
     const { matches, totalMatched, filesSearched } = await indexer.multiGrep(patterns, {
       path: targetPath,
+      paths: targetPaths,
       glob,
+      globs,
       ignoreCase,
       context,
       limit,
@@ -278,7 +302,9 @@ export async function executeGrep(
         ...params,
         patterns,
         path: targetPath,
+        paths: targetPaths,
         glob,
+        globs,
         ignoreCase,
         context,
         limit,
@@ -295,12 +321,14 @@ export async function executeGrep(
   // Fallback to single pattern
   const singlePattern = pattern!;
 
-  if (targetPath && shouldDelegateToExternal(targetPath, cwd)) {
+  if (isExternal) {
     const { matches, totalMatched } = await externalGrep(
       singlePattern,
       {
         path: targetPath,
+        paths: targetPaths,
         glob,
+        globs,
         ignoreCase,
         literal,
         context,
@@ -315,7 +343,9 @@ export async function executeGrep(
       nextCursor = cursorStore.store("grep", singlePattern, offset + matches.length, {
         ...params,
         path: targetPath,
+        paths: targetPaths,
         glob,
+        globs,
         ignoreCase,
         literal,
         context,
@@ -333,11 +363,13 @@ export async function executeGrep(
   const frecency = FrecencyTracker.getInstance();
 
   const { matches, totalMatched, filesSearched } = await indexer.grep(singlePattern, {
-    path: params.path,
-    glob: params.glob,
-    ignoreCase: params.ignoreCase,
-    literal: params.literal,
-    context: params.context,
+    path: targetPath,
+    paths: targetPaths,
+    glob,
+    globs,
+    ignoreCase,
+    literal,
+    context,
     limit,
     offset,
   });
@@ -359,4 +391,96 @@ export async function executeGrep(
     output,
     details: { totalMatched, count: matches.length, filesSearched },
   };
+}
+
+function isSpecialOrAbsolutePath(p: string): boolean {
+  return p === "~" || p.startsWith("~/") || p.startsWith("!") || path.isAbsolute(p);
+}
+
+/**
+ * Resolve effective cwd and target paths for an intercepted search command
+ * (preserving warm workspace indexing when `cd <subdir> && ...` stays inside baseCwd).
+ */
+export function resolveParsedSearchContext(
+  parsed: ParsedSearchCommand,
+  baseCwd: string
+): { cwd: string; path?: string; paths?: string[] } {
+  let effectiveCwd = baseCwd;
+  const rawPaths = parsed.paths?.length ? [...parsed.paths] : parsed.path ? [parsed.path] : [];
+
+  if (parsed.cwd) {
+    let cdTarget = parsed.cwd.trim();
+    if (cdTarget === "~" || cdTarget.startsWith("~/")) {
+      cdTarget = path.join(os.homedir(), cdTarget.slice(1));
+    }
+    const resolvedCd = path.isAbsolute(cdTarget) ? cdTarget : path.resolve(baseCwd, cdTarget);
+    const relFromBase = path.relative(baseCwd, resolvedCd).replace(/\\/g, "/");
+    const insideBase = relFromBase === "" || (!relFromBase.startsWith("..") && !path.isAbsolute(relFromBase));
+
+    if (insideBase && relFromBase !== "") {
+      // Keep baseCwd to reuse the warm workspace index by rebasing relative paths.
+      if (rawPaths.length === 0) {
+        return { cwd: baseCwd, path: relFromBase };
+      }
+      const rebased = rawPaths.map((p) => {
+        if (isSpecialOrAbsolutePath(p)) return p;
+        const joined = path.posix.join(relFromBase, p.replace(/\\/g, "/"));
+        return joined || ".";
+      });
+      return {
+        cwd: baseCwd,
+        path: rebased[0],
+        paths: rebased.length > 1 ? rebased : undefined,
+      };
+    }
+
+    effectiveCwd = resolvedCd;
+  }
+
+  return {
+    cwd: effectiveCwd,
+    path: rawPaths[0] ?? parsed.path,
+    paths: rawPaths.length > 1 ? rawPaths : undefined,
+  };
+}
+
+/**
+ * Execute a parsed shell search command via Scout's find/grep engine.
+ */
+export async function executeParsedSearch(
+  parsed: ParsedSearchCommand,
+  baseCwd: string
+): Promise<{ output: string; details: any }> {
+  const { cwd, path: targetPath, paths: targetPaths } = resolveParsedSearchContext(parsed, baseCwd);
+
+  if (parsed.type === "grep") {
+    return executeGrep(
+      {
+        pattern: parsed.pattern,
+        patterns: parsed.patterns,
+        path: targetPath,
+        paths: targetPaths,
+        glob: parsed.glob,
+        globs: parsed.globs,
+        ignoreCase: parsed.ignoreCase,
+        literal: parsed.literal,
+        context: parsed.context,
+        limit: parsed.limit,
+      },
+      cwd
+    );
+  }
+
+  return executeFind(
+    {
+      pattern: parsed.pattern,
+      patterns: parsed.patterns,
+      path: targetPath,
+      paths: targetPaths,
+      type: parsed.findType,
+      depth: parsed.depth,
+      limit: parsed.limit,
+    },
+    cwd
+  );
 }

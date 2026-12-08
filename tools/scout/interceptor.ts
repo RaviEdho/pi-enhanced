@@ -1,6 +1,8 @@
+import { existsSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { executeFind, executeGrep } from "./engine.js";
+import { executeParsedSearch } from "./engine.js";
+import { resolveTargetPath } from "./external.js";
 import { isScoutActive } from "./register.js";
 import {
   parseSearchCommand,
@@ -57,6 +59,9 @@ export function registerSearchInterceptor(pi: ExtensionAPI): void {
 
     const parsed = parseSearchCommand(rawCmd);
     if (!parsed) return;
+    if (parsed.cwd && !existsSync(resolveTargetPath(parsed.cwd, process.cwd()))) {
+      return;
+    }
 
     // Drop stale entries from calls that never produced a tool_result (e.g. aborted turns)
     prunePendingSearches(Date.now());
@@ -96,41 +101,12 @@ export function registerSearchInterceptor(pi: ExtensionAPI): void {
     ].join("\n");
 
     try {
-      if (pending.command.type === "grep") {
-        const res = await executeGrep(
-          {
-            pattern: pending.command.pattern,
-            path: pending.command.path,
-            glob: pending.command.glob,
-            ignoreCase: pending.command.ignoreCase,
-            literal: pending.command.literal,
-            context: pending.command.context,
-            limit: pending.command.limit,
-          },
-          cwd
-        );
-
-        return {
-          content: [{ type: "text", text: steeringHeader + res.output }],
-          details: res.details,
-          isError: false,
-        };
-      } else {
-        const res = await executeFind(
-          {
-            pattern: pending.command.pattern,
-            path: pending.command.path,
-            limit: pending.command.limit,
-          },
-          cwd
-        );
-
-        return {
-          content: [{ type: "text", text: steeringHeader + res.output }],
-          details: res.details,
-          isError: false,
-        };
-      }
+      const res = await executeParsedSearch(pending.command, cwd);
+      return {
+        content: [{ type: "text", text: steeringHeader + res.output }],
+        details: res.details,
+        isError: false,
+      };
     } catch (err) {
       return {
         content: [

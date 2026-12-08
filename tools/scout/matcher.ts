@@ -170,12 +170,18 @@ export function matchesConstraints(
     }
   }
 
-  // Check glob constraints
+  // Check glob constraints: positive globs OR together; negative (!...) globs AND together.
   if (constraints.globs && constraints.globs.length > 0) {
+    const positiveGlobs: string[] = [];
     for (const g of constraints.globs) {
-      if (!globMatches(normPath, g)) {
-        return false;
+      if (g.startsWith("!")) {
+        if (!globMatches(normPath, g)) return false;
+      } else {
+        positiveGlobs.push(g);
       }
+    }
+    if (positiveGlobs.length > 0 && !positiveGlobs.some((g) => globMatches(normPath, g))) {
+      return false;
     }
   }
 
