@@ -95,11 +95,11 @@ async function handleDaemonRequest(req: ScoutDaemonRequest): Promise<{
     if (process.env.PI_SCOUT_AGY_DISABLED === "1" || !req.command?.trim()) {
       return { response: { ok: false, fallback: true } };
     }
-    const parsed = parseSearchCommand(req.command);
+    const cwd = isDirectory(req.cwd) ? req.cwd : process.cwd();
+    const parsed = parseSearchCommand(req.command, cwd);
     if (!parsed) {
       return { response: { ok: false, fallback: true } };
     }
-    const cwd = isDirectory(req.cwd) ? req.cwd : process.cwd();
     if (parsed.cwd && !existsSync(resolveTargetPath(parsed.cwd, cwd))) {
       return { response: { ok: false, fallback: true } };
     }

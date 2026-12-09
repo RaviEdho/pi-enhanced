@@ -7,6 +7,8 @@ import { resolveTargetPath } from "./external.js";
 import { FrecencyTracker } from "./frecency.js";
 import { parseSearchCommand, type ParsedSearchCommand } from "./search-command.js";
 
+const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
+
 function parseCliArgs(argv: readonly string[]): { command: string; noShellFallback: boolean } {
   let noShellFallback = false;
   const filtered: string[] = [];
@@ -54,11 +56,30 @@ function executeShellCommand(command: string): Promise<{ rawOutput: string; exit
     });
 
     const chunks: Buffer[] = [];
-    child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
-    child.stderr?.on("data", (chunk: Buffer) => chunks.push(chunk));
+    let capturedBytes = 0;
+    let truncated = false;
+    const appendChunk = (chunk: Buffer) => {
+      if (truncated) return;
+      const remaining = MAX_CAPTURE_BYTES - capturedBytes;
+      if (chunk.length <= remaining) {
+        chunks.push(chunk);
+        capturedBytes += chunk.length;
+      } else {
+        if (remaining > 0) {
+          chunks.push(chunk.subarray(0, remaining));
+          capturedBytes += remaining;
+        }
+        truncated = true;
+      }
+    };
+    child.stdout?.on("data", appendChunk);
+    child.stderr?.on("data", appendChunk);
     child.on("error", reject);
     child.on("close", (code, signal) => {
-      const rawOutput = Buffer.concat(chunks).toString("utf8");
+      let rawOutput = Buffer.concat(chunks).toString("utf8");
+      if (truncated) {
+        rawOutput += "\n[output truncated at 16 MB capture limit]";
+      }
       const exitCode = code ?? (signal ? 1 : 0);
       resolve({ rawOutput, exitCode });
     });

@@ -6,16 +6,12 @@ import { resolveTargetPath } from "./external.js";
 import { isScoutActive, isScoutToolActive } from "./register.js";
 import {
   parseSearchCommand,
-  splitShellTokens,
   type ParsedSearchCommand,
-  type SplitResult,
 } from "./search-command.js";
 
 export {
   parseSearchCommand,
-  splitShellTokens,
   type ParsedSearchCommand,
-  type SplitResult,
 };
 
 interface PendingSearchExecution {
@@ -24,10 +20,16 @@ interface PendingSearchExecution {
   createdAt: number;
 }
 
-const pendingShellSearches = new Map<string, PendingSearchExecution>();
 const PENDING_SEARCH_TTL_MS = 15 * 60 * 1000;
 
-function prunePendingSearches(now: number): void {
+export interface SearchInterceptorOptions {
+  isToolAvailable?: (tool: "find" | "grep") => boolean;
+}
+
+function prunePendingSearches(
+  pendingShellSearches: Map<string, PendingSearchExecution>,
+  now: number
+): void {
   for (const [id, entry] of pendingShellSearches) {
     if (now - entry.createdAt > PENDING_SEARCH_TTL_MS) {
       pendingShellSearches.delete(id);
@@ -41,8 +43,14 @@ function prunePendingSearches(now: number): void {
  * mutates the shell command to an instant no-op, and replaces the tool_result
  * with definition-ranked, token-budgeted results and an agent steering nudge.
  */
-export function registerSearchInterceptor(pi: ExtensionAPI): void {
-  pi.on("tool_call", async (event) => {
+export function registerSearchInterceptor(
+  pi: ExtensionAPI,
+  options: SearchInterceptorOptions = {}
+): void {
+  const pendingShellSearches = new Map<string, PendingSearchExecution>();
+  const isToolAvailable = options.isToolAvailable ?? isScoutToolActive;
+
+  pi.on("tool_call", async (event, ctx) => {
     if (event.toolName !== "bash" && event.toolName !== "powershell") {
       return;
     }
@@ -57,14 +65,15 @@ export function registerSearchInterceptor(pi: ExtensionAPI): void {
         : "";
     if (!rawCmd) return;
 
-    const parsed = parseSearchCommand(rawCmd);
+    const baseCwd = ctx?.cwd || process.cwd();
+    const parsed = parseSearchCommand(rawCmd, baseCwd);
     if (!parsed) return;
-    if (parsed.cwd && !existsSync(resolveTargetPath(parsed.cwd, process.cwd()))) {
+    if (parsed.cwd && !existsSync(resolveTargetPath(parsed.cwd, baseCwd))) {
       return;
     }
 
     // Drop stale entries from calls that never produced a tool_result (e.g. aborted turns)
-    prunePendingSearches(Date.now());
+    prunePendingSearches(pendingShellSearches, Date.now());
 
     // Track pending search keyed by toolCallId
     pendingShellSearches.set(event.toolCallId, {
@@ -81,7 +90,7 @@ export function registerSearchInterceptor(pi: ExtensionAPI): void {
     }
   });
 
-  pi.on("tool_result", async (event) => {
+  pi.on("tool_result", async (event, ctx) => {
     if (event.toolName !== "bash" && event.toolName !== "powershell") {
       return;
     }
@@ -90,9 +99,9 @@ export function registerSearchInterceptor(pi: ExtensionAPI): void {
     if (!pending) return;
     pendingShellSearches.delete(event.toolCallId);
 
-    const cwd = process.cwd();
+    const cwd = ctx?.cwd || process.cwd();
     const suggestedTool = pending.command.type === "grep" ? "grep" : "find";
-    const toolActive = isScoutToolActive(suggestedTool);
+    const toolActive = isToolAvailable(suggestedTool);
 
     const headerLines = [
       `[Enhanced Search Interceptor]`,
@@ -106,11 +115,20 @@ export function registerSearchInterceptor(pi: ExtensionAPI): void {
     headerLines.push("");
     const steeringHeader = headerLines.join("\n");
 
+    const baseDetails =
+      typeof event.details === "object" && event.details !== null
+        ? (event.details as Record<string, unknown>)
+        : {};
+
     try {
       const res = await executeParsedSearch(pending.command, cwd);
       return {
         content: [{ type: "text", text: steeringHeader + res.output }],
-        details: res.details,
+        details: {
+          ...baseDetails,
+          ...(typeof res.details === "object" && res.details !== null ? res.details : {}),
+          scoutIntercepted: true,
+        },
         isError: false,
       };
     } catch (err) {
@@ -118,11 +136,19 @@ export function registerSearchInterceptor(pi: ExtensionAPI): void {
         content: [
           {
             type: "text",
-            text: `${steeringHeader}[Enhanced Search Error]: ${err instanceof Error ? err.message : String(err)}`,
+            text: `[Enhanced Search Error] (intercepted: \`${pending.rawCommand}\`): ${err instanceof Error ? err.message : String(err)}`,
           },
         ],
+        details: {
+          ...baseDetails,
+          scoutIntercepted: true,
+        },
         isError: true,
       };
     }
+  });
+
+  pi.on("session_shutdown", () => {
+    pendingShellSearches.clear();
   });
 }

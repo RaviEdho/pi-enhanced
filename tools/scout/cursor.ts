@@ -1,15 +1,17 @@
+import { randomBytes } from "node:crypto";
+
 interface CursorState {
   type: "find" | "grep";
   query: string;
   nextOffset: number;
   options: Record<string, any>;
+  cwd: string;
   createdAt: number;
 }
 
 export class CursorStore {
   private static instance: CursorStore | null = null;
   private cursors = new Map<string, CursorState>();
-  private counter = 0;
 
   public static getInstance(): CursorStore {
     if (!CursorStore.instance) {
@@ -18,13 +20,23 @@ export class CursorStore {
     return CursorStore.instance;
   }
 
-  public store(type: "find" | "grep", query: string, nextOffset: number, options: Record<string, any>): string {
-    const id = `s_c${++this.counter}`;
+  public store(
+    type: "find" | "grep",
+    query: string,
+    nextOffset: number,
+    options: Record<string, any>,
+    cwd = ""
+  ): string {
+    let id = `s_c${randomBytes(6).toString("hex")}`;
+    while (this.cursors.has(id)) {
+      id = `s_c${randomBytes(6).toString("hex")}`;
+    }
     this.cursors.set(id, {
       type,
       query,
       nextOffset,
       options,
+      cwd,
       createdAt: Date.now(),
     });
 

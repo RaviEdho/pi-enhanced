@@ -120,8 +120,17 @@ export async function executeFind(params: FindParams, cwd: string): Promise<{ ou
   const [{ CursorStore }, { externalFind, findDirectories, resolveTargetPath }, { formatFindOutput }, { FrecencyTracker }] =
     await loadScoutModules();
   const cursorStore = CursorStore.getInstance();
-  const stored = params.cursor ? cursorStore.get(params.cursor) : undefined;
-  const previous = stored?.type === "find" ? stored : undefined;
+  let previous: ReturnType<typeof cursorStore.get>;
+  if (params.cursor) {
+    const stored = cursorStore.get(params.cursor);
+    if (!stored || stored.type !== "find") {
+      throw new Error(`Invalid or expired find cursor "${params.cursor}". Re-run the search without a cursor.`);
+    }
+    if (stored.cwd && stored.cwd !== cwd) {
+      throw new Error(`Find cursor "${params.cursor}" belongs to a different working directory.`);
+    }
+    previous = stored;
+  }
   const search = previous ? previous.options as FindParams : params;
   const patterns = findPatterns(search);
   const queries = (patterns.length ? patterns : [""]).map(parseQueryConstraints);
@@ -168,7 +177,7 @@ export async function executeFind(params: FindParams, cwd: string): Promise<{ ou
   }
 
   const nextCursor = items.length && offset + items.length < totalMatched
-    ? cursorStore.store("find", patterns.join(" | "), offset + items.length, { patterns, type, depth, path: targetPath, paths: options.paths, limit })
+    ? cursorStore.store("find", patterns.join(" | "), offset + items.length, { patterns, type, depth, path: targetPath, paths: options.paths, limit }, cwd)
     : undefined;
   return {
     output: formatFindOutput(items, totalMatched, nextCursor, type),
@@ -204,24 +213,28 @@ export async function executeGrep(
 
   if (params.cursor) {
     const stored = cursorStore.get(params.cursor);
-    if (stored && stored.type === "grep") {
-      offset = stored.nextOffset;
-      if (stored.options?.patterns && Array.isArray(stored.options.patterns)) {
-        patterns = stored.options.patterns;
-      } else {
-        pattern = stored.query;
-      }
-      targetPath = targetPath ?? stored.options?.path;
-      targetPaths = targetPaths ?? stored.options?.paths;
-      glob = glob ?? stored.options?.glob;
-      globs = globs ?? stored.options?.globs;
-      ignoreCase = ignoreCase ?? stored.options?.ignoreCase;
-      literal = literal ?? stored.options?.literal;
-      context = context ?? stored.options?.context;
-      outputMode = stored.options?.outputMode ?? outputMode;
-      if (params.limit === undefined && typeof stored.options?.limit === "number") {
-        limit = stored.options.limit;
-      }
+    if (!stored || stored.type !== "grep") {
+      throw new Error(`Invalid or expired grep cursor "${params.cursor}". Re-run the search without a cursor.`);
+    }
+    if (stored.cwd && stored.cwd !== cwd) {
+      throw new Error(`Grep cursor "${params.cursor}" belongs to a different working directory.`);
+    }
+    offset = stored.nextOffset;
+    if (stored.options?.patterns && Array.isArray(stored.options.patterns)) {
+      patterns = stored.options.patterns;
+    } else {
+      pattern = stored.query;
+    }
+    targetPath = targetPath ?? stored.options?.path;
+    targetPaths = targetPaths ?? stored.options?.paths;
+    glob = glob ?? stored.options?.glob;
+    globs = globs ?? stored.options?.globs;
+    ignoreCase = ignoreCase ?? stored.options?.ignoreCase;
+    literal = literal ?? stored.options?.literal;
+    context = context ?? stored.options?.context;
+    outputMode = stored.options?.outputMode ?? outputMode;
+    if (params.limit === undefined && typeof stored.options?.limit === "number") {
+      limit = stored.options.limit;
     }
   }
 
@@ -337,7 +350,7 @@ export async function executeGrep(
     const totalFileCount = totalFiles ?? counts.length;
     const nextCursor =
       counts.length && offset + counts.length < totalFileCount
-        ? cursorStore.store("grep", queryLabel, offset + counts.length, cursorOptions)
+        ? cursorStore.store("grep", queryLabel, offset + counts.length, cursorOptions, cwd)
         : undefined;
     return {
       output: formatGrepCountsOutput(counts, totalFileCount, totalMatched, nextCursor),
@@ -354,7 +367,7 @@ export async function executeGrep(
 
   const nextCursor =
     matches.length && offset + matches.length < totalMatched
-      ? cursorStore.store("grep", queryLabel, offset + matches.length, cursorOptions)
+      ? cursorStore.store("grep", queryLabel, offset + matches.length, cursorOptions, cwd)
       : undefined;
 
   const output =

@@ -105,6 +105,13 @@ interface HookSettings {
   compressorEnabled: boolean;
 }
 
+function parseBooleanSetting(rawValue: unknown, fallback: boolean): boolean {
+  if (typeof rawValue === "boolean") return rawValue;
+  if (rawValue === "enabled" || rawValue === "true") return true;
+  if (rawValue === "disabled" || rawValue === "false") return false;
+  return fallback;
+}
+
 function readHookSettings(): HookSettings {
   const defaults: HookSettings = {
     syncPlugin: false,
@@ -118,12 +125,10 @@ function readHookSettings(): HookSettings {
     if (!existsSync(settingsPath)) return defaults;
     const raw = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
     return {
-      syncPlugin: typeof raw["antigravity.syncPlugin"] === "boolean" ? raw["antigravity.syncPlugin"] : defaults.syncPlugin,
-      scoutEnabled: typeof raw["scout.enabled"] === "boolean" ? raw["scout.enabled"] : defaults.scoutEnabled,
-      scoutInterceptShell:
-        typeof raw["scout.interceptShell"] === "boolean" ? raw["scout.interceptShell"] : defaults.scoutInterceptShell,
-      compressorEnabled:
-        typeof raw["compressor.enabled"] === "boolean" ? raw["compressor.enabled"] : defaults.compressorEnabled,
+      syncPlugin: parseBooleanSetting(raw["antigravity.syncPlugin"], defaults.syncPlugin),
+      scoutEnabled: parseBooleanSetting(raw["scout.enabled"], defaults.scoutEnabled),
+      scoutInterceptShell: parseBooleanSetting(raw["scout.interceptShell"], defaults.scoutInterceptShell),
+      compressorEnabled: parseBooleanSetting(raw["compressor.enabled"], defaults.compressorEnabled),
     };
   } catch {
     return defaults;
@@ -173,7 +178,7 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
       return null;
     }
 
-    const parsedSearch = parseSearchCommand(commandLine);
+    const parsedSearch = parseSearchCommand(commandLine, payload.cwd || process.cwd());
     if (parsedSearch) {
       const decision = resolveScoutDecision();
       return wrapWithCli(scoutCliPath, commandLine, {

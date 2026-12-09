@@ -48,11 +48,6 @@ interface InternalParseResult {
   meta?: ParseMeta;
 }
 
-export interface SplitResult {
-  tokens: string[];
-  hasPipesOrRedirection: boolean;
-}
-
 type ShellOp = "|" | "&&" | "||" | ";";
 
 interface ShellWord {
@@ -123,94 +118,8 @@ const RG_TYPE_MAP: Record<string, string> = {
   cmake: "*.{cmake,CMakeLists.txt}",
 };
 
-/**
- * Split shell command string into tokens, preserving quoted arguments,
- * backslashes in regex patterns, and detecting unquoted shell operators.
- */
-export function splitShellTokens(cmd: string): SplitResult {
-  const tokens: string[] = [];
-  let current = "";
-  let inDoubleQuote = false;
-  let inSingleQuote = false;
-  let hasPipesOrRedirection = false;
-
-  for (let i = 0; i < cmd.length; i++) {
-    const ch = cmd[i];
-
-    // Inside single quotes: all characters are literal, NO escape processing
-    if (inSingleQuote) {
-      if (ch === "'") {
-        inSingleQuote = false;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-
-    // Inside double quotes: only \", \\, \$, \` are escaped; others keep backslash
-    if (inDoubleQuote) {
-      if (ch === '"') {
-        inDoubleQuote = false;
-      } else if (ch === "\\") {
-        const next = i + 1 < cmd.length ? cmd[i + 1] : "";
-        if (next === '"' || next === "\\" || next === "$" || next === "`") {
-          current += next;
-          i++;
-        } else {
-          current += "\\";
-        }
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-
-    // Outside quotes: check quote openers
-    if (ch === "'") {
-      inSingleQuote = true;
-      continue;
-    }
-    if (ch === '"') {
-      inDoubleQuote = true;
-      continue;
-    }
-
-    // Outside quotes: check unquoted shell operators
-    if (ch === "|" || ch === "&" || ch === ";" || ch === ">" || ch === "<" || ch === "`" || ch === "\n") {
-      hasPipesOrRedirection = true;
-      continue;
-    }
-
-    // Outside quotes: backslash escape
-    if (ch === "\\") {
-      const next = i + 1 < cmd.length ? cmd[i + 1] : "";
-      if (/\s/.test(next) || next === '"' || next === "'" || next === "\\") {
-        current += next;
-        i++;
-      } else {
-        // Keep backslash for regex constructs like \s, \w, \d
-        current += "\\";
-      }
-      continue;
-    }
-
-    // Outside quotes: whitespace splits tokens
-    if (/\s/.test(ch)) {
-      if (current.length > 0) {
-        tokens.push(current);
-        current = "";
-      }
-      continue;
-    }
-
-    current += ch;
-  }
-
-  if (current.length > 0) {
-    tokens.push(current);
-  }
-
-  return { tokens, hasPipesOrRedirection };
+function isShellVarStart(ch: string | undefined): boolean {
+  return Boolean(ch && /[A-Za-z_{0-9]/.test(ch));
 }
 
 /**
@@ -254,7 +163,7 @@ function tokenizeShellCommand(cmd: string): ShellToken[] | null {
           j++;
           continue;
         }
-        if (q === '"' && (c === "`" || (c === "$" && cmd[j + 1] === "("))) return null;
+        if (q === '"' && (c === "`" || (c === "$" && (cmd[j + 1] === "(" || isShellVarStart(cmd[j + 1]))))) return null;
         if (q === '"' && c === "\\" && j + 1 < cmd.length) {
           val += cmd[j + 1];
           j += 2;
@@ -292,7 +201,7 @@ function tokenizeShellCommand(cmd: string): ShellToken[] | null {
     if (inDoubleQuote) {
       if (ch === '"') {
         inDoubleQuote = false;
-      } else if (ch === "`" || (ch === "$" && cmd[i + 1] === "(")) {
+      } else if (ch === "`" || (ch === "$" && (cmd[i + 1] === "(" || isShellVarStart(cmd[i + 1])))) {
         return null;
       } else if (ch === "\\") {
         const next = i + 1 < cmd.length ? cmd[i + 1] : "";
@@ -366,7 +275,7 @@ function tokenizeShellCommand(cmd: string): ShellToken[] | null {
     if (ch === "`" || ch === "(" || ch === ")" || ch === "\n" || ch === "\r") {
       return null;
     }
-    if (ch === "$" && (cmd[i + 1] === "(" || cmd[i + 1] === "'")) {
+    if (ch === "$" && (cmd[i + 1] === "(" || cmd[i + 1] === "'" || isShellVarStart(cmd[i + 1]))) {
       return null;
     }
     if (ch === "#" && !hasToken) {
@@ -669,7 +578,7 @@ function parseCdSegment(words: ShellWord[]): string | null {
  * `2>/dev/null`, `|| true`, and read-only pipelines like `| head -n 20` or `find ... | grep ...`).
  * Returns null if the command cannot be faithfully executed by Scout.
  */
-export function parseSearchCommand(rawCmd: string): ParsedSearchCommand | null {
+export function parseSearchCommand(rawCmd: string, baseCwd = process.cwd()): ParsedSearchCommand | null {
   const trimmed = rawCmd.trim();
   if (!trimmed) return null;
 
@@ -714,7 +623,7 @@ export function parseSearchCommand(rawCmd: string): ParsedSearchCommand | null {
   const unwrappedPrimary = unwrapCommandWords(segments[0].words);
   if (!unwrappedPrimary || unwrappedPrimary.words.length === 0) return null;
 
-  let state = parsePrimarySearchWords(unwrappedPrimary.words);
+  let state = parsePrimarySearchWords(unwrappedPrimary.words, baseCwd);
   if (!state) return null;
 
   if (cwdPrefix) {
@@ -743,7 +652,7 @@ export function parseSearchCommand(rawCmd: string): ParsedSearchCommand | null {
   return state.cmd;
 }
 
-function parsePrimarySearchWords(words: ShellWord[]): InternalParseResult | null {
+function parsePrimarySearchWords(words: ShellWord[], baseCwd: string): InternalParseResult | null {
   const rawBin = words[0].value;
   const bin = path.basename(rawBin).toLowerCase().replace(/\.exe$/, "");
   const args = words.slice(1).map((w) => w.value);
@@ -768,7 +677,7 @@ function parsePrimarySearchWords(words: ShellWord[]): InternalParseResult | null
     return cmd ? { cmd } : null;
   }
   if (bin === "git") {
-    return parseGitSearchCommand(args);
+    return parseGitSearchCommand(args, baseCwd);
   }
   if (bin === "find") {
     return parseFindCommand(words.slice(1));
@@ -1150,17 +1059,8 @@ function parseRgCommand(args: string[]): ParsedSearchCommand | null {
       continue;
     }
 
-    if (arg === "--max-count") {
-      if (i + 1 < args.length) {
-        const val = parseInt(args[++i], 10);
-        if (!isNaN(val)) limit = val;
-      }
-      continue;
-    }
-    if (arg.startsWith("--max-count=")) {
-      const val = parseInt(arg.slice(12), 10);
-      if (!isNaN(val)) limit = val;
-      continue;
+    if (arg === "--max-count" || arg.startsWith("--max-count=")) {
+      return null;
     }
 
     // Long flags with arguments that can be safely skipped
@@ -1224,11 +1124,7 @@ function parseRgCommand(args: string[]): ParsedSearchCommand | null {
           if (!isNaN(val)) context = Math.max(context ?? 0, val);
           break;
         } else if (c === "m") {
-          const rest = arg.slice(j + 1);
-          const valStr = rest || (i + 1 < args.length ? args[++i] : "");
-          const val = parseInt(valStr, 10);
-          if (!isNaN(val)) limit = val;
-          break;
+          return null;
         } else if (c === "d" || c === "E" || c === "j" || c === "M") {
           if (!arg.slice(j + 1) && i + 1 < args.length) i++;
           break;
@@ -1404,17 +1300,8 @@ function parseGrepCommand(
       continue;
     }
 
-    if (arg === "--max-count") {
-      if (i + 1 < args.length) {
-        const val = parseInt(args[++i], 10);
-        if (!isNaN(val)) limit = val;
-      }
-      continue;
-    }
-    if (arg.startsWith("--max-count=")) {
-      const val = parseInt(arg.slice(12), 10);
-      if (!isNaN(val)) limit = val;
-      continue;
+    if (arg === "--max-count" || arg.startsWith("--max-count=")) {
+      return null;
     }
 
     if (arg === "--directories" || arg === "--exclude-from" || arg === "--color" || arg === "--colour") {
@@ -1455,11 +1342,7 @@ function parseGrepCommand(
           if (!isNaN(val)) context = Math.max(context ?? 0, val);
           break;
         } else if (c === "m") {
-          const rest = arg.slice(j + 1);
-          const valStr = rest || (i + 1 < args.length ? args[++i] : "");
-          const val = parseInt(valStr, 10);
-          if (!isNaN(val)) limit = val;
-          break;
+          return null;
         } else if (c === "d") {
           if (!arg.slice(j + 1) && i + 1 < args.length) i++;
           break;
@@ -1619,11 +1502,7 @@ function parseAgCommand(args: string[]): ParsedSearchCommand | null {
           if (!isNaN(val)) context = Math.max(context ?? 0, val);
           break;
         } else if (c === "m") {
-          const rest = arg.slice(j + 1);
-          const valStr = rest || (i + 1 < args.length ? args[++i] : "");
-          const val = parseInt(valStr, 10);
-          if (!isNaN(val)) limit = val;
-          break;
+          return null;
         }
       }
       continue;
@@ -1866,7 +1745,7 @@ function parseGitLsFilesCommand(args: string[], cwd?: string): InternalParseResu
   };
 }
 
-function parseGitSearchCommand(args: string[]): InternalParseResult | null {
+function parseGitSearchCommand(args: string[], baseCwd: string): InternalParseResult | null {
   let cwd: string | undefined;
   let i = 0;
 
@@ -1970,19 +1849,11 @@ function parseGitSearchCommand(args: string[]): InternalParseResult | null {
       arg === "--show-function" ||
       arg === "--function-context" ||
       arg === "--file" ||
-      arg.startsWith("--file=")
+      arg.startsWith("--file=") ||
+      arg === "--max-count" ||
+      arg.startsWith("--max-count=")
     ) {
       return null;
-    }
-    if (arg === "--max-count" && j + 1 < grepArgs.length) {
-      const val = parseInt(grepArgs[++j], 10);
-      if (!isNaN(val)) limit = val;
-      continue;
-    }
-    if (arg.startsWith("--max-count=")) {
-      const val = parseInt(arg.slice(12), 10);
-      if (!isNaN(val)) limit = val;
-      continue;
     }
     if ((arg === "--context" || arg === "--after-context" || arg === "--before-context") && j + 1 < grepArgs.length) {
       const val = parseInt(grepArgs[++j], 10);
@@ -2021,11 +1892,7 @@ function parseGitSearchCommand(args: string[]): InternalParseResult | null {
           if (!isNaN(val)) context = Math.max(context ?? 0, val);
           break;
         } else if (c === "m") {
-          const rest = arg.slice(k + 1);
-          const valStr = rest || (j + 1 < grepArgs.length ? grepArgs[++j] : "");
-          const val = parseInt(valStr, 10);
-          if (!isNaN(val)) limit = val;
-          break;
+          return null;
         }
       }
       continue;
@@ -2047,7 +1914,7 @@ function parseGitSearchCommand(args: string[]): InternalParseResult | null {
   const rawPaths = seenDashDash ? afterDashDash : beforeDashDash;
   const paths: string[] = [];
   const globs: string[] = [];
-  const baseCheckCwd = cwd ? path.resolve(process.cwd(), cwd) : process.cwd();
+  const baseCheckCwd = cwd ? path.resolve(baseCwd, cwd) : baseCwd;
 
   for (const p of rawPaths) {
     if (!seenDashDash) {

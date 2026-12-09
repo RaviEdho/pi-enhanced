@@ -615,6 +615,19 @@ them. Never display a gate that `agy` will bypass.
 Pi must not write to that settings file. It belongs to `agy`, and `agy acp` gives us no per-session
 override.
 
+### `run_command` PreToolUse hook (`agy-hook.ts`)
+
+When `antigravity.syncPlugin` is enabled (or `PLUGIN_ROOT` points to the workspace plugin),
+`tools/antigravity/agy-hook.ts` rewrites Antigravity `run_command` shell searches to
+`tools/scout/cli.mjs` and supported commands to `tools/compressor/cli.mjs`.
+
+- **Default decision (`ask`):** Rewritten commands default to `decision: "ask"` so Antigravity
+  prompts before running the wrapped CLI command.
+- **Overrides:** Set `PI_AGY_HOOK_DECISION` (`allow` | `ask` | `force_ask`) for all rewrites, or
+  `PI_AGY_SCOUT_DECISION` to override Scout rewrites specifically. When Scout's resolved decision
+  is `allow`, the hook passes `--no-shell-fallback` (strict Scout mode without falling back to the
+  raw shell command).
+
 ## 10. Migration plan
 
 1. ~~**Docs first** — update `README.md`, `AGENTS.md`, `docs/providers.md`.~~ **Done.**
