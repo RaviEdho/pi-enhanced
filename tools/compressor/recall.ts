@@ -1,8 +1,38 @@
 import { randomBytes } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RecallEntry } from "./types.js";
+
+export function resolveRecallDir(): string {
+  const uid = typeof process.getuid === "function" ? String(process.getuid()) : "user";
+  const dir = join(tmpdir(), `pi-compressor-recall-${uid}`);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    chmodSync(dir, 0o700);
+  }
+  return dir;
+}
+
+export function writeRecallTempFile(rawText: string, preferredId?: string): string | undefined {
+  try {
+    const dir = resolveRecallDir();
+    const candidates = preferredId ? [preferredId] : [];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const id = candidates[attempt] ?? randomBytes(4).toString("hex");
+      const filePath = join(dir, `recall-${id}.log`);
+      try {
+        writeFileSync(filePath, rawText, { encoding: "utf8", mode: 0o600, flag: "wx" });
+        return filePath;
+      } catch (err: any) {
+        if (err?.code !== "EEXIST" || preferredId) throw err;
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export class RecallStore {
   private static instance: RecallStore;
@@ -22,7 +52,10 @@ export class RecallStore {
   }
 
   public save(command: string, rawText: string, filteredText: string, savedBytes: number): string {
-    const id = randomBytes(4).toString("hex");
+    let id = randomBytes(4).toString("hex");
+    while (this.entries.has(id)) {
+      id = randomBytes(4).toString("hex");
+    }
     const entry: RecallEntry = {
       id,
       command,
@@ -34,12 +67,9 @@ export class RecallStore {
 
     // Save to temp file if large (> 4KB) for external viewing
     if (rawText.length > 4096) {
-      try {
-        const filePath = join(tmpdir(), `pi-recall-${id}.log`);
-        writeFileSync(filePath, rawText, "utf8");
+      const filePath = writeRecallTempFile(rawText, id);
+      if (filePath) {
         entry.filePath = filePath;
-      } catch {
-        // Temp file creation failure is non-fatal
       }
     }
 

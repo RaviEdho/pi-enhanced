@@ -1,9 +1,8 @@
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { runFilterPipeline } from "./pipeline.js";
+import { writeRecallTempFile } from "./recall.js";
+
+const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
 
 function parseCommandArg(argv: readonly string[]): string {
   const dashDash = argv.indexOf("--");
@@ -11,19 +10,6 @@ function parseCommandArg(argv: readonly string[]): string {
   if (rest.length === 0) return "";
   if (rest.length === 1) return rest[0] ?? "";
   return rest.join(" ");
-}
-
-function saveRecallFile(rawOutput: string): string | undefined {
-  try {
-    const dir = join(tmpdir(), "pi-compressor-recall");
-    mkdirSync(dir, { recursive: true });
-    const id = randomBytes(4).toString("hex");
-    const filePath = join(dir, `recall-${id}.log`);
-    writeFileSync(filePath, rawOutput, "utf8");
-    return filePath;
-  } catch {
-    return undefined;
-  }
 }
 
 function executeShellCommand(command: string): Promise<{ rawOutput: string; exitCode: number }> {
@@ -39,11 +25,30 @@ function executeShellCommand(command: string): Promise<{ rawOutput: string; exit
     });
 
     const chunks: Buffer[] = [];
-    child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
-    child.stderr?.on("data", (chunk: Buffer) => chunks.push(chunk));
+    let capturedBytes = 0;
+    let truncated = false;
+    const appendChunk = (chunk: Buffer) => {
+      if (truncated) return;
+      const remaining = MAX_CAPTURE_BYTES - capturedBytes;
+      if (chunk.length <= remaining) {
+        chunks.push(chunk);
+        capturedBytes += chunk.length;
+      } else {
+        if (remaining > 0) {
+          chunks.push(chunk.subarray(0, remaining));
+          capturedBytes += remaining;
+        }
+        truncated = true;
+      }
+    };
+    child.stdout?.on("data", appendChunk);
+    child.stderr?.on("data", appendChunk);
     child.on("error", reject);
     child.on("close", (code, signal) => {
-      const rawOutput = Buffer.concat(chunks).toString("utf8");
+      let rawOutput = Buffer.concat(chunks).toString("utf8");
+      if (truncated) {
+        rawOutput += "\n[output truncated at 16 MB capture limit]";
+      }
       const exitCode = code ?? (signal ? 1 : 0);
       resolve({ rawOutput, exitCode });
     });
@@ -92,7 +97,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
 
     let delivered = result.text;
     if (result.lossy) {
-      const recallPath = saveRecallFile(rawOutput);
+      const recallPath = writeRecallTempFile(rawOutput);
       if (recallPath) {
         const hint = `\n[full output: ${recallPath}]`;
         if (Buffer.byteLength(delivered + hint, "utf8") < result.originalBytes) {

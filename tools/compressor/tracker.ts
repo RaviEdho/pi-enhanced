@@ -6,6 +6,7 @@ export class GainTracker {
   private totalCommands = 0;
   private originalBytes = 0;
   private filteredBytes = 0;
+  private savedBytesTotal = 0;
 
   public static getInstance(): GainTracker {
     if (!GainTracker.instance) {
@@ -19,6 +20,7 @@ export class GainTracker {
     this.totalCommands++;
     this.originalBytes += original;
     this.filteredBytes += filtered;
+    this.savedBytesTotal += saved;
 
     this.records.push({
       command,
@@ -36,7 +38,7 @@ export class GainTracker {
   }
 
   public getSummary(): GainSummary {
-    const savedBytes = Math.max(0, this.originalBytes - this.filteredBytes);
+    const savedBytes = this.savedBytesTotal;
     const savedTokensEst = Math.round(savedBytes / 4);
     const savingsPercentage =
       this.originalBytes > 0 ? (savedBytes / this.originalBytes) * 100 : 0;

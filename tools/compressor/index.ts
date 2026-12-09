@@ -18,7 +18,7 @@ function loadCompressorModules() {
   });
 }
 
-export function registerOutputCompressor(pi: ExtensionAPI): void {
+export function registerCompressorToolResult(pi: ExtensionAPI): void {
   // Intercept tool results from bash/powershell to filter noisy output before LLM context
   pi.on("tool_result", async (event: ToolResultEvent) => {
     try {
@@ -31,6 +31,10 @@ export function registerOutputCompressor(pi: ExtensionAPI): void {
       }
 
       if (event.toolName !== "bash" && event.toolName !== "powershell") {
+        return;
+      }
+
+      if ((event.details as { scoutIntercepted?: boolean } | undefined)?.scoutIntercepted) {
         return;
       }
 
@@ -70,7 +74,7 @@ export function registerOutputCompressor(pi: ExtensionAPI): void {
       }
 
       const delivered = result.text + recallHint;
-      tracker.record(command, result.filterName, result.originalBytes, Buffer.byteLength(delivered, "utf8"));
+      tracker.record(command, result.filterName, result.originalBytes, result.filteredBytes);
       // Keep non-text blocks (e.g. images) and inherited result metadata intact.
       let replaced = false;
       return {
@@ -88,6 +92,10 @@ export function registerOutputCompressor(pi: ExtensionAPI): void {
       return;
     }
   });
+}
+
+export function registerOutputCompressor(pi: ExtensionAPI): void {
+  registerCompressorToolResult(pi);
 
   // /recall command to inspect raw unfiltered command output
   pi.registerCommand("recall", {

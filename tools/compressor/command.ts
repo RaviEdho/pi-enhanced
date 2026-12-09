@@ -64,7 +64,7 @@ export function getFilterCommand(source: string): string | undefined {
       const flag = words.shift()!;
       if (["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(flag)) {
         if (words.shift() === undefined) return;
-      } else if (!/^(?:--(?:git-dir|work-tree|namespace)=|--(?:no-pager|literal-pathspecs)$)/.test(flag)) return;
+      } else if (!/^(?:-C.+|-c.+=|--(?:git-dir|work-tree|namespace)=|--(?:no-pager|literal-pathspecs)$)/.test(flag)) return;
     }
     // Machine-readable/alternate formats must not enter human-output parsers.
     if (words.some((w) => /^(?:--(?:word-diff|porcelain|format|pretty|name-only|name-status|numstat|raw|shortstat)|-z|-s|--short)(?:=|$)/.test(w))) return;
@@ -75,5 +75,11 @@ export function getFilterCommand(source: string): string | undefined {
   // Remaining arguments are opaque, preventing e.g. `npm run jest-helper` or
   // `git log --grep='git status'` from selecting a different parser.
   const subcommand = words.shift();
+  if (
+    (["npm", "pnpm", "yarn", "bun"].includes(executable) && subcommand === "run" && words[0] === "test") ||
+    (executable === "deno" && subcommand === "task" && words[0] === "test")
+  ) {
+    return `${executable} test`;
+  }
   return [executable, /^[A-Za-z][A-Za-z0-9-]*$/.test(subcommand ?? "") ? subcommand : ""].filter(Boolean).join(" ");
 }

@@ -43,6 +43,7 @@ export function runFilterPipeline(
 
   let parsed: { text: string; lossy: boolean } | null = null;
   let filterName = "generic";
+  let isDeclarative = false;
 
   // Phase 2: Specialized ecosystem parsers
   parsed = isError ? null : normalizeParserResult(filterGitCommand(command, cleaned, isError));
@@ -77,19 +78,24 @@ export function runFilterPipeline(
       if (rule.matchCommand.test(command)) {
         parsed = applyDeclarativeRule(rule, cleaned);
         filterName = rule.name;
+        isDeclarative = true;
         break;
       }
     }
   }
 
-  // Phase 4: Fallback generic deduplication
+  // Phase 4: Fallback generic deduplication (only on >8 lines to avoid
+  // tracking trivial ANSI/whitespace cleanup as deduplication).
   if (parsed === null) {
     const lines = cleaned.split("\n");
-    const deduped = collapseConsecutiveDuplicates(lines);
-    const compacted = collapseEmptyLines(deduped);
-    if (compacted.join("\n") !== rawOutput) {
-      parsed = { text: compacted.join("\n"), lossy: false };
-      filterName = "dedup";
+    if (lines.length > 8) {
+      const deduped = collapseConsecutiveDuplicates(lines);
+      const compacted = collapseEmptyLines(deduped);
+      const compactedText = compacted.join("\n");
+      if (compactedText !== cleaned) {
+        parsed = { text: compactedText, lossy: false };
+        filterName = "dedup";
+      }
     }
   }
 
@@ -100,8 +106,9 @@ export function runFilterPipeline(
 
   const filteredText = parsed.text;
   // Specialized parsers can discard details even without hitting a line cap.
-  // Conservatively expose recall for every semantic rewrite, not ANSI cleanup.
-  parsed.lossy ||= filterName !== "dedup" && filteredText !== cleaned;
+  // Conservatively expose recall for semantic rewrites, while trusting
+  // declarative rules' own lossy tracking and keeping dedup lossless.
+  parsed.lossy ||= filterName !== "dedup" && !isDeclarative && filteredText !== cleaned;
   const delivered = filteredText + (parsed.lossy ? formatRecallHint("00000000") : "");
   const filteredBytes = Buffer.byteLength(filteredText, "utf8");
   if (Buffer.byteLength(delivered, "utf8") >= originalBytes ||
@@ -127,6 +134,8 @@ function applyDeclarativeRule(rule: DeclarativeRule, text: string): { text: stri
   let lines = text.split("\n");
   let lossy = false;
 
+  const beforeFilterCount = lines.length;
+
   if (rule.stripLinesMatching) {
     lines = lines.filter((line) => {
       return !rule.stripLinesMatching!.some((regex) => regex.test(line));
@@ -139,6 +148,10 @@ function applyDeclarativeRule(rule: DeclarativeRule, text: string): { text: stri
     });
   }
 
+  if (lines.length !== beforeFilterCount) {
+    lossy = true;
+  }
+
   if (rule.maxLines && lines.length > rule.maxLines) {
     lossy = true;
     const head = lines.slice(0, rule.maxLines);
@@ -147,7 +160,6 @@ function applyDeclarativeRule(rule: DeclarativeRule, text: string): { text: stri
   }
 
   const result = lines.join("\n").trim();
-  lossy ||= result !== text.trim();
   if (result.length === 0 && rule.onEmpty) {
     return { text: rule.onEmpty, lossy };
   }
