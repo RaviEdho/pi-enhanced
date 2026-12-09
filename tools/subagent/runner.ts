@@ -18,6 +18,9 @@ import {
   createFindToolDefinition,
   createGrepToolDefinition,
 } from "../scout/tools.js";
+import { registerSearchInterceptor } from "../scout/interceptor.js";
+import { isScoutToolActive } from "../scout/register.js";
+import { registerCompressorToolResult } from "../compressor/index.js";
 import {
   createWebFetchToolDefinition,
   createWebSearchToolDefinition,
@@ -301,6 +304,16 @@ export async function runSubagent(options: SubagentRunOptions): Promise<Subagent
     noSkills: true,
     noPromptTemplates: true,
     noThemes: true,
+    extensionFactories: [
+      (pi) => {
+        // Register Scout before Compressor so intercepted shell searches are
+        // replaced and marked before output compression runs.
+        registerSearchInterceptor(pi, {
+          isToolAvailable: (tool) => selectedTools.includes(tool) && isScoutToolActive(tool),
+        });
+        registerCompressorToolResult(pi);
+      },
+    ],
   });
   await resourceLoader.reload();
 

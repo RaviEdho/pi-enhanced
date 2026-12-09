@@ -10,8 +10,14 @@ import { registerAntigravity } from "./antigravity/index.js";
 /** Register capabilities without importing the public re-export surface. */
 export function registerTools(pi: ExtensionAPI): void {
   registerGitCommands(pi);
-  registerOutputCompressor(pi);
+  // Invariants:
+  // 1. registerUX (Plan Mode) must run before registerTools (see root index.ts)
+  //    so Plan validates the original command before Scout mutates it to `:`.
+  // 2. registerScout must run before registerOutputCompressor so Scout replaces
+  //    intercepted search results and marks `details.scoutIntercepted` before
+  //    the compressor inspects `tool_result`.
   registerScout(pi);
+  registerOutputCompressor(pi);
   registerWebSearch(pi);
   registerSubagent(pi);
   registerFeedbackTools(pi);

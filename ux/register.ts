@@ -14,6 +14,8 @@ export function registerUX(pi: ExtensionAPI): void {
   registerWorkingTimer(pi);
   registerContinueShortcut(pi);
   registerAutomaticSessionTitle(pi);
+  // Invariant: Plan Mode must register its tool_call guard before registerTools
+  // (see root index.ts) so commands are checked before Scout mutates them.
   registerPlanMode(pi);
   registerUsageCommand(pi);
   registerUsageFooter(pi);

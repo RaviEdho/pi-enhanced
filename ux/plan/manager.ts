@@ -270,7 +270,7 @@ export class PlanModeManager {
     }
 
     // Shell execution: inspect command safety
-    if (toolName === "bash") {
+    if (toolName === "bash" || toolName === "powershell") {
       const command = typeof input.command === "string" ? input.command : "";
       const validation = isSafeBashCommand(command);
       if (!validation.safe) {
