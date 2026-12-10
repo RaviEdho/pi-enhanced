@@ -97,7 +97,8 @@ export function formatFindOutput(
 export function formatGrepOutput(
   matches: SearchMatch[],
   totalMatched: number,
-  cursor?: string
+  cursor?: string,
+  scanTruncated = false
 ): string {
   if (matches.length === 0) {
     return "No matches found.";
@@ -175,7 +176,9 @@ export function formatGrepOutput(
   }
 
   const notices: string[] = [];
-  if (totalMatched > matchesShown || hitCharLimit) {
+  if (scanTruncated) {
+    notices.push(`${matchesShown}/${totalMatched}+ matches shown (results truncated at scan cap; narrow the pattern)`);
+  } else if (totalMatched > matchesShown || hitCharLimit) {
     notices.push(`${matchesShown}/${totalMatched} matches shown`);
   }
   if (cursor) {

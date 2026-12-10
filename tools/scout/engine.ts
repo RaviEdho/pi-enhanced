@@ -286,6 +286,7 @@ export async function executeGrep(
   let matches: SearchMatch[];
   let totalMatched: number;
   let filesSearched = 0;
+  let truncated: boolean | undefined;
   let fileCounts: FileCountItem[] | undefined;
   let totalFiles: number | undefined;
 
@@ -298,7 +299,7 @@ export async function executeGrep(
       ));
     } else {
       const indexer = FileIndexer.getInstance(cwd);
-      ({ matches, totalMatched, filesSearched, fileCounts, totalFiles } = await indexer.multiGrep(patterns!, {
+      ({ matches, totalMatched, filesSearched, truncated, fileCounts, totalFiles } = await indexer.multiGrep(patterns!, {
         path: targetPath,
         paths: targetPaths,
         glob,
@@ -320,7 +321,7 @@ export async function executeGrep(
     ));
   } else {
     const indexer = FileIndexer.getInstance(cwd);
-    ({ matches, totalMatched, filesSearched, fileCounts, totalFiles } = await indexer.grep(pattern!, {
+    ({ matches, totalMatched, filesSearched, truncated, fileCounts, totalFiles } = await indexer.grep(pattern!, {
       path: targetPath,
       paths: targetPaths,
       glob,
@@ -385,7 +386,7 @@ export async function executeGrep(
   const output =
     outputMode === "files"
       ? formatGrepFilesOutput(matches, totalMatched, nextCursor)
-      : formatGrepOutput(matches, totalMatched, nextCursor);
+      : formatGrepOutput(matches, totalMatched, nextCursor, truncated);
 
   return {
     output,
@@ -393,6 +394,7 @@ export async function executeGrep(
       totalMatched,
       count: matches.length,
       filesSearched,
+      ...(truncated ? { truncated: true } : {}),
       ...(outputMode !== "matches" ? { outputMode } : {}),
       ...(isExternal ? { external: true } : {}),
       ...(isMulti ? { patterns } : {}),

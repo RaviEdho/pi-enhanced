@@ -494,7 +494,7 @@ export class FileIndexer {
       enableFuzzyFallback?: boolean;
       outputMode?: GrepOutputMode;
     }
-  ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number; fileCounts?: FileCountItem[]; totalFiles?: number }> {
+  ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number; truncated?: boolean; fileCounts?: FileCountItem[]; totalFiles?: number }> {
     await this.scan();
 
     const outputMode = options?.outputMode ?? "matches";
@@ -522,6 +522,7 @@ export class FileIndexer {
     const fileCountsMap = outputMode === "count" ? new Map<string, FileCountItem>() : undefined;
     let totalCountMatches = 0;
     let filesSearched = 0;
+    let scanTruncated = false;
 
     // Known binary extensions never enter content search. Other binary/size
     // decisions are revalidated on use so an edited file can become searchable.
@@ -608,11 +609,17 @@ export class FileIndexer {
           }
 
           // Early break if matches exceeded max scan capacity
-          if (matches.length >= 300) break;
+          if (outputMode === "matches" && matches.length >= 300) {
+            scanTruncated = true;
+            break;
+          }
         }
       }
 
-      if (outputMode === "matches" && matches.length >= 300) break;
+      if (outputMode === "matches" && matches.length >= 300) {
+        scanTruncated = true;
+        break;
+      }
     }
 
     if (fileCountsMap) {
@@ -662,10 +669,16 @@ export class FileIndexer {
               matchStart: fuzzyRes.matchRanges[0][0],
               matchEnd: fuzzyRes.matchRanges[0][1],
             });
-            if (matches.length >= 100) break;
+            if (matches.length >= 100) {
+              scanTruncated = true;
+              break;
+            }
           }
         }
-        if (matches.length >= 100) break;
+        if (matches.length >= 100) {
+          scanTruncated = true;
+          break;
+        }
       }
     }
 
@@ -681,7 +694,7 @@ export class FileIndexer {
     const totalMatched = matches.length;
     const paginated = matches.slice(offset, offset + limit);
 
-    return { matches: paginated, totalMatched, filesSearched };
+    return { matches: paginated, totalMatched, filesSearched, ...(scanTruncated ? { truncated: true } : {}) };
   }
 
   /**
@@ -702,7 +715,7 @@ export class FileIndexer {
       offset?: number;
       outputMode?: GrepOutputMode;
     }
-  ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number; fileCounts?: FileCountItem[]; totalFiles?: number }> {
+  ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number; truncated?: boolean; fileCounts?: FileCountItem[]; totalFiles?: number }> {
     await this.scan();
 
     const outputMode = options?.outputMode ?? "matches";
@@ -729,6 +742,7 @@ export class FileIndexer {
     const fileCountsMap = outputMode === "count" ? new Map<string, FileCountItem>() : undefined;
     let totalCountMatches = 0;
     let filesSearched = 0;
+    let scanTruncated = false;
 
     for await (const { file, content } of this.readCandidates(ranked)) {
       if (content.searched) filesSearched++;
@@ -789,9 +803,15 @@ export class FileIndexer {
         if (matchedThisLine && outputMode === "files") {
           break;
         }
-        if (outputMode === "matches" && matches.length >= 250) break;
+        if (outputMode === "matches" && matches.length >= 250) {
+          scanTruncated = true;
+          break;
+        }
       }
-      if (outputMode === "matches" && matches.length >= 250) break;
+      if (outputMode === "matches" && matches.length >= 250) {
+        scanTruncated = true;
+        break;
+      }
     }
 
     if (fileCountsMap) {
@@ -818,6 +838,11 @@ export class FileIndexer {
     });
 
     const totalMatched = matches.length;
-    return { matches: matches.slice(offset, offset + limit), totalMatched, filesSearched };
+    return {
+      matches: matches.slice(offset, offset + limit),
+      totalMatched,
+      filesSearched,
+      ...(scanTruncated ? { truncated: true } : {}),
+    };
   }
 }
