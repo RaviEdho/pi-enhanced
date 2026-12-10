@@ -487,6 +487,8 @@ export class FileIndexer {
       ignoreCase?: boolean;
       literal?: boolean;
       context?: number;
+      contextBefore?: number;
+      contextAfter?: number;
       limit?: number;
       offset?: number;
       enableFuzzyFallback?: boolean;
@@ -498,7 +500,8 @@ export class FileIndexer {
     const outputMode = options?.outputMode ?? "matches";
     const limit = options?.limit ?? 40;
     const offset = options?.offset ?? 0;
-    const contextLines = options?.context ?? 0;
+    const contextBeforeLines = Math.max(0, options?.contextBefore ?? options?.context ?? 0);
+    const contextAfterLines = Math.max(0, options?.contextAfter ?? options?.context ?? 0);
     const constraints = this.buildPathAndGlobConstraints(options?.path, options?.glob, options?.paths, options?.globs);
 
     // Smart case: if pattern is all lower case, default to case-insensitive
@@ -577,11 +580,15 @@ export class FileIndexer {
           // Collect context lines
           let contextBefore: string[] | undefined;
           let contextAfter: string[] | undefined;
-          if (outputMode === "matches" && contextLines > 0) {
-            const startBefore = Math.max(0, i - contextLines);
-            contextBefore = lines.slice(startBefore, i);
-            const endAfter = Math.min(lines.length, i + 1 + contextLines);
-            contextAfter = lines.slice(i + 1, endAfter);
+          if (outputMode === "matches" && (contextBeforeLines > 0 || contextAfterLines > 0)) {
+            if (contextBeforeLines > 0) {
+              const startBefore = Math.max(0, i - contextBeforeLines);
+              contextBefore = lines.slice(startBefore, i);
+            }
+            if (contextAfterLines > 0) {
+              const endAfter = Math.min(lines.length, i + 1 + contextAfterLines);
+              contextAfter = lines.slice(i + 1, endAfter);
+            }
           }
 
           matches.push({
@@ -689,6 +696,8 @@ export class FileIndexer {
       globs?: readonly string[];
       ignoreCase?: boolean;
       context?: number;
+      contextBefore?: number;
+      contextAfter?: number;
       limit?: number;
       offset?: number;
       outputMode?: GrepOutputMode;
@@ -699,7 +708,8 @@ export class FileIndexer {
     const outputMode = options?.outputMode ?? "matches";
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
-    const contextLines = options?.context ?? 0;
+    const contextBeforeLines = Math.max(0, options?.contextBefore ?? options?.context ?? 0);
+    const contextAfterLines = Math.max(0, options?.contextAfter ?? options?.context ?? 0);
     const constraints = this.buildPathAndGlobConstraints(options?.path, options?.glob, options?.paths, options?.globs);
     const needles = patterns.map((pattern) => {
       const ignoreCase = options?.ignoreCase ?? (pattern.toLowerCase() === pattern);
@@ -749,11 +759,15 @@ export class FileIndexer {
 
             let contextBefore: string[] | undefined;
             let contextAfter: string[] | undefined;
-            if (outputMode === "matches" && contextLines > 0) {
-              const startBefore = Math.max(0, i - contextLines);
-              contextBefore = lines.slice(startBefore, i);
-              const endAfter = Math.min(lines.length, i + 1 + contextLines);
-              contextAfter = lines.slice(i + 1, endAfter);
+            if (outputMode === "matches" && (contextBeforeLines > 0 || contextAfterLines > 0)) {
+              if (contextBeforeLines > 0) {
+                const startBefore = Math.max(0, i - contextBeforeLines);
+                contextBefore = lines.slice(startBefore, i);
+              }
+              if (contextAfterLines > 0) {
+                const endAfter = Math.min(lines.length, i + 1 + contextAfterLines);
+                contextAfter = lines.slice(i + 1, endAfter);
+              }
             }
 
             matches.push({

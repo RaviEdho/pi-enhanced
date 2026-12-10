@@ -101,9 +101,57 @@ export interface ExternalGrepOptions {
   ignoreCase?: boolean;
   literal?: boolean;
   context?: number;
+  contextBefore?: number;
+  contextAfter?: number;
   limit?: number;
   offset?: number;
   outputMode?: GrepOutputMode;
+}
+
+function appendContextArgs(args: string[], before: number, after: number): void {
+  if (before > 0 && before === after) {
+    args.push("-C", String(before));
+    return;
+  }
+  if (before > 0) args.push("-B", String(before));
+  if (after > 0) args.push("-A", String(after));
+}
+
+function collectRawContext(
+  rawItems: readonly RawLineItem[],
+  index: number,
+  before: number,
+  after: number
+): { contextBefore: string[]; contextAfter: string[] } {
+  const item = rawItems[index];
+  const contextBefore: string[] = [];
+  const contextAfter: string[] = [];
+
+  if (before > 0) {
+    for (let j = index - 1; j >= 0; j--) {
+      const prev = rawItems[j];
+      if (prev.filePath !== item.filePath || prev.type !== "context") break;
+      if (item.lineNumber - prev.lineNumber <= before && item.lineNumber > prev.lineNumber) {
+        contextBefore.unshift(prev.content);
+      } else {
+        break;
+      }
+    }
+  }
+
+  if (after > 0) {
+    for (let j = index + 1; j < rawItems.length; j++) {
+      const next = rawItems[j];
+      if (next.filePath !== item.filePath || next.type !== "context") break;
+      if (next.lineNumber - item.lineNumber <= after && next.lineNumber > item.lineNumber) {
+        contextAfter.push(next.content);
+      } else {
+        break;
+      }
+    }
+  }
+
+  return { contextBefore, contextAfter };
 }
 
 function parseExternalFilesList(
@@ -196,7 +244,8 @@ export async function externalGrep(
   const targetDirs = resolveTargetDirs(options.path, options.paths, cwd);
   const limit = options.limit ?? 40;
   const offset = options.offset ?? 0;
-  const contextLines = outputMode === "matches" ? (options.context ?? 0) : 0;
+  const contextBeforeLines = outputMode === "matches" ? Math.max(0, options.contextBefore ?? options.context ?? 0) : 0;
+  const contextAfterLines = outputMode === "matches" ? Math.max(0, options.contextAfter ?? options.context ?? 0) : 0;
 
   // Build ripgrep arguments
   const rgArgs = [
@@ -225,9 +274,7 @@ export async function externalGrep(
 
   appendRgGlobs(rgArgs, options.glob, options.globs);
 
-  if (contextLines > 0) {
-    rgArgs.push("-C", String(Math.min(5, contextLines)));
-  }
+  appendContextArgs(rgArgs, contextBeforeLines, contextAfterLines);
 
   rgArgs.push("-e", pattern, "--", ...targetDirs);
 
@@ -257,9 +304,7 @@ export async function externalGrep(
         if (options.ignoreCase) grepArgs.push("-i");
         if (options.literal) grepArgs.push("-F");
         appendGrepGlobs(grepArgs, options.glob, options.globs);
-        if (contextLines > 0) {
-          grepArgs.push("-C", String(Math.min(5, contextLines)));
-        }
+        appendContextArgs(grepArgs, contextBeforeLines, contextAfterLines);
         grepArgs.push("-e", pattern, "--", ...targetDirs);
 
         const { stdout } = await execFileAsync("grep", grepArgs, {
@@ -300,30 +345,7 @@ export async function externalGrep(
     const item = rawItems[i];
     if (item.type !== "match") continue;
 
-    // Collect context lines
-    const contextBefore: string[] = [];
-    const contextAfter: string[] = [];
-
-    if (contextLines > 0) {
-      for (let j = i - 1; j >= 0; j--) {
-        const prev = rawItems[j];
-        if (prev.filePath !== item.filePath || prev.type !== "context") break;
-        if (item.lineNumber - prev.lineNumber <= contextLines && item.lineNumber > prev.lineNumber) {
-          contextBefore.unshift(prev.content);
-        } else {
-          break;
-        }
-      }
-      for (let j = i + 1; j < rawItems.length; j++) {
-        const next = rawItems[j];
-        if (next.filePath !== item.filePath || next.type !== "context") break;
-        if (next.lineNumber - item.lineNumber <= contextLines && next.lineNumber > item.lineNumber) {
-          contextAfter.push(next.content);
-        } else {
-          break;
-        }
-      }
-    }
+    const { contextBefore, contextAfter } = collectRawContext(rawItems, i, contextBeforeLines, contextAfterLines);
 
     // Compute match start/end
     let matchStart = 0;
@@ -383,6 +405,8 @@ export interface ExternalMultiGrepOptions {
   globs?: readonly string[];
   ignoreCase?: boolean;
   context?: number;
+  contextBefore?: number;
+  contextAfter?: number;
   limit?: number;
   offset?: number;
   outputMode?: GrepOutputMode;
@@ -406,7 +430,8 @@ export async function externalMultiGrep(
   const targetDirs = resolveTargetDirs(options.path, options.paths, cwd);
   const limit = options.limit ?? 40;
   const offset = options.offset ?? 0;
-  const contextLines = outputMode === "matches" ? (options.context ?? 0) : 0;
+  const contextBeforeLines = outputMode === "matches" ? Math.max(0, options.contextBefore ?? options.context ?? 0) : 0;
+  const contextAfterLines = outputMode === "matches" ? Math.max(0, options.contextAfter ?? options.context ?? 0) : 0;
 
   const rgArgs = [
     ...(outputMode === "files"
@@ -431,9 +456,7 @@ export async function externalMultiGrep(
 
   appendRgGlobs(rgArgs, options.glob, options.globs);
 
-  if (contextLines > 0) {
-    rgArgs.push("-C", String(Math.min(5, contextLines)));
-  }
+  appendContextArgs(rgArgs, contextBeforeLines, contextAfterLines);
 
   for (const pat of patterns) {
     rgArgs.push("-e", pat);
@@ -466,9 +489,7 @@ export async function externalMultiGrep(
               : ["-rn", "-H", "-I", "-F"];
         if (options.ignoreCase) grepArgs.push("-i");
         appendGrepGlobs(grepArgs, options.glob, options.globs);
-        if (contextLines > 0) {
-          grepArgs.push("-C", String(Math.min(5, contextLines)));
-        }
+        appendContextArgs(grepArgs, contextBeforeLines, contextAfterLines);
         for (const pat of patterns) {
           grepArgs.push("-e", pat);
         }
@@ -505,29 +526,7 @@ export async function externalMultiGrep(
     const item = rawItems[i];
     if (item.type !== "match") continue;
 
-    const contextBefore: string[] = [];
-    const contextAfter: string[] = [];
-
-    if (contextLines > 0) {
-      for (let j = i - 1; j >= 0; j--) {
-        const prev = rawItems[j];
-        if (prev.filePath !== item.filePath || prev.type !== "context") break;
-        if (item.lineNumber - prev.lineNumber <= contextLines && item.lineNumber > prev.lineNumber) {
-          contextBefore.unshift(prev.content);
-        } else {
-          break;
-        }
-      }
-      for (let j = i + 1; j < rawItems.length; j++) {
-        const next = rawItems[j];
-        if (next.filePath !== item.filePath || next.type !== "context") break;
-        if (next.lineNumber - item.lineNumber <= contextLines && next.lineNumber > item.lineNumber) {
-          contextAfter.push(next.content);
-        } else {
-          break;
-        }
-      }
-    }
+    const { contextBefore, contextAfter } = collectRawContext(rawItems, i, contextBeforeLines, contextAfterLines);
 
     // Identify which pattern matched
     // rg smart-case applies to the whole OR expression, not each alternative.

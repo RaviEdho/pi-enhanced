@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
+import { executeShellCommand } from "./cli.js";
 import { executeParsedSearch } from "./engine.js";
 import { resolveTargetPath } from "./external.js";
 import { isScoutActive, isScoutToolActive } from "./register.js";
@@ -122,21 +123,49 @@ export function registerSearchInterceptor(
 
     try {
       const res = await executeParsedSearch(pending.command, cwd);
-      return {
-        content: [{ type: "text", text: steeringHeader + res.output }],
-        details: {
-          ...baseDetails,
-          ...(typeof res.details === "object" && res.details !== null ? res.details : {}),
-          scoutIntercepted: true,
-        },
-        isError: false,
-      };
-    } catch (err) {
+      const resultError =
+        typeof res.details === "object" &&
+        res.details !== null &&
+        typeof (res.details as { error?: unknown }).error === "string";
+      if (!resultError) {
+        return {
+          content: [{ type: "text", text: steeringHeader + res.output }],
+          details: {
+            ...baseDetails,
+            ...(typeof res.details === "object" && res.details !== null ? res.details : {}),
+            scoutIntercepted: true,
+          },
+          isError: false,
+        };
+      }
+    } catch {
+      // Fall back to executing the original shell command below.
+    }
+
+    try {
+      const { rawOutput, exitCode } = await executeShellCommand(pending.rawCommand, cwd, "ignore");
+      const trimmed = rawOutput.trimEnd();
       return {
         content: [
           {
             type: "text",
-            text: `[Enhanced Search Error] (intercepted: \`${pending.rawCommand}\`): ${err instanceof Error ? err.message : String(err)}`,
+            text: trimmed || (exitCode === 0 ? "(no output)" : `Command exited with code ${exitCode}`),
+          },
+        ],
+        details: {
+          ...baseDetails,
+          scoutIntercepted: false,
+          scoutFallback: true,
+          exitCode,
+        },
+        isError: exitCode !== 0,
+      };
+    } catch (fallbackErr) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `[Enhanced Search Error] (intercepted: \`${pending.rawCommand}\`): ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
           },
         ],
         details: {

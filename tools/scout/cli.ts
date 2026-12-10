@@ -43,16 +43,20 @@ function parseCliArgs(argv: readonly string[]): { command: string; noShellFallba
   };
 }
 
-function executeShellCommand(command: string): Promise<{ rawOutput: string; exitCode: number }> {
+export function executeShellCommand(
+  command: string,
+  cwd = process.cwd(),
+  stdinMode: "inherit" | "ignore" = "inherit"
+): Promise<{ rawOutput: string; exitCode: number }> {
   return new Promise((resolve, reject) => {
     const isWin = process.platform === "win32";
     const shell = isWin ? (process.env.COMSPEC || "cmd.exe") : "/bin/sh";
     const args = isWin ? ["/d", "/s", "/c", command] : ["-c", command];
 
     const child = spawn(shell, args, {
-      cwd: process.cwd(),
+      cwd,
       env: process.env,
-      stdio: ["inherit", "pipe", "pipe"],
+      stdio: [stdinMode, "pipe", "pipe"],
     });
 
     const chunks: Buffer[] = [];

@@ -30,6 +30,8 @@ export interface GrepParams {
   ignoreCase?: boolean;
   literal?: boolean;
   context?: number;
+  contextBefore?: number;
+  contextAfter?: number;
   limit?: number;
   offset?: number;
   cursor?: string;
@@ -209,6 +211,8 @@ export async function executeGrep(
   let ignoreCase = params.ignoreCase;
   let literal = params.literal;
   let context = params.context;
+  let contextBefore = params.contextBefore;
+  let contextAfter = params.contextAfter;
   let outputMode: GrepOutputMode = params.outputMode ?? "matches";
 
   if (params.cursor) {
@@ -232,6 +236,8 @@ export async function executeGrep(
     ignoreCase = ignoreCase ?? stored.options?.ignoreCase;
     literal = literal ?? stored.options?.literal;
     context = context ?? stored.options?.context;
+    contextBefore = contextBefore ?? stored.options?.contextBefore;
+    contextAfter = contextAfter ?? stored.options?.contextAfter;
     outputMode = stored.options?.outputMode ?? outputMode;
     if (params.limit === undefined && typeof stored.options?.limit === "number") {
       limit = stored.options.limit;
@@ -271,6 +277,8 @@ export async function executeGrep(
     ignoreCase,
     literal,
     context,
+    contextBefore,
+    contextAfter,
     limit,
     outputMode,
   };
@@ -285,7 +293,7 @@ export async function executeGrep(
     if (isExternal) {
       ({ matches, totalMatched, fileCounts, totalFiles } = await externalMultiGrep(
         patterns!,
-        { path: targetPath, paths: targetPaths, glob, globs, ignoreCase, context, limit, offset, outputMode },
+        { path: targetPath, paths: targetPaths, glob, globs, ignoreCase, context, contextBefore, contextAfter, limit, offset, outputMode },
         cwd
       ));
     } else {
@@ -297,6 +305,8 @@ export async function executeGrep(
         globs,
         ignoreCase,
         context,
+        contextBefore,
+        contextAfter,
         limit,
         offset,
         outputMode,
@@ -305,7 +315,7 @@ export async function executeGrep(
   } else if (isExternal) {
     ({ matches, totalMatched, fileCounts, totalFiles } = await externalGrep(
       pattern!,
-      { path: targetPath, paths: targetPaths, glob, globs, ignoreCase, literal, context, limit, offset, outputMode },
+      { path: targetPath, paths: targetPaths, glob, globs, ignoreCase, literal, context, contextBefore, contextAfter, limit, offset, outputMode },
       cwd
     ));
   } else {
@@ -318,6 +328,8 @@ export async function executeGrep(
       ignoreCase,
       literal,
       context,
+      contextBefore,
+      contextAfter,
       limit,
       offset,
       enableFuzzyFallback: outputMode === "matches" && !params.countTotalOnly,
@@ -460,6 +472,8 @@ export async function executeParsedSearch(
         ignoreCase: parsed.ignoreCase,
         literal: parsed.literal,
         context: parsed.context,
+        contextBefore: parsed.contextBefore,
+        contextAfter: parsed.contextAfter,
         limit: parsed.limit,
         offset: parsed.offset,
         cursor: parsed.cursor,
