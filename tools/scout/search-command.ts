@@ -819,25 +819,75 @@ function hasBalancedBraces(glob: string): boolean {
   return depth === 0;
 }
 
-function containsUnescapedLookaround(pattern: string): boolean {
-  let inClass = false;
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
+function hasBalancedBrackets(glob: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
     if (ch === "\\") {
       i++;
       continue;
     }
+    if (ch === "[") {
+      depth++;
+    } else if (ch === "]") {
+      depth--;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0;
+}
+
+function hasValidGlobDelimiters(glob: string): boolean {
+  return hasBalancedBraces(glob) && hasBalancedBrackets(glob);
+}
+
+function hasUnsupportedRegexConstruct(pattern: string, allowLookaround: boolean): boolean {
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "\\") {
+      const next = pattern[i + 1];
+      if (!next) return true;
+      // Reject Rust/PCRE escapes that JS Annex-B RegExp treats as literals or differs on:
+      // `\p{...}`, `\P{...}`, `\cX`, `\a`, `\e`, `\u{...}`, `\x{...}`, and PCRE `\K`, `\A`, `\Z`, `\z`, `\G`, `\Q`, `\E`
+      if (
+        next === "p" ||
+        next === "P" ||
+        next === "c" ||
+        next === "a" ||
+        next === "e" ||
+        next === "K" ||
+        next === "A" ||
+        next === "Z" ||
+        next === "z" ||
+        next === "G" ||
+        next === "Q" ||
+        next === "E" ||
+        ((next === "u" || next === "x") && pattern[i + 2] === "{")
+      ) {
+        return true;
+      }
+      i++;
+      continue;
+    }
     if (inClass) {
+      if (ch === "[" && (pattern[i + 1] === ":" || pattern[i + 1] === "=" || pattern[i + 1] === ".")) {
+        // POSIX bracket expression (e.g. `[[:alpha:]]`) is not supported by JS RegExp
+        return true;
+      }
       if (ch === "]") inClass = false;
       continue;
     }
     if (ch === "[") {
       inClass = true;
+      // Handle `[]...]` or `[^]...]` where a leading `]` is literal inside the class
+      if (pattern[i + 1] === "^") i++;
+      if (pattern[i + 1] === "]") i++;
       continue;
     }
     if (ch === "(" && pattern[i + 1] === "?") {
       const next = pattern[i + 2];
-      if (next === "=" || next === "!" || (next === "<" && (pattern[i + 3] === "=" || pattern[i + 3] === "!"))) {
+      if (!allowLookaround && (next === "=" || next === "!" || (next === "<" && (pattern[i + 3] === "=" || pattern[i + 3] === "!")))) {
         return true;
       }
     }
@@ -850,14 +900,18 @@ function validateGrepRegex(
   options: { allowLookaround?: boolean; ignoreCase?: boolean }
 ): boolean {
   if (!pattern) return false;
-  if (/\(\?[imsxU-]+[:)]|\(\?P<|\(\?#|\(\?>|\\[KAZzGQE]|[+*?]\+/.test(pattern)) {
+  if (/\(\?[imsxU-]+[:)]|\(\?P<|\(\?#|\(\?>|[+*?]\+/.test(pattern)) {
     return false;
   }
-  if (!options.allowLookaround && containsUnescapedLookaround(pattern)) {
+  if (hasUnsupportedRegexConstruct(pattern, Boolean(options.allowLookaround))) {
     return false;
   }
   try {
-    new RegExp(pattern, options.ignoreCase ? "i" : "");
+    const compiled = new RegExp(pattern, options.ignoreCase ? "i" : "");
+    // Reject unanchored degenerate patterns (`()`, `a|`, `x*`) that match empty string on every line
+    if (!/^\^.*\$$/.test(pattern) && compiled.test("")) {
+      return false;
+    }
     return true;
   } catch {
     return false;
@@ -886,7 +940,7 @@ function validateCommandPathsExist(cmd: ParsedSearchCommand, baseCwd: string): b
   const rawPaths = cmd.paths?.length ? cmd.paths : cmd.path ? [cmd.path] : [];
   for (const p of rawPaths) {
     if (!p || p.startsWith("!") || p === "." || p === "..") continue;
-    if (/[*?[\]]/.test(p)) continue;
+    if (p.includes("*") || p.includes("?")) continue;
     if (!existsSync(resolveCheckPath(p, effectiveCwd))) {
       return false;
     }
@@ -967,7 +1021,7 @@ function finalizeGrepPatterns(
 
   // Combine multiple globs neatly: merge positive `*.ext` globs into `*.{ext1,ext2}` when possible
   const normalizedGlobs = normalizeGlobList(allGlobs);
-  if (normalizedGlobs.some((g) => !hasBalancedBraces(g))) {
+  if (normalizedGlobs.some((g) => !hasValidGlobDelimiters(g))) {
     return null;
   }
 
@@ -1285,9 +1339,18 @@ function parseRgCommand(args: string[]): ParsedSearchCommand | null {
 
   if (isFilesMode) {
     if (regexPatterns.length > 0) return null;
-    const normalizedGlobs = normalizeGlobList(globs);
-    if (normalizedGlobs.some((g) => !hasBalancedBraces(g))) return null;
-    const paths = positionals.length > 0 ? positionals : undefined;
+    const realPaths: string[] = [];
+    const allGlobs = [...globs];
+    for (const p of positionals) {
+      if (p.includes("*") || p.includes("?")) {
+        allGlobs.push(p.replace(/^\.\//, ""));
+      } else {
+        realPaths.push(p);
+      }
+    }
+    const normalizedGlobs = normalizeGlobList(allGlobs);
+    if (normalizedGlobs.some((g) => !hasValidGlobDelimiters(g))) return null;
+    const paths = realPaths.length > 0 ? realPaths : undefined;
     return {
       type: "find",
       path: paths?.[0],
@@ -1677,7 +1740,7 @@ function parseAgCommand(args: string[]): ParsedSearchCommand | null {
   if (isFilenameSearch) {
     const paths = positionals.length > 0 ? positionals : undefined;
     const normPattern = filenameSearchPattern ? normalizeFindGlobPattern(filenameSearchPattern) : undefined;
-    if (normPattern && !hasBalancedBraces(normPattern)) return null;
+    if (normPattern && !hasValidGlobDelimiters(normPattern)) return null;
     return {
       type: "find",
       pattern: normPattern,
@@ -1844,7 +1907,7 @@ function parseAckCommand(args: string[]): ParsedSearchCommand | null {
   if (isFilesOnly) {
     const paths = positionals.length > 0 ? positionals : undefined;
     const normPattern = filenamePat ? normalizeFindGlobPattern(filenamePat) : undefined;
-    if (normPattern && !hasBalancedBraces(normPattern)) return null;
+    if (normPattern && !hasValidGlobDelimiters(normPattern)) return null;
     return {
       type: "find",
       pattern: normPattern,
@@ -2541,7 +2604,7 @@ function parseFindCommand(words: ShellWord[]): InternalParseResult | null {
       if (pos + 1 >= exprTokens.length) return null;
       const rawPat = exprTokens[pos + 1];
       pos += 2;
-      if (!hasBalancedBraces(rawPat)) return null;
+      if (!hasValidGlobDelimiters(rawPat)) return null;
       const norm = normalizeFindGlobPattern(rawPat);
       if (!norm) return null;
       return { kind: "pred", terms: [norm] };
@@ -2828,7 +2891,7 @@ function parseFdCommand(args: string[]): ParsedSearchCommand | null {
 
   let basePattern: string | undefined;
   if (rawBasePattern !== undefined) {
-    if (!hasBalancedBraces(rawBasePattern)) return null;
+    if (!hasValidGlobDelimiters(rawBasePattern)) return null;
     if (patternMode === "glob") {
       const norm = normalizeFindGlobPattern(rawBasePattern);
       if (!norm) return null;
@@ -2843,7 +2906,7 @@ function parseFdCommand(args: string[]): ParsedSearchCommand | null {
     }
   }
 
-  if (excludes.some((e) => !hasBalancedBraces(e))) return null;
+  if (excludes.some((e) => !hasValidGlobDelimiters(e))) return null;
   const exclTokens = excludes
     .map((e) => normalizeFindGlobPattern(e))
     .filter(Boolean)
@@ -3115,7 +3178,7 @@ function parseGetChildItemCommand(args: string[]): ParsedSearchCommand | null {
       const items = splitSelectStringList(args[++i]);
       if (!items) return null;
       for (const item of items) {
-        if (!hasBalancedBraces(item)) return null;
+        if (!hasValidGlobDelimiters(item)) return null;
         patterns.push(normalizeFindGlobPattern(item));
       }
       continue;
@@ -3125,7 +3188,7 @@ function parseGetChildItemCommand(args: string[]): ParsedSearchCommand | null {
       const items = splitSelectStringList(args[++i]);
       if (!items) return null;
       for (const item of items) {
-        if (!hasBalancedBraces(item)) return null;
+        if (!hasValidGlobDelimiters(item)) return null;
         excludes.push(`!${normalizeFindGlobPattern(item)}`);
       }
       continue;
