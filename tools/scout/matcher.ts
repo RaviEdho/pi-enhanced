@@ -1,4 +1,4 @@
-import type { GitFileStatus, SearchQueryConstraints } from "./types.js";
+import type { FindSizeFilter, GitFileStatus, GlobConstraint, SearchQueryConstraints } from "./types.js";
 
 /**
  * Parses user query into search constraints and core text pattern.
@@ -68,31 +68,37 @@ export function parseQueryConstraints(query: string): SearchQueryConstraints {
     includePaths: includePaths.length > 0 ? includePaths : undefined,
     excludePaths: excludePaths.length > 0 ? excludePaths : undefined,
     globs: globs.length > 0 ? globs : undefined,
+    globConstraints: globs.length > 0 ? globs.map((pattern) => ({ pattern, ignoreCase: true })) : undefined,
     gitFilter,
   };
 }
 
 /**
- * Checks if a relative file path matches a glob pattern (e.g. *.ts, *.{ts,tsx}, src/** /*.ts, !*.test.ts)
+ * Checks if a relative file path matches a glob pattern (e.g. *.ts, *.{ts,tsx}, src/** /*.ts, !*.test.ts).
+ * Case-sensitive by default; pass ignoreCase=true for case-insensitive matching.
  */
-export function globMatches(filePath: string, glob: string): boolean {
+export function globMatches(filePath: string, glob: string, ignoreCase = false): boolean {
   if (!glob) return true;
   const isNegative = glob.startsWith("!");
   const pattern = isNegative ? glob.slice(1) : glob;
   const normPath = filePath.replace(/\\/g, "/");
+  const hayPath = ignoreCase ? normPath.toLowerCase() : normPath;
 
   // Simple extension check: *.ext
   if (/^\*\.[a-zA-Z0-9_-]+$/.test(pattern)) {
-    const ext = pattern.slice(1).toLowerCase();
-    const matches = normPath.toLowerCase().endsWith(ext);
+    const ext = ignoreCase ? pattern.slice(1).toLowerCase() : pattern.slice(1);
+    const matches = hayPath.endsWith(ext);
     return isNegative ? !matches : matches;
   }
 
   // Brace expansion: *.{ts,tsx,js}
   const braceMatch = pattern.match(/^\*\.\{([a-zA-Z0-9_,-]+)\}$/);
   if (braceMatch) {
-    const exts = braceMatch[1].split(",").map((e) => `.${e.trim().toLowerCase()}`);
-    const matches = exts.some((ext) => normPath.toLowerCase().endsWith(ext));
+    const exts = braceMatch[1].split(",").map((e) => {
+      const cleaned = e.trim();
+      return `.${ignoreCase ? cleaned.toLowerCase() : cleaned}`;
+    });
+    const matches = exts.some((ext) => hayPath.endsWith(ext));
     return isNegative ? !matches : matches;
   }
 
@@ -126,7 +132,7 @@ export function globMatches(filePath: string, glob: string): boolean {
   }
 
   try {
-    const regex = new RegExp(`(^|/)${regexStr}$`, "i");
+    const regex = new RegExp(`(^|/)${regexStr}$`, ignoreCase ? "i" : "");
     const matches = regex.test(normPath);
     return isNegative ? !matches : matches;
   } catch {
@@ -171,16 +177,20 @@ export function matchesConstraints(
   }
 
   // Check glob constraints: positive globs OR together; negative (!...) globs AND together.
-  if (constraints.globs && constraints.globs.length > 0) {
-    const positiveGlobs: string[] = [];
-    for (const g of constraints.globs) {
-      if (g.startsWith("!")) {
-        if (!globMatches(normPath, g)) return false;
+  const globSpecs: readonly GlobConstraint[] =
+    constraints.globConstraints && constraints.globConstraints.length > 0
+      ? constraints.globConstraints
+      : (constraints.globs ?? []).map((pattern) => ({ pattern, ignoreCase: false }));
+  if (globSpecs.length > 0) {
+    const positiveGlobs: GlobConstraint[] = [];
+    for (const g of globSpecs) {
+      if (g.pattern.startsWith("!")) {
+        if (!globMatches(normPath, g.pattern, Boolean(g.ignoreCase))) return false;
       } else {
         positiveGlobs.push(g);
       }
     }
-    if (positiveGlobs.length > 0 && !positiveGlobs.some((g) => globMatches(normPath, g))) {
+    if (positiveGlobs.length > 0 && !positiveGlobs.some((g) => globMatches(normPath, g.pattern, Boolean(g.ignoreCase)))) {
       return false;
     }
   }
@@ -205,15 +215,96 @@ export function matchesConstraints(
   return true;
 }
 
+export function countPathSegments(relPath: string): number {
+  const clean = relPath.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  if (!clean || clean === ".") return 0;
+  let count = 1;
+  for (let i = 0; i < clean.length; i++) {
+    if (clean[i] === "/") count++;
+  }
+  return count;
+}
+
+/** Check whether a path falls within [minDepth, maxDepth] relative to one of the active scopes. */
+export function matchesDepthRange(
+  filePath: string,
+  minDepth: number | undefined,
+  maxDepth: number | undefined,
+  scopes?: readonly string[]
+): boolean {
+  if (minDepth === undefined && maxDepth === undefined) return true;
+  const normPath = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  const cleanScopes = (scopes ?? []).map((s) => {
+    let c = s.replace(/\\/g, "/").trim();
+    if (c.endsWith("/")) c = c.slice(0, -1);
+    if (c.startsWith("./")) c = c.slice(2);
+    return c;
+  });
+
+  const checkDepth = (d: number): boolean => {
+    if (minDepth !== undefined && d < minDepth) return false;
+    if (maxDepth !== undefined && d > maxDepth) return false;
+    return true;
+  };
+
+  if (cleanScopes.length === 0) {
+    return checkDepth(countPathSegments(normPath));
+  }
+
+  for (const scope of cleanScopes) {
+    if (!scope || scope === ".") {
+      if (checkDepth(countPathSegments(normPath))) return true;
+    } else if (normPath === scope) {
+      if (checkDepth(0)) return true;
+    } else if (normPath.startsWith(`${scope}/`)) {
+      const rel = normPath.slice(scope.length + 1);
+      if (checkDepth(countPathSegments(rel))) return true;
+    }
+  }
+  return false;
+}
+
+/** Check GNU find-compatible rounded block size constraints against a file size in bytes. */
+export function matchesSizeFilter(fileSizeBytes: number, filter: FindSizeFilter): boolean {
+  const blocks = Math.ceil(fileSizeBytes / filter.unitBytes);
+  switch (filter.op) {
+    case "eq": return blocks === filter.value;
+    case "ne": return blocks !== filter.value;
+    case "gt": return blocks > filter.value;
+    case "lt": return blocks < filter.value;
+    case "ge": return blocks >= filter.value;
+    case "le": return blocks <= filter.value;
+  }
+}
+
+/** Check per-branch file size and emptiness constraints. */
+export function matchesFileMetadataConstraints(
+  fileSizeBytes: number,
+  constraints: SearchQueryConstraints
+): boolean {
+  if (constraints.emptyOnly !== undefined) {
+    const isEmpty = fileSizeBytes === 0;
+    if (constraints.emptyOnly ? !isEmpty : isEmpty) return false;
+  }
+  if (constraints.sizeFilters && constraints.sizeFilters.length > 0) {
+    for (const filter of constraints.sizeFilters) {
+      if (!matchesSizeFilter(fileSizeBytes, filter)) return false;
+    }
+  }
+  return true;
+}
+
 /** Score a path once using the best matching OR branch, or reject it. */
 export function scoreFindPath(
   filePath: string,
   queries: readonly SearchQueryConstraints[],
   gitStatus?: GitFileStatus,
+  fileSizeBytes?: number,
 ): number | undefined {
   let best: number | undefined;
   for (const constraints of queries) {
     if (!matchesConstraints(filePath, constraints, gitStatus)) continue;
+    if (fileSizeBytes !== undefined && !matchesFileMetadataConstraints(fileSizeBytes, constraints)) continue;
     const score = constraints.pattern ? fuzzyMatch(constraints.pattern, filePath)?.score : 50;
     if (score !== undefined && (best === undefined || score > best)) best = score;
   }

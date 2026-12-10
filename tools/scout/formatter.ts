@@ -194,21 +194,23 @@ export function formatGrepOutput(
 }
 
 /**
- * Format `-l` (`--files-with-matches`) output as clean file paths with optional pagination notice.
+ * Format `-l` (`--files-with-matches`) or `--files-without-match` output as clean file paths with optional pagination notice.
  */
 export function formatGrepFilesOutput(
   files: SearchMatch[],
   totalFiles: number,
-  cursor?: string
+  cursor?: string,
+  withoutMatch = false
 ): string {
   if (files.length === 0) {
-    return "No matching files found.";
+    return withoutMatch ? "No files without matches found." : "No matching files found.";
   }
 
   const lines = files.map((f) => `${f.filePath}${f.isDefinition ? " [def]" : ""}`);
   const notices: string[] = [];
   if (totalFiles > files.length) {
-    notices.push(`Showing ${files.length} of ${totalFiles} matching files`);
+    const noun = withoutMatch ? "files without matches" : "matching files";
+    notices.push(`Showing ${files.length} of ${totalFiles} ${noun}`);
   }
   if (cursor) {
     notices.push(`use cursor="${cursor}" for next page`);

@@ -55,12 +55,23 @@ export interface GrepResult {
   scanDurationMs: number;
 }
 
-export type GrepOutputMode = "matches" | "files" | "count";
+export type GrepOutputMode = "matches" | "files" | "filesWithoutMatch" | "count";
 
 export interface FileCountItem {
   filePath: string;
   count: number;
   isDefinition?: boolean;
+}
+
+export interface GlobConstraint {
+  pattern: string;
+  ignoreCase?: boolean;
+}
+
+export interface FindSizeFilter {
+  op: "eq" | "ne" | "gt" | "lt" | "ge" | "le";
+  value: number;
+  unitBytes: number;
 }
 
 export interface SearchQueryConstraints {
@@ -74,6 +85,12 @@ export interface SearchQueryConstraints {
   excludePaths?: string[];
   /** Glob patterns to match (e.g. ["*.{ts,tsx}", "!*.test.ts"]) */
   globs?: string[];
+  /** Structured glob patterns with explicit per-glob case sensitivity */
+  globConstraints?: GlobConstraint[];
   /** Git status filter (e.g. "modified") */
   gitFilter?: GitFileStatus;
+  /** File size constraints (e.g. find -size) */
+  sizeFilters?: FindSizeFilter[];
+  /** Emptiness constraint (true for -empty, false for -not -empty) */
+  emptyOnly?: boolean;
 }

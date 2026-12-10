@@ -2,7 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseQueryConstraints } from "./matcher.js";
 import type { ParsedSearchCommand } from "./search-command.js";
-import type { FileCountItem, FindResultItem, GrepOutputMode, SearchMatch } from "./types.js";
+import type { FileCountItem, FindResultItem, GlobConstraint, GrepOutputMode, SearchMatch, SearchQueryConstraints } from "./types.js";
 
 export const PAGE_SIZE_FIND = 30;
 export const PAGE_SIZE_GREP = 35;
@@ -11,10 +11,13 @@ export const MAX_DIRECTORY_DEPTH = 15;
 export interface FindParams {
   pattern?: string;
   patterns?: string[];
+  queries?: SearchQueryConstraints[];
   path?: string;
   paths?: string[];
   type?: "file" | "directory";
   depth?: number;
+  minDepth?: number;
+  maxDepth?: number;
   limit?: number;
   offset?: number;
   cursor?: string;
@@ -27,6 +30,7 @@ export interface GrepParams {
   paths?: string[];
   glob?: string;
   globs?: string[];
+  globConstraints?: GlobConstraint[];
   ignoreCase?: boolean;
   literal?: boolean;
   context?: number;
@@ -34,6 +38,8 @@ export interface GrepParams {
   contextAfter?: number;
   limit?: number;
   offset?: number;
+  maxDepth?: number;
+  maxPerFile?: number;
   cursor?: string;
   outputMode?: GrepOutputMode;
   countTotalOnly?: boolean;
@@ -135,9 +141,11 @@ export async function executeFind(params: FindParams, cwd: string): Promise<{ ou
   }
   const search = previous ? previous.options as FindParams : params;
   const patterns = findPatterns(search);
-  const queries = (patterns.length ? patterns : [""]).map(parseQueryConstraints);
+  const queries = search.queries?.length ? search.queries : (patterns.length ? patterns : [""]).map(parseQueryConstraints);
   const type = search.type ?? "file";
   const depth = search.depth ?? 1;
+  const minDepth = search.minDepth;
+  const maxDepth = search.maxDepth;
   const rawPaths = search.paths?.length ? search.paths : search.path?.trim() ? [search.path.trim()] : [];
   const resolvedPaths = rawPaths.map((p) => resolveTargetPath(p, cwd));
   const targetPath = resolvedPaths[0];
@@ -146,6 +154,8 @@ export async function executeFind(params: FindParams, cwd: string): Promise<{ ou
   const options = {
     path: targetPath,
     paths: resolvedPaths.length > 1 ? resolvedPaths : undefined,
+    minDepth,
+    maxDepth,
     limit,
     offset,
   };
@@ -179,7 +189,7 @@ export async function executeFind(params: FindParams, cwd: string): Promise<{ ou
   }
 
   const nextCursor = items.length && offset + items.length < totalMatched
-    ? cursorStore.store("find", patterns.join(" | "), offset + items.length, { patterns, type, depth, path: targetPath, paths: options.paths, limit }, cwd)
+    ? cursorStore.store("find", patterns.join(" | "), offset + items.length, { patterns, queries: search.queries, type, depth, minDepth, maxDepth, path: targetPath, paths: options.paths, limit }, cwd)
     : undefined;
   return {
     output: formatFindOutput(items, totalMatched, nextCursor, type),
@@ -208,11 +218,14 @@ export async function executeGrep(
   let targetPaths = params.paths ? [...params.paths] : undefined;
   let glob = params.glob;
   let globs = params.globs ? [...params.globs] : undefined;
+  let globConstraints = params.globConstraints ? [...params.globConstraints] : undefined;
   let ignoreCase = params.ignoreCase;
   let literal = params.literal;
   let context = params.context;
   let contextBefore = params.contextBefore;
   let contextAfter = params.contextAfter;
+  let maxDepth = params.maxDepth;
+  let maxPerFile = params.maxPerFile;
   let outputMode: GrepOutputMode = params.outputMode ?? "matches";
 
   if (params.cursor) {
@@ -233,11 +246,14 @@ export async function executeGrep(
     targetPaths = targetPaths ?? stored.options?.paths;
     glob = glob ?? stored.options?.glob;
     globs = globs ?? stored.options?.globs;
+    globConstraints = globConstraints ?? stored.options?.globConstraints;
     ignoreCase = ignoreCase ?? stored.options?.ignoreCase;
     literal = literal ?? stored.options?.literal;
     context = context ?? stored.options?.context;
     contextBefore = contextBefore ?? stored.options?.contextBefore;
     contextAfter = contextAfter ?? stored.options?.contextAfter;
+    maxDepth = maxDepth ?? stored.options?.maxDepth;
+    maxPerFile = maxPerFile ?? stored.options?.maxPerFile;
     outputMode = stored.options?.outputMode ?? outputMode;
     if (params.limit === undefined && typeof stored.options?.limit === "number") {
       limit = stored.options.limit;
@@ -274,11 +290,14 @@ export async function executeGrep(
     paths: targetPaths,
     glob,
     globs,
+    globConstraints,
     ignoreCase,
     literal,
     context,
     contextBefore,
     contextAfter,
+    maxDepth,
+    maxPerFile,
     limit,
     outputMode,
   };
@@ -294,7 +313,7 @@ export async function executeGrep(
     if (isExternal) {
       ({ matches, totalMatched, fileCounts, totalFiles } = await externalMultiGrep(
         patterns!,
-        { path: targetPath, paths: targetPaths, glob, globs, ignoreCase, context, contextBefore, contextAfter, limit, offset, outputMode },
+        { path: targetPath, paths: targetPaths, glob, globs, globConstraints, ignoreCase, context, contextBefore, contextAfter, limit, offset, maxDepth, maxPerFile, outputMode },
         cwd
       ));
     } else {
@@ -304,19 +323,22 @@ export async function executeGrep(
         paths: targetPaths,
         glob,
         globs,
+        globConstraints,
         ignoreCase,
         context,
         contextBefore,
         contextAfter,
         limit,
         offset,
+        maxDepth,
+        maxPerFile,
         outputMode,
       }));
     }
   } else if (isExternal) {
     ({ matches, totalMatched, fileCounts, totalFiles } = await externalGrep(
       pattern!,
-      { path: targetPath, paths: targetPaths, glob, globs, ignoreCase, literal, context, contextBefore, contextAfter, limit, offset, outputMode },
+      { path: targetPath, paths: targetPaths, glob, globs, globConstraints, ignoreCase, literal, context, contextBefore, contextAfter, limit, offset, maxDepth, maxPerFile, outputMode },
       cwd
     ));
   } else {
@@ -326,6 +348,7 @@ export async function executeGrep(
       paths: targetPaths,
       glob,
       globs,
+      globConstraints,
       ignoreCase,
       literal,
       context,
@@ -333,6 +356,8 @@ export async function executeGrep(
       contextAfter,
       limit,
       offset,
+      maxDepth,
+      maxPerFile,
       enableFuzzyFallback: outputMode === "matches" && !params.countTotalOnly,
       outputMode,
     }));
@@ -384,8 +409,8 @@ export async function executeGrep(
       : undefined;
 
   const output =
-    outputMode === "files"
-      ? formatGrepFilesOutput(matches, totalMatched, nextCursor)
+    outputMode === "files" || outputMode === "filesWithoutMatch"
+      ? formatGrepFilesOutput(matches, totalMatched, nextCursor, outputMode === "filesWithoutMatch")
       : formatGrepOutput(matches, totalMatched, nextCursor, truncated);
 
   return {
@@ -471,6 +496,7 @@ export async function executeParsedSearch(
         paths: targetPaths,
         glob: parsed.glob,
         globs: parsed.globs,
+        globConstraints: parsed.globConstraints,
         ignoreCase: parsed.ignoreCase,
         literal: parsed.literal,
         context: parsed.context,
@@ -478,6 +504,8 @@ export async function executeParsedSearch(
         contextAfter: parsed.contextAfter,
         limit: parsed.limit,
         offset: parsed.offset,
+        maxDepth: parsed.maxDepth,
+        maxPerFile: parsed.maxPerFile,
         cursor: parsed.cursor,
         outputMode: parsed.outputMode,
         countTotalOnly: parsed.countTotalOnly,
@@ -490,10 +518,13 @@ export async function executeParsedSearch(
     {
       pattern: parsed.pattern,
       patterns: parsed.patterns,
+      queries: parsed.queries,
       path: targetPath,
       paths: targetPaths,
       type: parsed.findType,
       depth: parsed.depth,
+      minDepth: parsed.minDepth,
+      maxDepth: parsed.maxDepth,
       limit: parsed.limit,
       offset: parsed.offset,
       cursor: parsed.cursor,

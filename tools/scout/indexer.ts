@@ -6,8 +6,8 @@ import { rankFirstBatch, TopK } from "./ranking.js";
 import { classifyLine } from "./classifier.js";
 import { FileContentCache, type FileContent } from "./content-cache.js";
 import { FrecencyTracker } from "./frecency.js";
-import { fuzzyMatch, matchesConstraints, parseQueryConstraints, scoreFindPath } from "./matcher.js";
-import type { FileCountItem, GitFileStatus, GrepOutputMode, IndexedFile, SearchMatch, SearchQueryConstraints } from "./types.js";
+import { fuzzyMatch, matchesConstraints, matchesDepthRange, parseQueryConstraints, scoreFindPath } from "./matcher.js";
+import type { FileCountItem, GitFileStatus, GlobConstraint, GrepOutputMode, IndexedFile, SearchMatch, SearchQueryConstraints } from "./types.js";
 import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.js";
 
 const execFileAsync = promisify(execFile);
@@ -362,7 +362,8 @@ export class FileIndexer {
     pathOpt?: string,
     globOpt?: string,
     pathsOpt?: readonly string[],
-    globsOpt?: readonly string[]
+    globsOpt?: readonly string[],
+    globConstraintsOpt?: readonly GlobConstraint[]
   ): SearchQueryConstraints {
     const constraints: SearchQueryConstraints = { pattern: "" };
 
@@ -391,10 +392,19 @@ export class FileIndexer {
       constraints.excludePaths = excludePaths;
     }
 
-    const rawGlobs = globsOpt?.length ? globsOpt : globOpt ? [globOpt] : [];
-    const globs = rawGlobs.map((g) => g.trim()).filter(Boolean);
-    if (globs.length > 0) {
-      constraints.globs = globs;
+    if (globConstraintsOpt?.length) {
+      const cleaned = globConstraintsOpt
+        .map((g) => ({ pattern: g.pattern.trim(), ignoreCase: g.ignoreCase }))
+        .filter((g) => Boolean(g.pattern));
+      if (cleaned.length > 0) {
+        constraints.globConstraints = cleaned;
+      }
+    } else {
+      const rawGlobs = globsOpt?.length ? globsOpt : globOpt ? [globOpt] : [];
+      const globs = rawGlobs.map((g) => g.trim()).filter(Boolean);
+      if (globs.length > 0) {
+        constraints.globs = globs;
+      }
     }
 
     return constraints;
@@ -405,7 +415,7 @@ export class FileIndexer {
    */
   public async findFiles(
     query: string | readonly SearchQueryConstraints[],
-    options?: { limit?: number; offset?: number; path?: string; paths?: readonly string[] }
+    options?: { limit?: number; offset?: number; path?: string; paths?: readonly string[]; minDepth?: number; maxDepth?: number }
   ): Promise<{ files: IndexedFile[]; totalMatched: number }> {
     const queries = typeof query === "string" ? [parseQueryConstraints(query)] : query;
     await this.scan();
@@ -417,16 +427,26 @@ export class FileIndexer {
       .filter((s) => s && s !== ".");
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
+    const needsSizeStat = queries.some((q) => (q.sizeFilters?.length ?? 0) > 0 || q.emptyOnly !== undefined);
 
     const scored = new TopK<{ file: IndexedFile; score: number }>(Math.max(0, offset + limit), (a, b) => b.score - a.score);
     let totalMatched = 0;
+    const sizeCandidates: IndexedFile[] = [];
 
     const considerFile = (file: IndexedFile, matchingQueries = queries) => {
       if (scopes.length > 0 && !scopes.some((scope) => file.relativePath === scope || file.relativePath.startsWith(`${scope}/`))) {
         return;
       }
+      if (!matchesDepthRange(file.relativePath, options?.minDepth, options?.maxDepth, scopes)) {
+        return;
+      }
       const matchScore = scoreFindPath(file.relativePath, matchingQueries, file.gitStatus);
       if (matchScore === undefined) return;
+
+      if (needsSizeStat) {
+        sizeCandidates.push(file);
+        return;
+      }
 
       // Combine fuzzy match score with frecency score
       const totalScore = matchScore + file.frecencyScore;
@@ -438,38 +458,64 @@ export class FileIndexer {
       considerFile(file);
     }
 
+    if (needsSizeStat && sizeCandidates.length > 0) {
+      for (let i = 0; i < sizeCandidates.length; i += READ_CONCURRENCY) {
+        await Promise.all(
+          sizeCandidates.slice(i, i + READ_CONCURRENCY).map(async (file) => {
+            try {
+              const stat = await fs.promises.lstat(file.absolutePath);
+              if (!stat.isFile()) return;
+              file.size = stat.size;
+              file.mtime = stat.mtimeMs;
+              const matchScore = scoreFindPath(file.relativePath, queries, file.gitStatus, stat.size);
+              if (matchScore === undefined) return;
+              const totalScore = matchScore + file.frecencyScore;
+              totalMatched++;
+              scored.add({ file, score: totalScore });
+            } catch {
+              /* Path may disappear after the membership snapshot. */
+            }
+          })
+        );
+      }
+    }
+
     // Deleted-but-tracked files are not on disk and therefore not indexed by
     // walkDir; surface them as synthetic candidates so `git:deleted` queries work.
-    const deletedQueries = queries.filter((query) => query.gitFilter === "deleted");
-    if (deletedQueries.length) {
-      for (const relPath of this.deletedPaths) {
-        if (this.files.has(relPath)) continue;
-        considerFile({
-          relativePath: relPath,
-          absolutePath: path.join(this.cwd, relPath),
-          size: 0,
-          mtime: 0,
-          gitStatus: "deleted",
-          frecencyScore: 0,
-        }, deletedQueries);
+    if (!needsSizeStat) {
+      const deletedQueries = queries.filter((query) => query.gitFilter === "deleted");
+      if (deletedQueries.length) {
+        for (const relPath of this.deletedPaths) {
+          if (this.files.has(relPath)) continue;
+          considerFile({
+            relativePath: relPath,
+            absolutePath: path.join(this.cwd, relPath),
+            size: 0,
+            mtime: 0,
+            gitStatus: "deleted",
+            frecencyScore: 0,
+          }, deletedQueries);
+        }
       }
     }
 
     const paginated = scored.sorted().slice(offset, offset + limit).map((s) => s.file);
     // Only returned paths need fresh metadata; do not stat every indexed file.
-    for (let i = 0; i < paginated.length; i += READ_CONCURRENCY) {
-      await Promise.all(paginated.slice(i, i + READ_CONCURRENCY).map(async (file) => {
-        if (!this.files.has(file.relativePath)) return; // Synthetic git:deleted entry.
-        try {
-          const stat = await fs.promises.lstat(file.absolutePath);
-          if (!stat.isFile()) return;
-          if (file.size !== stat.size || file.mtime !== stat.mtimeMs) {
-            file.isBinary = BINARY_EXTENSIONS.has(path.extname(file.relativePath).toLowerCase());
-          }
-          file.size = stat.size;
-          file.mtime = stat.mtimeMs;
-        } catch { /* The path may disappear after the membership snapshot. */ }
-      }));
+    if (!needsSizeStat) {
+      for (let i = 0; i < paginated.length; i += READ_CONCURRENCY) {
+        await Promise.all(paginated.slice(i, i + READ_CONCURRENCY).map(async (file) => {
+          if (!this.files.has(file.relativePath)) return; // Synthetic git:deleted entry.
+          try {
+            const stat = await fs.promises.lstat(file.absolutePath);
+            if (!stat.isFile()) return;
+            if (file.size !== stat.size || file.mtime !== stat.mtimeMs) {
+              file.isBinary = BINARY_EXTENSIONS.has(path.extname(file.relativePath).toLowerCase());
+            }
+            file.size = stat.size;
+            file.mtime = stat.mtimeMs;
+          } catch { /* The path may disappear after the membership snapshot. */ }
+        }));
+      }
     }
     return { files: paginated, totalMatched };
   }
@@ -484,6 +530,7 @@ export class FileIndexer {
       paths?: readonly string[];
       glob?: string;
       globs?: readonly string[];
+      globConstraints?: readonly GlobConstraint[];
       ignoreCase?: boolean;
       literal?: boolean;
       context?: number;
@@ -491,6 +538,8 @@ export class FileIndexer {
       contextAfter?: number;
       limit?: number;
       offset?: number;
+      maxDepth?: number;
+      maxPerFile?: number;
       enableFuzzyFallback?: boolean;
       outputMode?: GrepOutputMode;
     }
@@ -500,9 +549,16 @@ export class FileIndexer {
     const outputMode = options?.outputMode ?? "matches";
     const limit = options?.limit ?? 40;
     const offset = options?.offset ?? 0;
+    const maxPerFile = options?.maxPerFile;
     const contextBeforeLines = Math.max(0, options?.contextBefore ?? options?.context ?? 0);
     const contextAfterLines = Math.max(0, options?.contextAfter ?? options?.context ?? 0);
-    const constraints = this.buildPathAndGlobConstraints(options?.path, options?.glob, options?.paths, options?.globs);
+    const constraints = this.buildPathAndGlobConstraints(
+      options?.path,
+      options?.glob,
+      options?.paths,
+      options?.globs,
+      options?.globConstraints
+    );
 
     // Smart case: if pattern is all lower case, default to case-insensitive
     const isAllLower = pattern.toLowerCase() === pattern;
@@ -529,7 +585,10 @@ export class FileIndexer {
     const candidateFiles: IndexedFile[] = [];
     for (const file of this.files.values()) {
       if (BINARY_EXTENSIONS.has(path.extname(file.relativePath).toLowerCase())) continue;
-      if (matchesConstraints(file.relativePath, constraints, file.gitStatus)) {
+      if (
+        matchesConstraints(file.relativePath, constraints, file.gitStatus) &&
+        matchesDepthRange(file.relativePath, undefined, options?.maxDepth, constraints.includePaths)
+      ) {
         candidateFiles.push(file);
       }
     }
@@ -539,6 +598,8 @@ export class FileIndexer {
       if (content.searched) filesSearched++;
       const lines = content.lines;
       if (!lines) continue;
+      let fileMatched = false;
+      let fileMatchCount = 0;
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         let isMatch = false;
@@ -564,6 +625,12 @@ export class FileIndexer {
         }
 
         if (isMatch) {
+          if (outputMode === "filesWithoutMatch") {
+            fileMatched = true;
+            break;
+          }
+
+          fileMatchCount++;
           const { isDefinition, isImport } = classifyLine(line, { start: matchStart, end: matchEnd });
 
           if (fileCountsMap) {
@@ -574,6 +641,9 @@ export class FileIndexer {
               if (isDefinition) existing.isDefinition = true;
             } else {
               fileCountsMap.set(file.relativePath, { filePath: file.relativePath, count: 1, isDefinition });
+            }
+            if (maxPerFile !== undefined && fileMatchCount >= maxPerFile) {
+              break;
             }
             continue;
           }
@@ -604,7 +674,7 @@ export class FileIndexer {
             contextAfter,
           });
 
-          if (outputMode === "files") {
+          if (outputMode === "files" || (maxPerFile !== undefined && fileMatchCount >= maxPerFile)) {
             break;
           }
 
@@ -614,6 +684,18 @@ export class FileIndexer {
             break;
           }
         }
+      }
+
+      if (outputMode === "filesWithoutMatch" && !fileMatched) {
+        matches.push({
+          filePath: file.relativePath,
+          lineNumber: 1,
+          lineContent: "",
+          isDefinition: false,
+          isImport: false,
+          matchStart: 0,
+          matchEnd: 0,
+        });
       }
 
       if (outputMode === "matches" && matches.length >= 300) {
@@ -644,6 +726,7 @@ export class FileIndexer {
       for await (const { file, content } of this.readCandidates(first.sorted())) {
         const lines = content.lines;
         if (!lines) continue;
+        let fileMatchCount = 0;
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i];
           const declaration = classifyLine(line);
@@ -657,6 +740,7 @@ export class FileIndexer {
               [a + declaration.symbolStart!, b + declaration.symbolStart!]) }
             : fuzzyMatch(pattern, line);
           if (fuzzyRes && fuzzyRes.score >= 50 && fuzzyRes.matchRanges.length > 0) {
+            fileMatchCount++;
             const { isDefinition, isImport } = classifyLine(line, {
               start: fuzzyRes.matchRanges[0][0], end: fuzzyRes.matchRanges[0][1], ranges: fuzzyRes.matchRanges,
             });
@@ -669,6 +753,9 @@ export class FileIndexer {
               matchStart: fuzzyRes.matchRanges[0][0],
               matchEnd: fuzzyRes.matchRanges[0][1],
             });
+            if (maxPerFile !== undefined && fileMatchCount >= maxPerFile) {
+              break;
+            }
             if (matches.length >= 100) {
               scanTruncated = true;
               break;
@@ -707,12 +794,15 @@ export class FileIndexer {
       paths?: readonly string[];
       glob?: string;
       globs?: readonly string[];
+      globConstraints?: readonly GlobConstraint[];
       ignoreCase?: boolean;
       context?: number;
       contextBefore?: number;
       contextAfter?: number;
       limit?: number;
       offset?: number;
+      maxDepth?: number;
+      maxPerFile?: number;
       outputMode?: GrepOutputMode;
     }
   ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number; truncated?: boolean; fileCounts?: FileCountItem[]; totalFiles?: number }> {
@@ -721,9 +811,16 @@ export class FileIndexer {
     const outputMode = options?.outputMode ?? "matches";
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
+    const maxPerFile = options?.maxPerFile;
     const contextBeforeLines = Math.max(0, options?.contextBefore ?? options?.context ?? 0);
     const contextAfterLines = Math.max(0, options?.contextAfter ?? options?.context ?? 0);
-    const constraints = this.buildPathAndGlobConstraints(options?.path, options?.glob, options?.paths, options?.globs);
+    const constraints = this.buildPathAndGlobConstraints(
+      options?.path,
+      options?.glob,
+      options?.paths,
+      options?.globs,
+      options?.globConstraints
+    );
     const needles = patterns.map((pattern) => {
       const ignoreCase = options?.ignoreCase ?? (pattern.toLowerCase() === pattern);
       return { pattern, ignoreCase, needle: ignoreCase ? pattern.toLowerCase() : pattern };
@@ -732,7 +829,10 @@ export class FileIndexer {
     const candidateFiles: IndexedFile[] = [];
     for (const file of this.files.values()) {
       if (BINARY_EXTENSIONS.has(path.extname(file.relativePath).toLowerCase())) continue;
-      if (matchesConstraints(file.relativePath, constraints, file.gitStatus)) {
+      if (
+        matchesConstraints(file.relativePath, constraints, file.gitStatus) &&
+        matchesDepthRange(file.relativePath, undefined, options?.maxDepth, constraints.includePaths)
+      ) {
         candidateFiles.push(file);
       }
     }
@@ -748,6 +848,8 @@ export class FileIndexer {
       if (content.searched) filesSearched++;
       const lines = content.lines;
       if (!lines) continue;
+      let fileMatched = false;
+      let fileMatchCount = 0;
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         let folded: string | undefined;
@@ -757,6 +859,12 @@ export class FileIndexer {
           const idx = haystack.indexOf(needle);
           if (idx !== -1) {
             matchedThisLine = true;
+            if (outputMode === "filesWithoutMatch") {
+              fileMatched = true;
+              break;
+            }
+
+            fileMatchCount++;
             const { isDefinition, isImport } = classifyLine(line, { start: idx, end: idx + pattern.length });
 
             if (fileCountsMap) {
@@ -800,13 +908,27 @@ export class FileIndexer {
           }
         }
 
-        if (matchedThisLine && outputMode === "files") {
+        if (matchedThisLine && (outputMode === "filesWithoutMatch" || outputMode === "files")) {
+          break;
+        }
+        if (matchedThisLine && maxPerFile !== undefined && fileMatchCount >= maxPerFile) {
           break;
         }
         if (outputMode === "matches" && matches.length >= 250) {
           scanTruncated = true;
           break;
         }
+      }
+      if (outputMode === "filesWithoutMatch" && !fileMatched) {
+        matches.push({
+          filePath: file.relativePath,
+          lineNumber: 1,
+          lineContent: "",
+          isDefinition: false,
+          isImport: false,
+          matchStart: 0,
+          matchEnd: 0,
+        });
       }
       if (outputMode === "matches" && matches.length >= 250) {
         scanTruncated = true;

@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
-import { readdir } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { classifyLine } from "./classifier.js";
-import { parseQueryConstraints, scoreFindPath } from "./matcher.js";
+import { matchesDepthRange, parseQueryConstraints, scoreFindPath } from "./matcher.js";
 import { TopK } from "./ranking.js";
-import type { FileCountItem, FindResultItem, GrepOutputMode, SearchMatch, SearchQueryConstraints } from "./types.js";
+import type { FileCountItem, FindResultItem, GlobConstraint, GrepOutputMode, SearchMatch, SearchQueryConstraints } from "./types.js";
 import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.js";
 
 const execFileAsync = promisify(execFile);
@@ -98,6 +98,7 @@ export interface ExternalGrepOptions {
   paths?: readonly string[];
   glob?: string;
   globs?: readonly string[];
+  globConstraints?: readonly GlobConstraint[];
   ignoreCase?: boolean;
   literal?: boolean;
   context?: number;
@@ -105,6 +106,8 @@ export interface ExternalGrepOptions {
   contextAfter?: number;
   limit?: number;
   offset?: number;
+  maxDepth?: number;
+  maxPerFile?: number;
   outputMode?: GrepOutputMode;
 }
 
@@ -211,7 +214,19 @@ function resolveTargetDirs(pathOpt: string | undefined, pathsOpt: readonly strin
   return raw.map((p) => resolveTargetPath(p, cwd));
 }
 
-function appendRgGlobs(rgArgs: string[], globOpt: string | undefined, globsOpt: readonly string[] | undefined): void {
+function appendRgGlobs(
+  rgArgs: string[],
+  globOpt: string | undefined,
+  globsOpt: readonly string[] | undefined,
+  globConstraintsOpt?: readonly GlobConstraint[]
+): void {
+  if (globConstraintsOpt?.length) {
+    for (const g of globConstraintsOpt) {
+      const pat = g.pattern.trim();
+      if (pat) rgArgs.push(g.ignoreCase ? "--iglob" : "-g", pat);
+    }
+    return;
+  }
   const globs = globsOpt?.length ? globsOpt : globOpt ? [globOpt] : [];
   for (const g of globs) {
     if (g.trim()) rgArgs.push("-g", g.trim());
@@ -251,9 +266,11 @@ export async function externalGrep(
   const rgArgs = [
     ...(outputMode === "files"
       ? ["-l"]
-      : outputMode === "count"
-        ? ["--count", "--with-filename"]
-        : ["--line-number", "--no-heading", "-H", "--max-columns=500", "--max-columns-preview"]),
+      : outputMode === "filesWithoutMatch"
+        ? ["--files-without-match"]
+        : outputMode === "count"
+          ? ["--count", "--with-filename"]
+          : ["--line-number", "--no-heading", "-H", "--max-columns=500", "--max-columns-preview"]),
     "--color=never",
     "--no-ignore",
     "--hidden",
@@ -272,7 +289,14 @@ export async function externalGrep(
     rgArgs.push("-F");
   }
 
-  appendRgGlobs(rgArgs, options.glob, options.globs);
+  if (options.maxDepth !== undefined) {
+    rgArgs.push(`--max-depth=${options.maxDepth}`);
+  }
+  if (options.maxPerFile !== undefined && outputMode !== "filesWithoutMatch") {
+    rgArgs.push(`--max-count=${options.maxPerFile}`);
+  }
+
+  appendRgGlobs(rgArgs, options.glob, options.globs, options.globConstraints);
 
   appendContextArgs(rgArgs, contextBeforeLines, contextAfterLines);
 
@@ -293,16 +317,24 @@ export async function externalGrep(
         ? { matches: [], totalMatched: 0, fileCounts: [], totalFiles: 0 }
         : { matches: [], totalMatched: 0 };
     } else {
+      if (options.maxDepth !== undefined || options.globConstraints?.some((g) => g.ignoreCase)) {
+        throw err;
+      }
       // Fallback to standard grep if rg is missing or errored without stdout
       try {
         const grepArgs =
           outputMode === "files"
             ? ["-rl", "-I"]
-            : outputMode === "count"
-              ? ["-rc", "-H", "-I"]
-              : ["-rn", "-H", "-I"];
+            : outputMode === "filesWithoutMatch"
+              ? ["-rL", "-I"]
+              : outputMode === "count"
+                ? ["-rc", "-H", "-I"]
+                : ["-rn", "-H", "-I"];
         if (options.ignoreCase) grepArgs.push("-i");
         if (options.literal) grepArgs.push("-F");
+        if (options.maxPerFile !== undefined && outputMode !== "filesWithoutMatch") {
+          grepArgs.push("-m", String(options.maxPerFile));
+        }
         appendGrepGlobs(grepArgs, options.glob, options.globs);
         appendContextArgs(grepArgs, contextBeforeLines, contextAfterLines);
         grepArgs.push("-e", pattern, "--", ...targetDirs);
@@ -324,7 +356,7 @@ export async function externalGrep(
     }
   }
 
-  if (outputMode === "files") {
+  if (outputMode === "files" || outputMode === "filesWithoutMatch") {
     return parseExternalFilesList(rawOutput, cwd, offset, limit);
   }
   if (outputMode === "count") {
@@ -403,12 +435,15 @@ export interface ExternalMultiGrepOptions {
   paths?: readonly string[];
   glob?: string;
   globs?: readonly string[];
+  globConstraints?: readonly GlobConstraint[];
   ignoreCase?: boolean;
   context?: number;
   contextBefore?: number;
   contextAfter?: number;
   limit?: number;
   offset?: number;
+  maxDepth?: number;
+  maxPerFile?: number;
   outputMode?: GrepOutputMode;
 }
 
@@ -436,9 +471,11 @@ export async function externalMultiGrep(
   const rgArgs = [
     ...(outputMode === "files"
       ? ["-l"]
-      : outputMode === "count"
-        ? ["--count", "--with-filename"]
-        : ["--line-number", "--no-heading", "-H", "--max-columns=500", "--max-columns-preview"]),
+      : outputMode === "filesWithoutMatch"
+        ? ["--files-without-match"]
+        : outputMode === "count"
+          ? ["--count", "--with-filename"]
+          : ["--line-number", "--no-heading", "-H", "--max-columns=500", "--max-columns-preview"]),
     "--color=never",
     "--no-ignore",
     "--hidden",
@@ -454,7 +491,14 @@ export async function externalMultiGrep(
     rgArgs.push("-S");
   }
 
-  appendRgGlobs(rgArgs, options.glob, options.globs);
+  if (options.maxDepth !== undefined) {
+    rgArgs.push(`--max-depth=${options.maxDepth}`);
+  }
+  if (options.maxPerFile !== undefined && outputMode !== "filesWithoutMatch") {
+    rgArgs.push(`--max-count=${options.maxPerFile}`);
+  }
+
+  appendRgGlobs(rgArgs, options.glob, options.globs, options.globConstraints);
 
   appendContextArgs(rgArgs, contextBeforeLines, contextAfterLines);
 
@@ -479,15 +523,23 @@ export async function externalMultiGrep(
         ? { matches: [], totalMatched: 0, fileCounts: [], totalFiles: 0 }
         : { matches: [], totalMatched: 0 };
     } else {
+      if (options.maxDepth !== undefined || options.globConstraints?.some((g) => g.ignoreCase)) {
+        throw err;
+      }
       // Fallback to grep
       try {
         const grepArgs =
           outputMode === "files"
             ? ["-rl", "-I", "-F"]
-            : outputMode === "count"
-              ? ["-rc", "-H", "-I", "-F"]
-              : ["-rn", "-H", "-I", "-F"];
+            : outputMode === "filesWithoutMatch"
+              ? ["-rL", "-I", "-F"]
+              : outputMode === "count"
+                ? ["-rc", "-H", "-I", "-F"]
+                : ["-rn", "-H", "-I", "-F"];
         if (options.ignoreCase) grepArgs.push("-i");
+        if (options.maxPerFile !== undefined && outputMode !== "filesWithoutMatch") {
+          grepArgs.push("-m", String(options.maxPerFile));
+        }
         appendGrepGlobs(grepArgs, options.glob, options.globs);
         appendContextArgs(grepArgs, contextBeforeLines, contextAfterLines);
         for (const pat of patterns) {
@@ -512,7 +564,7 @@ export async function externalMultiGrep(
     }
   }
 
-  if (outputMode === "files") {
+  if (outputMode === "files" || outputMode === "filesWithoutMatch") {
     return parseExternalFilesList(rawOutput, cwd, offset, limit);
   }
   if (outputMode === "count") {
@@ -582,6 +634,8 @@ export interface ExternalFindOptions {
   paths?: readonly string[];
   limit?: number;
   offset?: number;
+  minDepth?: number;
+  maxDepth?: number;
 }
 
 // External scans are not guaranteed to enumerate paths in the same order per page.
@@ -601,12 +655,14 @@ export async function externalFind(
   const targetDirs = resolveTargetDirs(options.path, options.paths, cwd);
   const limit = options.limit ?? 30;
   const offset = options.offset ?? 0;
+  const maxDepth = options.maxDepth ?? 15;
+  const needsSizeStat = queries.some((q) => (q.sizeFilters?.length ?? 0) > 0 || q.emptyOnly !== undefined);
 
   let rawOutput = "";
   try {
     const { stdout } = await execFileAsync(
       "rg",
-      ["--files", "--no-ignore", "--hidden", "-g", "!.git/*", "--max-depth=15", ...targetDirs],
+      ["--files", "--no-ignore", "--hidden", "-g", "!.git/*", `--max-depth=${maxDepth}`, ...targetDirs],
       {
         maxBuffer: 10 * 1024 * 1024,
         timeout: 10000,
@@ -617,7 +673,7 @@ export async function externalFind(
     try {
       const { stdout } = await execFileAsync(
         "find",
-        [...targetDirs, "-maxdepth", "15", "-not", "(", "-path", "*/.git/*", "-prune", ")", "-type", "f"],
+        [...targetDirs, "-maxdepth", String(maxDepth), "-not", "(", "-path", "*/.git/*", "-prune", ")", "-type", "f"],
         {
           maxBuffer: 10 * 1024 * 1024,
           timeout: 10000,
@@ -630,15 +686,43 @@ export async function externalFind(
   }
 
   const rawFiles = rawOutput.split(/\r?\n/).filter(Boolean);
+  const targetScopes = targetDirs.map((d) => formatDisplayPath(d, cwd));
   const scored = new TopK<FindResultItem>(Math.max(0, offset + limit), compareFindResults);
   let totalMatched = 0;
+  const sizeCandidates: Array<{ rawFile: string; displayPath: string }> = [];
 
   for (const rawFile of rawFiles) {
     const displayPath = formatDisplayPath(rawFile, cwd);
+    if (!matchesDepthRange(displayPath, options.minDepth, options.maxDepth, targetScopes)) {
+      continue;
+    }
     const score = scoreFindPath(displayPath, queries);
     if (score === undefined) continue;
-    scored.add({ relativePath: displayPath, score });
-    totalMatched++;
+    if (needsSizeStat) {
+      sizeCandidates.push({ rawFile, displayPath });
+    } else {
+      scored.add({ relativePath: displayPath, score });
+      totalMatched++;
+    }
+  }
+
+  if (needsSizeStat && sizeCandidates.length > 0) {
+    for (let i = 0; i < sizeCandidates.length; i += 8) {
+      await Promise.all(
+        sizeCandidates.slice(i, i + 8).map(async ({ rawFile, displayPath }) => {
+          try {
+            const stat = await lstat(rawFile);
+            if (!stat.isFile()) return;
+            const score = scoreFindPath(displayPath, queries, undefined, stat.size);
+            if (score === undefined) return;
+            scored.add({ relativePath: displayPath, score });
+            totalMatched++;
+          } catch {
+            /* File may disappear mid-scan. */
+          }
+        })
+      );
+    }
   }
 
   return { items: scored.sorted().slice(offset, offset + limit), totalMatched };
@@ -669,10 +753,12 @@ export async function findDirectories(
         (!includeHidden && isHiddenDirectory(entry.name))) continue;
       const relativePath = prefix + entry.name;
       const absolutePath = path.join(dir, entry.name);
-      const score = scoreFindPath(relativePath, queries);
-      if (score !== undefined) {
-        scored.add({ relativePath: formatDisplayPath(absolutePath, cwd), score });
-        totalMatched++;
+      if (options.minDepth === undefined || depth >= options.minDepth) {
+        const score = scoreFindPath(relativePath, queries);
+        if (score !== undefined) {
+          scored.add({ relativePath: formatDisplayPath(absolutePath, cwd), score });
+          totalMatched++;
+        }
       }
       if (depth < options.depth) await walk(absolutePath, `${relativePath}/`, depth + 1);
     }
