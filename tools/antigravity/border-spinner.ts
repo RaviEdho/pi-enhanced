@@ -277,7 +277,8 @@ let installed: {
  */
 export function showBorderSpinner(
   ctx: ExtensionContext,
-  onEditorCreated?: (editor: EditorLike) => void
+  onEditorCreated?: (editor: EditorLike) => void,
+  initialMessage = "Working"
 ): boolean {
   if (!ctx.hasUI || installed) return installed !== undefined;
   try {
@@ -306,7 +307,7 @@ export function showBorderSpinner(
       spinner = new BorderSpinner(
         tui,
         theme as EditorTheme,
-        "Working",
+        initialMessage,
         readLevel,
         () => activeEditor.borderColor ?? resolveThinkingColor(theme as EditorTheme, readLevel())
       );

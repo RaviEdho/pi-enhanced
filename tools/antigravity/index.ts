@@ -31,6 +31,7 @@ import {
   pendingSessionFork,
   pendingSessionResume,
   registerPipeMode,
+  runPipeCompact,
 } from "./pipe.js";
 import {
   activeBinding,
@@ -318,7 +319,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
   pi.registerCommand("antigravity", {
     description:
-      "Antigravity status; `refresh` re-discovers models; `plugin [install|uninstall|status]` manages the global agy Compressor/Scout plugin; `resume [session-id]`, `fork`, `detach`, `sessions` manage sessions",
+      "Antigravity status; `refresh` re-discovers models; `plugin [install|uninstall|status]` manages the global agy Compressor/Scout plugin; `compact [instructions]`, `resume [session-id]`, `fork`, `detach`, `sessions` manage sessions",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       const [action = "", ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
 
@@ -336,6 +337,12 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             : "Antigravity: no models discovered. Is the `agy` CLI installed and signed in?";
         if (ctx.hasUI) ctx.ui.notify(message, models.length > 0 ? "info" : "warning");
         else console.log(message);
+        return;
+      }
+
+      if (action === "compact") {
+        const instructions = rest.join(" ").trim() || undefined;
+        await runPipeCompact(pi, ctx, instructions);
         return;
       }
 

@@ -51,7 +51,16 @@ export interface TotalExternalTurnStats {
   latestCacheHitRate?: number;
 }
 
+export interface ExternalCompactionResult {
+  ok: boolean;
+  message?: string;
+  error?: string;
+}
+
+export type ExternalCompactor = (ctx: unknown) => Promise<ExternalCompactionResult>;
+
 const store = new Map<string, ExternalTurnStats>();
+const compactors = new Map<string, ExternalCompactor>();
 
 function emptyStats(): ExternalTurnStats {
   return {
@@ -163,4 +172,30 @@ export function getTotalExternalTurnStats(): TotalExternalTurnStats | undefined 
 export function clearExternalTurnStats(provider?: string): void {
   if (provider) store.delete(provider);
   else store.clear();
+}
+
+/** Register a compaction handler for an external agent loop provider. */
+export function registerExternalCompactor(provider: string, compactor: ExternalCompactor): void {
+  if (!provider) return;
+  compactors.set(provider, compactor);
+}
+
+/** Whether an external provider supports compaction from Pi's UI. */
+export function hasExternalCompactor(provider: string | undefined): boolean {
+  return Boolean(provider && compactors.has(provider));
+}
+
+/** Run the registered compactor for an external provider. */
+export async function compactExternalContext(
+  provider: string | undefined,
+  ctx: unknown
+): Promise<ExternalCompactionResult> {
+  if (!provider) {
+    return { ok: false, error: "No active provider." };
+  }
+  const compactor = compactors.get(provider);
+  if (!compactor) {
+    return { ok: false, error: "Compaction is managed externally." };
+  }
+  return await compactor(ctx);
 }

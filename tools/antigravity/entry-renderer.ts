@@ -203,6 +203,35 @@ export function registerPipeRenderer(pi: ExtensionAPI): void {
       return container;
     }
 
+    if (data.compaction) {
+      const before = data.compaction.tokensBefore;
+      const after = data.compaction.tokensAfter;
+      const span =
+        typeof before === "number" && typeof after === "number"
+          ? `Compacted from ${before.toLocaleString()} → ${after.toLocaleString()} tokens`
+          : typeof after === "number"
+            ? `Compacted to ${after.toLocaleString()} tokens`
+            : typeof before === "number"
+              ? `Compacted from ${before.toLocaleString()} tokens`
+              : "Compacted Antigravity context";
+      const container = new Container();
+      container.addChild(new Text(theme.fg("customMessageLabel", theme.bold("[compaction]")), 1, 0));
+      container.addChild(new Text(theme.fg("customMessageText", span), 1, 0));
+      if (data.compaction.instructions) {
+        container.addChild(new Text(theme.fg("dim", `Focus: ${data.compaction.instructions}`), 1, 0));
+      }
+      if (data.text.trim()) {
+        container.addChild(new Spacer(1));
+        container.addChild(new Markdown(data.text.trim(), 1, 0, getMarkdownTheme()));
+      }
+      const summaryLine = formatTurnSummary(buildSummary(data));
+      if (summaryLine) {
+        container.addChild(new Spacer(1));
+        container.addChild(new Text(theme.fg("dim", summaryLine), 1, 0));
+      }
+      return container;
+    }
+
     const container = new Container();
     if (thoughtComponent) {
       container.addChild(thoughtComponent);

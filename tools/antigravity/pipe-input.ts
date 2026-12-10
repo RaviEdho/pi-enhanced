@@ -51,8 +51,18 @@ const PREFIX_BUILTIN_COMMANDS = [
   "/bug",
   "/name",
   "/login",
-  "/compact",
 ];
+
+/** Parse `/compact` or `/compact <instructions>` when submitted in pipe mode. */
+export function parseCompactCommand(text: string): { instructions?: string } | undefined {
+  const trimmed = text.trim();
+  if (trimmed === "/compact") return {};
+  if (trimmed.startsWith("/compact ")) {
+    const instructions = trimmed.slice("/compact ".length).trim();
+    return instructions ? { instructions } : {};
+  }
+  return undefined;
+}
 
 export interface HeldSteer {
   text: string;
@@ -206,6 +216,47 @@ export function clearPipeQueues(ctx?: ExtensionContext): void {
 export interface PipeEditorHookOptions {
   onSteer: (text: string) => void;
   onAbort: () => void;
+  onCompact?: (instructions?: string) => void;
+}
+
+const IDLE_COMPACT_HOOKED = Symbol.for("pi-enhanced:antigravity-idle-compact-hook");
+
+/**
+ * Intercept `/compact` in Pi's idle TUI editor when Antigravity pipe mode is
+ * armed, because `InteractiveMode.defaultEditor.onSubmit` otherwise intercepts
+ * `/compact` before `pi.on("input")` and fails on Pi's empty message history.
+ */
+export function attachIdlePipeCompactHook(
+  editor: EditorComponent,
+  isArmed: () => boolean,
+  onCompact: (instructions?: string) => void
+): void {
+  const tagged = editor as EditorComponent & { [IDLE_COMPACT_HOOKED]?: boolean };
+  if (tagged[IDLE_COMPACT_HOOKED]) return;
+  tagged[IDLE_COMPACT_HOOKED] = true;
+
+  let hostOnSubmit = editor.onSubmit;
+  const wrappedOnSubmit = (text: string): void => {
+    const trimmed = text.trim();
+    if (trimmed && isArmed()) {
+      const compact = parseCompactCommand(trimmed);
+      if (compact) {
+        editor.addToHistory?.(trimmed);
+        onCompact(compact.instructions);
+        return;
+      }
+    }
+    hostOnSubmit?.(text);
+  };
+
+  Object.defineProperty(editor, "onSubmit", {
+    get: () => wrappedOnSubmit,
+    set: (fn: ((text: string) => void) | undefined) => {
+      if (fn !== wrappedOnSubmit) hostOnSubmit = fn;
+    },
+    configurable: true,
+    enumerable: true,
+  });
 }
 
 /**
@@ -236,6 +287,12 @@ export function attachPipeEditorHooks(
   const wrappedOnSubmit = (text: string): void => {
     const trimmed = text.trim();
     if (!trimmed) return;
+    const compact = parseCompactCommand(trimmed);
+    if (compact) {
+      editor.addToHistory?.(trimmed);
+      options.onCompact?.(compact.instructions);
+      return;
+    }
     if (dispatchCommandOrHost(trimmed)) return;
     editor.addToHistory?.(trimmed);
     options.onSteer(trimmed);
@@ -263,6 +320,11 @@ export function attachPipeEditorHooks(
       const text = (editor.getExpandedText?.() ?? editor.getText()).trim();
       if (!text) return;
       editor.setText("");
+      if (parseCompactCommand(text)) {
+        editor.addToHistory?.(text);
+        enqueuePipeFollowUp(text, ctx);
+        return;
+      }
       if (dispatchCommandOrHost(text)) return;
       editor.addToHistory?.(text);
       enqueuePipeFollowUp(text, ctx);

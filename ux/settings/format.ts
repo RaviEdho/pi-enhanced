@@ -16,7 +16,11 @@ import {
 export function formatEnhancedSettings(
   settings: EnhancedSettings,
   filePath?: string,
-  options: { color?: boolean; width?: number } = {}
+  options: {
+    color?: boolean;
+    width?: number;
+    disabledKeys?: Partial<Record<EnhancedSettingKey, { value?: string; reason?: string }>>;
+  } = {}
 ): string {
   const useColor = options.color !== false;
   const bold = (s: string) => (useColor ? `\x1b[1m${s}\x1b[0m` : s);
@@ -48,17 +52,23 @@ export function formatEnhancedSettings(
     lines.push(bold(dim(`── ${cat} ──`)));
 
     for (const def of defs) {
+      const disabledOverride = options.disabledKeys?.[def.key];
       const rawVal = settings[def.key];
       let valDisplay: string;
 
-      if (typeof rawVal === "boolean") {
+      if (disabledOverride) {
+        valDisplay = dim(`[${disabledOverride.value ?? "disabled"}]`);
+      } else if (typeof rawVal === "boolean") {
         valDisplay = rawVal ? green("[enabled]") : dim("[disabled]");
       } else {
         valDisplay = yellow(`[${formatSettingValue(def.key, rawVal)}]`);
       }
 
+      const desc = disabledOverride?.reason
+        ? `${def.description} (${disabledOverride.reason})`
+        : def.description;
       const paddedLabel = def.label.padEnd(26, " ");
-      lines.push(`  ${bold(paddedLabel)} ${valDisplay.padEnd(12, " ")} ${dim(def.description)}`);
+      lines.push(`  ${bold(paddedLabel)} ${valDisplay.padEnd(12, " ")} ${dim(desc)}`);
     }
 
     lines.push("");

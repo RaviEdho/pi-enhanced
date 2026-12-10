@@ -31,6 +31,9 @@ import {
   type EnhancedSettingKey,
 } from "./types.js";
 import { parseThresholdPercentValue } from "./compaction.js";
+import { AGY_USAGE_PROVIDER_ID } from "../usage/antigravity.js";
+
+const AGY_COMPACTION_DISABLED_REASON = "disabled while running on Antigravity; agy manages auto-compaction internally";
 
 /**
  * Handles the /settings-enhanced command.
@@ -56,6 +59,11 @@ export async function handleSettingsEnhancedCommand(
     return;
   }
 
+  const isAgyActive = ctx.model?.provider === AGY_USAGE_PROVIDER_ID;
+  const disabledKeys = isAgyActive
+    ? { "compaction.thresholdPercent": { value: "disabled", reason: AGY_COMPACTION_DISABLED_REASON } }
+    : undefined;
+
   // Subcommand: list
   if (action === "list") {
     const activeSettings = store.getAll();
@@ -66,7 +74,7 @@ export async function handleSettingsEnhancedCommand(
     }
     activeSettings["subagent.enabled"] = isSubagentActive();
     activeSettings["web.enabled"] = isWebActive();
-    const output = formatEnhancedSettings(activeSettings, store.getFilePath());
+    const output = formatEnhancedSettings(activeSettings, store.getFilePath(), { disabledKeys });
     if (ctx.hasUI) {
       ctx.ui.notify(output, "info");
     } else {
@@ -116,7 +124,10 @@ export async function handleSettingsEnhancedCommand(
         note = " (session active)";
       }
     }
-    const formatted = `${key} = ${formatSettingValue(key, val)}${note}`;
+    const formatted =
+      key === "compaction.thresholdPercent" && isAgyActive
+        ? `${key} = disabled (${AGY_COMPACTION_DISABLED_REASON}; saved: ${formatSettingValue(key, val)})`
+        : `${key} = ${formatSettingValue(key, val)}${note}`;
     if (ctx.hasUI) {
       ctx.ui.notify(formatted, "info");
     } else {
@@ -178,6 +189,12 @@ export async function handleSettingsEnhancedCommand(
       }
       store.set(key, value);
     } else if (key === "compaction.thresholdPercent") {
+      if (isAgyActive) {
+        const msg = `${key} is disabled while running on Antigravity (agy manages auto-compaction internally).`;
+        if (ctx.hasUI) ctx.ui.notify(msg, "warning");
+        else console.error(msg);
+        return;
+      }
       const value = parts.length === 3 ? parseThresholdPercentValue(rawValue) : undefined;
       if (value === undefined) {
         const msg = `Invalid value for ${key}. Enter 'default' for Pi's native limit, or a percent from 30 to 95 in 5% steps (e.g. 85 or 85%).`;
@@ -277,6 +294,6 @@ export async function handleSettingsEnhancedCommand(
   }
   activeSettings["subagent.enabled"] = isSubagentActive();
   activeSettings["web.enabled"] = isWebActive();
-  const output = formatEnhancedSettings(activeSettings, store.getFilePath());
+  const output = formatEnhancedSettings(activeSettings, store.getFilePath(), { disabledKeys });
   console.log(output);
 }

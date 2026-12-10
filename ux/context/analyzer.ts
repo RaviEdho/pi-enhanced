@@ -149,6 +149,10 @@ interface ExternalTurnEntryData {
     cachedWriteTokens?: number;
     totalTokens?: number;
   };
+  compaction?: {
+    tokensBefore?: number;
+    tokensAfter?: number;
+  };
   error?: string;
 }
 
@@ -213,6 +217,8 @@ function analyzeAntigravityContext(
 
   let turns = 0;
   let toolCalls = 0;
+  let compactionCount = 0;
+  let lastCompactionBefore: number | undefined;
   const toolCounts: Record<string, number> = {};
   let latestContext: { used: number; size: number } | undefined;
   let latestTier: string | undefined;
@@ -223,6 +229,12 @@ function analyzeAntigravityContext(
     const data = entry.data as ExternalTurnEntryData | undefined;
     if (!data || data.error) continue;
     turns += 1;
+    if (data.compaction) {
+      compactionCount += 1;
+      if (typeof data.compaction.tokensBefore === "number") {
+        lastCompactionBefore = data.compaction.tokensBefore;
+      }
+    }
 
     if (Array.isArray(data.tools)) {
       for (const tool of data.tools) {
@@ -282,7 +294,11 @@ function analyzeAntigravityContext(
     allConsumers: [],
     messageCount: turns,
     lastTurn,
-    compaction: { compacted: false, compactionCount: 0 },
+    compaction: {
+      compacted: compactionCount > 0,
+      compactionCount,
+      tokensBefore: lastCompactionBefore,
+    },
     external: {
       source: "Antigravity ACP",
       turns,

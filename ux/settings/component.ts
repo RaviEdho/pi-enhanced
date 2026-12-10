@@ -60,6 +60,7 @@ import {
   parseThresholdPercentValue,
   thresholdValues,
 } from "./compaction.js";
+import { AGY_USAGE_PROVIDER_ID } from "../usage/antigravity.js";
 
 type BooleanSettingKey = {
   [K in EnhancedSettingKey]: EnhancedSettings[K] extends boolean ? K : never;
@@ -172,6 +173,7 @@ export class EnhancedSettingsComponent implements Component {
   private orderEditor?: OrderEditorComponent;
   private bodyIdentity?: string;
   private listStart = 3;
+  private readonly compactionDisabledByExternal: boolean;
 
   constructor(
     tui: TUI,
@@ -187,6 +189,7 @@ export class EnhancedSettingsComponent implements Component {
     this.onDone = onDone;
     this.ctx = ctx;
     this.store = EnhancedSettingsStore.getInstance();
+    this.compactionDisabledByExternal = ctx?.model?.provider === AGY_USAGE_PROVIDER_ID;
     const scoutActive = isScoutActive();
     const feedbackActive = isFeedbackToolActive();
     const subagentActive = isSubagentActive();
@@ -275,10 +278,17 @@ export class EnhancedSettingsComponent implements Component {
       } else if (isThinkingSetting(def.key)) {
         ({ currentValue, values: options } = this.getThinkingItemState(def.key));
       } else if (def.key === "compaction.thresholdPercent") {
-        // 5% stepper: Left/Right cycles thresholdValues(), Enter does the same
-        // via SettingsList. The component's arrow handler commits each step
-        // immediately; store + native sync happen in handleSettingChange.
-        options = thresholdValues();
+        if (this.compactionDisabledByExternal) {
+          currentValue = "disabled";
+          options = [];
+          description =
+            "Disabled while running on Antigravity: agy manages auto-compaction internally (use /compact or /antigravity detach).";
+        } else {
+          // 5% stepper: Left/Right cycles thresholdValues(), Enter does the same
+          // via SettingsList. The component's arrow handler commits each step
+          // immediately; store + native sync happen in handleSettingChange.
+          options = thresholdValues();
+        }
       } else if (isNumericSetting(def.key)) {
         const key = def.key;
         submenu = (currentValue, done) => {
@@ -453,6 +463,12 @@ export class EnhancedSettingsComponent implements Component {
         return this.theme.fg("dim", clean);
       }
       if (!this.isWebCurrentlyEnabled() && this.isWebChildLine(clean)) {
+        return this.theme.fg("dim", clean);
+      }
+      if (
+        this.compactionDisabledByExternal &&
+        clean.includes(SETTING_DEFINITIONS["compaction.thresholdPercent"].label)
+      ) {
         return this.theme.fg("dim", clean);
       }
       return line;
@@ -885,6 +901,7 @@ export class EnhancedSettingsComponent implements Component {
       const value = newValue === SESSION_THINKING_LABEL ? SESSION_THINKING_VALUE : THINKING_LEVELS.find((level) => level === newValue);
       if (value) this.store.set(key, value);
     } else if (key === "compaction.thresholdPercent") {
+      if (this.compactionDisabledByExternal) return;
       const value = parseThresholdPercentValue(newValue);
       if (value !== undefined) {
         // "default" removes the native override and disables the in-session

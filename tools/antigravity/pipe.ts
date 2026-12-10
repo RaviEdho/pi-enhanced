@@ -10,7 +10,7 @@
  * through its supported ACP interface, with Pi acting as the client UI.
  */
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import { openConversation, PIPE_IDLE_TIMEOUT_MS, type Conversation } from "./acp-session.js";
 import {
@@ -21,7 +21,9 @@ import { PipeLoader } from "./loader.js";
 import {
   clearExternalTurnStats,
   EXTERNAL_TURN_SETTLED,
+  getExternalTurnStats,
   recordExternalTurn,
+  registerExternalCompactor,
   setExternalProviderTier,
   updateExternalContext,
 } from "../../ux/usage/external-stats.js";
@@ -29,6 +31,7 @@ import { clearToolComponents, confirmToolPermission, isToolCallSettled, trackToo
 import { handleElicitationRequest } from "./elicitation.js";
 import { ensureTuiProbed, repaint, setUiContext } from "./live-ui.js";
 import {
+  attachIdlePipeCompactHook,
   attachPipeEditorHooks,
   clearPipeQueues,
   drainAllPipeFollowUps,
@@ -37,6 +40,7 @@ import {
   hasPendingPipeMessages,
   hasQueuedPipeFollowUps,
   holdPipeSteer,
+  parseCompactCommand,
   restorePipeQueuesToEditor,
   shiftPipeFollowUp,
 } from "./pipe-input.js";
@@ -106,6 +110,12 @@ export interface PipeTurnEntry {
   liveTurnId?: string;
   /** Unique turn identifier tying `antigravity-thinking` and `antigravity-tool` entries together. */
   turnId?: string;
+  /** Present when this turn compacted Antigravity's conversation history. */
+  compaction?: {
+    tokensBefore?: number;
+    tokensAfter?: number;
+    instructions?: string;
+  };
   error?: string;
 }
 
@@ -511,6 +521,18 @@ function reportTurn(pi: ExtensionAPI, entry: PipeTurnEntry, ctx: ExtensionContex
       console.error(`[antigravity] ${entry.error}`);
       return;
     }
+    if (entry.compaction && !entry.text) {
+      const before = entry.compaction.tokensBefore;
+      const after = entry.compaction.tokensAfter;
+      const span =
+        typeof before === "number" && typeof after === "number"
+          ? ` (${before.toLocaleString()} -> ${after.toLocaleString()} tokens)`
+          : typeof after === "number"
+            ? ` (${after.toLocaleString()} tokens remaining)`
+            : "";
+      console.log(`Compacted Antigravity context${span}.`);
+      return;
+    }
     if (entry.text) console.log(entry.text.trim());
     if (entry.error) console.error(`[antigravity] ${entry.error}`);
   }
@@ -526,6 +548,15 @@ interface RunPipeTurnOptions {
   images?: ImageContent[];
   /** Set false for invisible continuation turns (e.g. literal `.`). Defaults to true. */
   displayUserEntry?: boolean;
+  /** Set when running `/compact` against the active Antigravity session. */
+  compaction?: {
+    tokensBefore?: number;
+    instructions?: string;
+  };
+  /** Custom top-border spinner label (defaults to `"Working"`). */
+  spinnerMessage?: string;
+  /** Whether to install the turn spinner/editor wrapper (disable inside modal overlays). */
+  showSpinner?: boolean;
 }
 
 async function runPipeTurn(
@@ -537,7 +568,10 @@ async function runPipeTurn(
   if (state.running) return { aborted: false, error: "busy" };
   state.running = true;
   const images = options.images ?? [];
-  const displayUserEntry = options.displayUserEntry !== false;
+  const isCompaction = Boolean(options.compaction);
+  const displayUserEntry = !isCompaction && options.displayUserEntry !== false;
+  const showSpinner = options.showSpinner !== false;
+  const spinnerMessage = options.spinnerMessage ?? "Working";
   const startedAt = Date.now();
   emittedToolCalls = new Set<string>();
   settledToolCalls = new Set<string>();
@@ -590,7 +624,7 @@ async function runPipeTurn(
 
   // Flush Pi's `.jsonl` file before writing custom pipe entries so pure
   // Antigravity sessions persist without needing a normal Pi message first.
-  if (ensurePiSessionPersisted(ctx)) {
+  if (ensurePiSessionPersisted(ctx) && !isCompaction) {
     const titleCandidate =
       prompt.trim() ||
       (images.length > 0 ? `[${images.length} ${images.length === 1 ? "image" : "images"}]` : "");
@@ -668,19 +702,22 @@ async function runPipeTurn(
     controller.abort();
   };
 
-  if (ctx.hasUI) {
+  if (ctx.hasUI && showSpinner) {
     // Preferred: spinner embedded in the editor's top border (Pi's own slot),
     // reached through the documented editor factory.
     usingNativeWorking = showBorderSpinner(ctx, (editor) => {
       attachPipeEditorHooks(editor, pi, ctx, {
         onSteer: (steerText) => dispatchSteer(steerText),
         onAbort: abortTurn,
+        onCompact: () => {
+          rejectIfPipeBusy(ctx);
+        },
       });
-    });
+    }, spinnerMessage);
     if (!usingNativeWorking) {
       ctx.ui.setWidget(
         LOADER_KEY,
-        (tui, theme) => new PipeLoader(tui, theme, "Working", abortTurn),
+        (tui, theme) => new PipeLoader(tui, theme, spinnerMessage, abortTurn),
         { placement: "aboveEditor" }
       );
     }
@@ -730,7 +767,7 @@ async function runPipeTurn(
         flushHeldSteers();
       },
       onProgress: (progress) => {
-        if (progress.title && progress.title !== lastForwardedTitle) {
+        if (!isCompaction && progress.title && progress.title !== lastForwardedTitle) {
           lastForwardedTitle = progress.title;
           if (forwardAgySessionTitle(pi, ctx, progress.title) && ctx.hasUI) repaint();
         }
@@ -813,7 +850,7 @@ async function runPipeTurn(
     closeActiveThought();
     closeActiveText();
 
-    if (turn.title && turn.title !== lastForwardedTitle) {
+    if (!isCompaction && turn.title && turn.title !== lastForwardedTitle) {
       lastForwardedTitle = turn.title;
       forwardAgySessionTitle(pi, ctx, turn.title);
     }
@@ -858,6 +895,15 @@ async function runPipeTurn(
       ttftMs: turn.ttftMs,
       decodeMs: turn.decodeMs,
       turnId,
+      ...(options.compaction && !cancelled
+        ? {
+            compaction: {
+              tokensBefore: options.compaction.tokensBefore,
+              tokensAfter: turn.context?.used,
+              ...(options.compaction.instructions ? { instructions: options.compaction.instructions } : {}),
+            },
+          }
+        : {}),
       ...(cancelled ? { error: "Cancelled." } : {}),
     };
 
@@ -1053,8 +1099,123 @@ function rehydrateExternalStats(ctx: ExtensionContext): void {  clearExternalTur
   }
 }
 
+const IDLE_EDITOR_FACTORY = Symbol.for("pi-enhanced:antigravity-idle-editor-factory");
+
+function installIdlePipeEditorHooks(pi: ExtensionAPI, ctx: ExtensionContext): void {
+  if (!ctx.hasUI || typeof ctx.ui.setEditorComponent !== "function") return;
+  const previous = ctx.ui.getEditorComponent?.();
+  if (previous && (previous as unknown as Record<symbol, unknown>)[IDLE_EDITOR_FACTORY]) return;
+
+  const factory: NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>> = (
+    tui,
+    theme,
+    keybindings
+  ) => {
+    const editor = previous
+      ? previous(tui, theme, keybindings)
+      : new CustomEditor(tui, theme, keybindings, { embedWorkingStatus: true });
+    attachIdlePipeCompactHook(
+      editor,
+      () => state.armed || isAgyModel(ctx.model),
+      (instructions) => {
+        void runPipeCompact(pi, ctx, instructions);
+      }
+    );
+    return editor;
+  };
+  (factory as unknown as Record<symbol, boolean>)[IDLE_EDITOR_FACTORY] = true;
+  ctx.ui.setEditorComponent(factory);
+}
+
+function latestPipeContextTokens(ctx: ExtensionContext): number | undefined {
+  const liveUsed = getExternalTurnStats(AGY_PROVIDER_ID)?.context?.used;
+  if (typeof liveUsed === "number" && liveUsed > 0) return liveUsed;
+  const branch = ctx.sessionManager?.getBranch?.() ?? [];
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const entry = branch[index]!;
+    if (entry.type !== "custom" || entry.customType !== PIPE_ENTRY_TYPE) continue;
+    const data = entry.data as Partial<PipeTurnEntry> | undefined;
+    if (!data || data.error) continue;
+    if (typeof data.context?.used === "number" && data.context.used > 0) {
+      return data.context.used;
+    }
+  }
+  return undefined;
+}
+
+function hasCompactableHistory(ctx: ExtensionContext): boolean {
+  if (state.conversation || resumeTarget(ctx) || forkSource(ctx)) return true;
+  const branch = ctx.sessionManager?.getBranch?.() ?? [];
+  return branch.some((entry) => {
+    if (entry.type !== "custom" || entry.customType !== PIPE_ENTRY_TYPE) return false;
+    const data = entry.data as Partial<PipeTurnEntry> | undefined;
+    return Boolean(data && !data.error);
+  });
+}
+
+export interface RunPipeCompactOptions {
+  quietSpinner?: boolean;
+  silentStatus?: boolean;
+}
+
+/**
+ * Compact the active Antigravity ACP conversation by sending `/compact`
+ * through `session/prompt` when the session has prior history.
+ */
+export async function runPipeCompact(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  instructions?: string,
+  options: RunPipeCompactOptions = {}
+): Promise<{ ok: boolean; message?: string; error?: string }> {
+  if (!state.armed && !isAgyModel(ctx.model)) {
+    const error = "Antigravity: select an Antigravity model in /model first.";
+    if (!options.silentStatus) notifyWarning(ctx, error);
+    return { ok: false, error };
+  }
+  if (state.running) {
+    const error = "Antigravity is already running a turn. Wait for it to finish or cancel it first.";
+    if (!options.silentStatus) notifyWarning(ctx, error);
+    return { ok: false, error };
+  }
+  if (!hasCompactableHistory(ctx)) {
+    const error = "Nothing to compact (no Antigravity conversation history yet).";
+    if (!options.silentStatus) notifyWarning(ctx, error);
+    return { ok: false, error };
+  }
+
+  const trimmedInstructions = instructions?.trim() || undefined;
+  const prompt = trimmedInstructions ? `/compact ${trimmedInstructions}` : "/compact";
+  const tokensBefore = latestPipeContextTokens(ctx);
+  const outcome = await runPipeTurn(pi, ctx, prompt, {
+    displayUserEntry: false,
+    compaction: { tokensBefore, instructions: trimmedInstructions },
+    spinnerMessage: "Compacting context...",
+    showSpinner: !options.quietSpinner,
+  });
+  if (outcome.aborted) {
+    return { ok: false, error: "Compaction cancelled." };
+  }
+  if (outcome.error) {
+    return { ok: false, error: outcome.error };
+  }
+  const tokensAfter = latestPipeContextTokens(ctx);
+  const detail =
+    typeof tokensBefore === "number" && typeof tokensAfter === "number"
+      ? `Compacted (${tokensBefore.toLocaleString()} -> ${tokensAfter.toLocaleString()} tokens)`
+      : "Compaction complete";
+  return { ok: true, message: detail };
+}
+
 /** Wire pipe-mode handlers. Call once at extension load. */
 export function registerPipeMode(pi: ExtensionAPI): void {
+  registerExternalCompactor(AGY_PROVIDER_ID, async (rawCtx) => {
+    const ctx = rawCtx as ExtensionContext;
+    return await runPipeCompact(pi, ctx, undefined, {
+      quietSpinner: true,
+      silentStatus: true,
+    });
+  });
   const syncModel = (model: Model<Api> | undefined): boolean => {
     const armed = isAgyModel(model);
     const wasArmed = state.armed;
@@ -1080,7 +1241,10 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     emittedToolCalls = new Set<string>();
     settledToolCalls = new Set<string>();
     setUiContext(ctx.ui);
-    if (ctx.hasUI) ensureTuiProbed(ctx);
+    if (ctx.hasUI) {
+      ensureTuiProbed(ctx);
+      installIdlePipeEditorHooks(pi, ctx);
+    }
     clearPipeQueues(ctx);
     rehydrateExternalStats(ctx);
     // `/resume`, `/fork`, and `/reload` render transcript entries *before*
@@ -1160,6 +1324,12 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     const text = event.text.trim();
     if (!text && images.length === 0) return { action: "continue" as const };
 
+    const compact = images.length === 0 ? parseCompactCommand(text) : undefined;
+    if (compact) {
+      await runPipeCompact(pi, ctx, compact.instructions);
+      return { action: "handled" as const };
+    }
+
     await runPipeWithPlanLoop(pi, ctx, text, { images });
     return { action: "handled" as const };
   });
@@ -1204,6 +1374,15 @@ async function runPipeWithPlanLoop(
       }
       const followUp = shiftPipeFollowUp(ctx);
       if (followUp !== undefined) {
+        const compact = parseCompactCommand(followUp);
+        if (compact) {
+          const compactResult = await runPipeCompact(pi, ctx, compact.instructions);
+          if (!compactResult.ok && hasPendingPipeMessages()) {
+            restorePipeQueuesToEditor(ctx, { silentIfEmpty: true });
+          }
+          if (!compactResult.ok) break;
+          continue;
+        }
         if (followUp.trim() === "." && EnhancedSettingsStore.getInstance().get("continue.dotShortcut")) {
           nextPrompt = MANUAL_CONTINUE_PROMPT;
           nextOptions = { displayUserEntry: false };

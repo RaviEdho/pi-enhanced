@@ -270,6 +270,16 @@ export function buildContextLines(
         `  ${formatLabel("Pi history")}${styleDim(theme, `${ext.piMessageCount} message${ext.piMessageCount === 1 ? "" : "s"} (inactive in pipe mode)`)}`
       );
     }
+    if (analysis.compaction.compacted) {
+      const runs = analysis.compaction.compactionCount;
+      const beforeNote =
+        typeof analysis.compaction.tokensBefore === "number"
+          ? ` (last from ${formatTokensCompact(analysis.compaction.tokensBefore)})`
+          : "";
+      lines.push(
+        `  ${formatLabel("Compacted")}${styleBold(theme, `${runs} run${runs > 1 ? "s" : ""}`)}${styleDim(theme, beforeNote)}`
+      );
+    }
     lines.push(
       `  ${formatLabel("Details")}${styleDim(theme, "Per-category token split is not exposed by ACP.")}`
     );

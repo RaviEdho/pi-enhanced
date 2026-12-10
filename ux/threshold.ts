@@ -4,6 +4,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { AGY_USAGE_PROVIDER_ID } from "./usage/antigravity.js";
 import { COMPACTION_THRESHOLD_DEFAULT_VALUE } from "./settings/types.js";
 import { EnhancedSettingsStore } from "./settings/store.js";
 import {
@@ -76,6 +77,10 @@ export async function syncCompactionThresholdForWindow(
   });
 }
 
+function isExternalCompactionModel(model: Model<any> | undefined): boolean {
+  return model?.provider === AGY_USAGE_PROVIDER_ID;
+}
+
 function activeWindow(ctx: ExtensionContext): number | undefined {
   const windowFromModel =
     typeof ctx.model?.contextWindow === "number" && ctx.model.contextWindow > 0
@@ -125,6 +130,7 @@ export function registerCompactionThreshold(pi: ExtensionAPI): () => void {
   // and make `default` inert by reading the stored value per event.
   dispose.push(
     pi.on("session_start", async (_event, ctx: ExtensionContext) => {
+      if (isExternalCompactionModel(ctx.model)) return;
       const threshold = getCompactionThreshold();
       if (threshold === COMPACTION_THRESHOLD_DEFAULT_VALUE) {
         await clearNativeReserveTokens({ agentDir: getAgentDir() }).catch(() => {});
@@ -138,6 +144,7 @@ export function registerCompactionThreshold(pi: ExtensionAPI): () => void {
 
   dispose.push(
     pi.on("model_select", async (event) => {
+      if (isExternalCompactionModel(event.model)) return;
       const threshold = getCompactionThreshold();
       if (threshold === COMPACTION_THRESHOLD_DEFAULT_VALUE) {
         await clearNativeReserveTokens({ agentDir: getAgentDir() }).catch(() => {});
@@ -154,6 +161,7 @@ export function registerCompactionThreshold(pi: ExtensionAPI): () => void {
   // Overflow and manual compaction are never deferred.
   dispose.push(
     pi.on("session_before_compact", async (event, ctx) => {
+      if (isExternalCompactionModel(ctx.model)) return undefined;
       if (event.reason !== "threshold") return undefined;
       const threshold = getCompactionThreshold();
       if (threshold === COMPACTION_THRESHOLD_DEFAULT_VALUE) return undefined;
@@ -181,6 +189,7 @@ export function registerCompactionThreshold(pi: ExtensionAPI): () => void {
   dispose.push(
     pi.on("agent_settled", async (_event, ctx) => {
       try {
+        if (isExternalCompactionModel(ctx.model)) return;
         const threshold = getCompactionThreshold();
         if (threshold === COMPACTION_THRESHOLD_DEFAULT_VALUE) return;
         const window = activeWindow(ctx);

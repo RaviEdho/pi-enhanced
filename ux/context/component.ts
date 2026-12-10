@@ -1,6 +1,7 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, type Component, type TUI, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { DialogFrame } from "../dialog.js";
+import { compactExternalContext, hasExternalCompactor } from "../usage/external-stats.js";
 import { analyzeContext } from "./analyzer.js";
 import { buildContextLines, formatNativeKeyHint } from "./format.js";
 import type { ContextAnalysis } from "./types.js";
@@ -76,9 +77,29 @@ export class ContextViewerComponent implements Component {
     // Trigger compaction
     if ((data === "c" || data === "C") && !this.compacting) {
       if (this.analysis.external) {
-        this.statusMessage =
-          "Compaction is managed by Antigravity (use /antigravity detach for a fresh session).";
+        if (!hasExternalCompactor(this.analysis.provider)) {
+          this.statusMessage =
+            "Compaction is managed by Antigravity (use /antigravity detach for a fresh session).";
+          this.tui.requestRender();
+          return true;
+        }
+        this.compacting = true;
+        this.statusMessage = "Compacting Antigravity context...";
         this.tui.requestRender();
+        void compactExternalContext(this.analysis.provider, this.ctx)
+          .then((result) => {
+            this.compacting = false;
+            this.analysis = analyzeContext(this.ctx);
+            this.statusMessage = result.ok
+              ? (result.message ?? "Compaction complete")
+              : (result.error ?? "Compaction failed");
+            this.tui.requestRender();
+          })
+          .catch((err: unknown) => {
+            this.compacting = false;
+            this.statusMessage = `Compaction failed: ${err instanceof Error ? err.message : String(err)}`;
+            this.tui.requestRender();
+          });
         return true;
       }
       this.compacting = true;
@@ -171,7 +192,7 @@ export class ContextViewerComponent implements Component {
     }
 
     const hints: string[] = [];
-    if (!this.compacting && !this.analysis.external) {
+    if (!this.compacting && (!this.analysis.external || hasExternalCompactor(this.analysis.provider))) {
       hints.push(formatNativeKeyHint(this.theme, "c", "compact"));
     }
     hints.push(formatNativeKeyHint(this.theme, "r", "refresh"));
