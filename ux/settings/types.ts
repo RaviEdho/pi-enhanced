@@ -35,7 +35,7 @@ export function isThinkingSetting(key: EnhancedSettingKey): key is keyof typeof 
 export interface EnhancedSettings {
   /** In-memory code search engine exposing find and grep tools. */
   "scout.enabled": boolean;
-  /** Transparently intercept shell grep/find/rg commands and steer LLM to scout. */
+  /** Transparently intercept shell grep/find/rg commands via the Scout engine. */
   "scout.interceptShell": boolean;
   /** Apply Git's ignore rules in workspace searches (fixed exclusions still apply). */
   "scout.respectGitIgnore": boolean;
@@ -198,7 +198,7 @@ export const SETTING_DEFINITIONS: { [K in EnhancedSettingKey]: SettingDefinition
     key: "scout.interceptShell",
     label: "Scout Shell Interceptor",
     category: "Agent Tools",
-    description: "Intercept shell grep/find/rg commands and steer LLM to fast in-memory scout tools",
+    description: "Intercept shell grep/find/rg commands and execute them via the fast in-memory Scout engine",
     defaultValue: true,
     options: ["enabled", "disabled"],
   },

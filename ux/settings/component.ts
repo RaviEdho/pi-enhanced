@@ -78,16 +78,6 @@ type SubagentChildKey = (typeof SUBAGENT_CHILD_KEYS)[number];
 
 const SUBAGENT_DORMANT_SUFFIX = " (Dormant: requires Subagent Tools to be enabled)";
 
-const SCOUT_CHILD_KEYS = [
-  "scout.interceptShell",
-  "scout.respectGitIgnore",
-  "scout.includeHidden",
-] as const satisfies readonly EnhancedSettingKey[];
-
-type ScoutChildKey = (typeof SCOUT_CHILD_KEYS)[number];
-
-const SCOUT_DORMANT_SUFFIX = " (Dormant: requires Scout Search Tools to be enabled)";
-
 const WEB_CHILD_KEYS = [
   "web.searchOrder",
   "web.fetchOrder",
@@ -97,29 +87,23 @@ type WebChildKey = (typeof WEB_CHILD_KEYS)[number];
 
 const WEB_DORMANT_SUFFIX = " (Dormant: requires Web Access Tools to be enabled)";
 
-const ACCORDION_PARENT_KEYS = ["scout.enabled", "web.enabled", "subagent.enabled"] as const satisfies readonly EnhancedSettingKey[];
+const ACCORDION_PARENT_KEYS = ["web.enabled", "subagent.enabled"] as const satisfies readonly EnhancedSettingKey[];
 
 type AccordionParentKey = (typeof ACCORDION_PARENT_KEYS)[number];
-type AccordionChildKey = ScoutChildKey | WebChildKey | SubagentChildKey;
+type AccordionChildKey = WebChildKey | SubagentChildKey;
 
 const ACCORDION_CHILD_KEYS_BY_PARENT: Record<AccordionParentKey, readonly AccordionChildKey[]> = {
-  "scout.enabled": SCOUT_CHILD_KEYS,
   "web.enabled": WEB_CHILD_KEYS,
   "subagent.enabled": SUBAGENT_CHILD_KEYS,
 };
 
 const ACCORDION_DORMANT_SUFFIX_BY_PARENT: Record<AccordionParentKey, string> = {
-  "scout.enabled": SCOUT_DORMANT_SUFFIX,
   "web.enabled": WEB_DORMANT_SUFFIX,
   "subagent.enabled": SUBAGENT_DORMANT_SUFFIX,
 };
 
 function isAccordionParentKey(key: string | undefined): key is AccordionParentKey {
   return key !== undefined && (ACCORDION_PARENT_KEYS as readonly string[]).includes(key);
-}
-
-function isScoutChildKey(key: string | undefined): key is ScoutChildKey {
-  return key !== undefined && (SCOUT_CHILD_KEYS as readonly string[]).includes(key);
 }
 
 function isSubagentChildKey(key: string | undefined): key is SubagentChildKey {
@@ -165,7 +149,6 @@ export class EnhancedSettingsComponent implements Component {
   private hasFocus = false;
   private modelMenu?: ModelPickerComponent;
   private accordionExpanded: Record<AccordionParentKey, boolean> = {
-    "scout.enabled": false,
     "web.enabled": false,
     "subagent.enabled": false,
   };
@@ -354,8 +337,6 @@ export class EnhancedSettingsComponent implements Component {
             return editor;
           };
         }
-      } else if (isScoutChildKey(def.key) && !scoutActive) {
-        description = def.description + SCOUT_DORMANT_SUFFIX;
       } else if (isSubagentChildKey(def.key) && !subagentActive) {
         description = def.description + SUBAGENT_DORMANT_SUFFIX;
       } else if (isWebChildKey(def.key) && !webActive) {
@@ -366,13 +347,11 @@ export class EnhancedSettingsComponent implements Component {
         id: def.key,
         label: isAccordionParentKey(def.key)
           ? `${def.label} ▸`
-          : isScoutChildKey(def.key)
-            ? `  ${def.label.replace(/^Scout /, "")}`
-            : isWebChildKey(def.key)
-              ? `  ${def.label.replace(/^Web /, "")}`
-              : isSubagentChildKey(def.key)
-                ? `  ${def.label}`
-                : def.label,
+          : isWebChildKey(def.key)
+            ? `  ${def.label.replace(/^Web /, "")}`
+            : isSubagentChildKey(def.key)
+              ? `  ${def.label}`
+              : def.label,
         description,
         currentValue,
         values: options,
@@ -456,9 +435,6 @@ export class EnhancedSettingsComponent implements Component {
     const listLines = this.settingsList.render(width).map((line) => {
       if (this.modelMenu) return line;
       const clean = stripTerminalSequences(line);
-      if (!this.isScoutCurrentlyEnabled() && this.isScoutChildLine(clean)) {
-        return this.theme.fg("dim", clean);
-      }
       if (!this.isSubagentCurrentlyEnabled() && this.isSubagentChildLine(clean)) {
         return this.theme.fg("dim", clean);
       }
@@ -682,7 +658,6 @@ export class EnhancedSettingsComponent implements Component {
     if (event.y < offset) return undefined;
     const adjustedEvent: TuiMouseEvent = { ...event, y: event.y - offset, height: Math.max(0, event.height - offset - 1) };
     const childSnapshots =
-      !this.isParentCurrentlyEnabled("scout.enabled") ||
       !this.isParentCurrentlyEnabled("web.enabled") ||
       !this.isParentCurrentlyEnabled("subagent.enabled")
         ? this.snapshotAccordionChildren()
@@ -709,10 +684,6 @@ export class EnhancedSettingsComponent implements Component {
     }
   }
 
-  private isScoutCurrentlyEnabled(): boolean {
-    return this.getAccordionParentEnabledValue("scout.enabled");
-  }
-
   private isWebCurrentlyEnabled(): boolean {
     return this.getAccordionParentEnabledValue("web.enabled");
   }
@@ -731,10 +702,6 @@ export class EnhancedSettingsComponent implements Component {
 
   private isSubagentChildId(id: string | undefined): id is SubagentChildKey {
     return isSubagentChildKey(id);
-  }
-
-  private isScoutChildId(id: string | undefined): id is ScoutChildKey {
-    return isScoutChildKey(id);
   }
 
   private isAccordionChildId(id: string | undefined): id is AccordionChildKey {
@@ -784,7 +751,6 @@ export class EnhancedSettingsComponent implements Component {
   private getAccordionParentEnabledValue(parentKey: AccordionParentKey): boolean {
     const parentItem = this.allItems.find((i) => i.id === parentKey);
     if (parentItem) return parentItem.currentValue.startsWith("enabled");
-    if (parentKey === "scout.enabled") return isScoutActive();
     if (parentKey === "web.enabled") return isWebActive();
     return isSubagentActive();
   }
@@ -826,17 +792,13 @@ export class EnhancedSettingsComponent implements Component {
     return SUBAGENT_CHILD_KEYS.some((key) => cleanLine.includes(SETTING_DEFINITIONS[key].label));
   }
 
-  private isScoutChildLine(cleanLine: string): boolean {
-    return SCOUT_CHILD_KEYS.some((key) => cleanLine.includes(SETTING_DEFINITIONS[key].label) || cleanLine.includes(SETTING_DEFINITIONS[key].label.replace(/^Scout /, "")));
-  }
-
   private isWebChildLine(cleanLine: string): boolean {
     return WEB_CHILD_KEYS.some((key) => cleanLine.includes(SETTING_DEFINITIONS[key].label) || cleanLine.includes(SETTING_DEFINITIONS[key].label.replace(/^Web /, "")));
   }
 
   /**
-   * Automatically jumps past unselectable/locked items (such as scout.interceptShell when scout is disabled,
-   * or subagent child settings when subagent is disabled).
+   * Automatically jumps past unselectable/locked items (such as subagent or web child
+   * settings when their parent is disabled).
    */
   private skipUnselectableItems(direction: "down" | "up"): void {
     const anyList = this.settingsList as any;
@@ -882,7 +844,7 @@ export class EnhancedSettingsComponent implements Component {
       }
     }
 
-    if (key === "scout.enabled" || key === "web.enabled" || key === "subagent.enabled") {
+    if (key === "web.enabled" || key === "subagent.enabled") {
       const parentItem = this.allItems.find((item) => item.id === key)!;
       parentItem.currentValue = enabled ? "enabled" : "disabled";
       this.applyBooleanSetting(key, enabled);
@@ -944,9 +906,7 @@ export class EnhancedSettingsComponent implements Component {
     this.store.set(key, enabled, {
       notifyIfUnchanged: isToolCacheSetting(key) && TOOL_CACHE_SETTINGS[key].isActive() !== enabled,
     });
-    if (key === "scout.enabled") {
-      this.syncAccordionParent("scout.enabled");
-    } else if (key === "web.enabled") {
+    if (key === "web.enabled") {
       this.syncAccordionParent("web.enabled");
     } else if (key === "subagent.enabled") {
       this.syncSubagentChildItems();
@@ -977,11 +937,6 @@ export class EnhancedSettingsComponent implements Component {
     this.refreshVisibleItems();
     this.settingsList.invalidate();
     this.tui.requestRender();
-  }
-
-  private syncScoutInterceptorItem(scoutEnabled: boolean): void {
-    this.syncAccordionParent("scout.enabled");
-    void scoutEnabled;
   }
 
   /**

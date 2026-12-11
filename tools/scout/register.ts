@@ -33,7 +33,8 @@ export function isScoutToolActive(toolName: "find" | "grep"): boolean {
   return true;
 }
 
-export function registerScout(pi: ExtensionAPI): void {
+/** Register only the Scout `find` and `grep` tools and their prompt/session lifecycle. */
+export function registerScoutTools(pi: ExtensionAPI): void {
   savedPi = pi;
   pi.registerTool(createFindToolDefinition("find"));
   pi.registerTool(createGrepToolDefinition("grep"));
@@ -86,7 +87,6 @@ export function registerScout(pi: ExtensionAPI): void {
       "The built-in search tools support workspace files (in-memory) and external paths/node_modules (auto-fallback), definition-first ranking, and token-compressed output."
     );
   });
-  registerSearchInterceptor(pi);
   pi.on("session_shutdown", () => {
     unsubscribe();
     disposeScoutIndex();
@@ -95,6 +95,10 @@ export function registerScout(pi: ExtensionAPI): void {
     activeSessionEnabled = undefined;
     savedPi = undefined;
   });
+}
+
+/** Register Scout maintenance slash commands (`/scout-rescan`, `/scout-health`). */
+export function registerScoutCommands(pi: ExtensionAPI): void {
   pi.registerCommand("scout-rescan", {
     description: "Force rescan the repository index and refresh git status",
     handler: async (_args, ctx) => {
@@ -111,8 +115,12 @@ export function registerScout(pi: ExtensionAPI): void {
     handler: async (_args, ctx) => {
       const { FileIndexer } = await loadFileIndexer();
       const indexer = FileIndexer.getInstance(ctx.cwd);
+      const toolsActive = isScoutActive();
+      const interceptorActive = EnhancedSettingsStore.getInstance().get("scout.interceptShell");
       const message = [
-        `Scout Search Engine Health (${isScoutActive() ? "Active" : "Disabled"}):`,
+        `Scout Search Engine Health (${toolsActive || interceptorActive ? "Active" : "Disabled"}):`,
+        `  Search Tools:    ${toolsActive ? "Active" : "Disabled"}`,
+        `  Shell Intercept: ${interceptorActive ? "Active" : "Disabled"}`,
         `  Files Indexed:   ${indexer.getIndexedFileCount()}`,
         `  Git Tracked:     ${indexer.getGitModifiedCount()}`,
         `  Process Heap:    ${Math.round(process.memoryUsage().heapUsed / 1024)} KB`,
@@ -122,4 +130,14 @@ export function registerScout(pi: ExtensionAPI): void {
       else console.log(message);
     },
   });
+}
+
+/** Register Scout search tools, shell search interceptor, and maintenance commands. */
+export function registerScout(pi: ExtensionAPI): void {
+  registerScoutTools(pi);
+  registerSearchInterceptor(pi, {
+    isToolAvailable: isScoutToolActive,
+    disposeOnShutdown: true,
+  });
+  registerScoutCommands(pi);
 }

@@ -2,9 +2,9 @@ import { existsSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { executeShellCommand } from "./cli.js";
-import { executeParsedSearch } from "./engine.js";
+import { disposeScoutIndex, executeParsedSearch } from "./engine.js";
 import { resolveTargetPath } from "./external.js";
-import { isScoutActive, isScoutToolActive } from "./register.js";
+import { FrecencyTracker } from "./frecency.js";
 import {
   parseSearchCommand,
   type ParsedSearchCommand,
@@ -24,7 +24,12 @@ interface PendingSearchExecution {
 const PENDING_SEARCH_TTL_MS = 15 * 60 * 1000;
 
 export interface SearchInterceptorOptions {
+  /** Override check for whether shell search interception is active. Defaults to `scout.interceptShell`. */
+  isEnabled?: () => boolean;
+  /** Checks whether the matching Scout tool (`find`/`grep`) is active in the session for steering tips. Defaults to `false`. */
   isToolAvailable?: (tool: "find" | "grep") => boolean;
+  /** Dispose the shared index and flush frecency on `session_shutdown` when running without `registerScoutTools`. */
+  disposeOnShutdown?: boolean;
 }
 
 function prunePendingSearches(
@@ -49,14 +54,15 @@ export function registerSearchInterceptor(
   options: SearchInterceptorOptions = {}
 ): void {
   const pendingShellSearches = new Map<string, PendingSearchExecution>();
-  const isToolAvailable = options.isToolAvailable ?? isScoutToolActive;
+  const isEnabled = options.isEnabled ?? (() => EnhancedSettingsStore.getInstance().get("scout.interceptShell"));
+  const isToolAvailable = options.isToolAvailable ?? (() => false);
 
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName !== "bash" && event.toolName !== "powershell") {
       return;
     }
 
-    if (!isScoutActive() || !EnhancedSettingsStore.getInstance().get("scout.interceptShell")) {
+    if (!isEnabled()) {
       return;
     }
 
@@ -179,5 +185,10 @@ export function registerSearchInterceptor(
 
   pi.on("session_shutdown", () => {
     pendingShellSearches.clear();
+    if (options.disposeOnShutdown) {
+      disposeScoutIndex();
+      // Flush only an existing tracker; never initialize the search engine on exit.
+      FrecencyTracker.saveIfInitialized();
+    }
   });
 }

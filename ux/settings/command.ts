@@ -69,9 +69,6 @@ export async function handleSettingsEnhancedCommand(
     const activeSettings = store.getAll();
     activeSettings["feedback.askUser"] = isFeedbackToolActive();
     activeSettings["scout.enabled"] = isScoutActive();
-    if (!activeSettings["scout.enabled"]) {
-      activeSettings["scout.interceptShell"] = false;
-    }
     activeSettings["subagent.enabled"] = isSubagentActive();
     activeSettings["web.enabled"] = isWebActive();
     const output = formatEnhancedSettings(activeSettings, store.getFilePath(), { disabledKeys });
@@ -245,12 +242,6 @@ export async function handleSettingsEnhancedCommand(
         }
       }
       store.set(key, isEnabling, { notifyIfUnchanged: changesTools });
-      if (isEnabling && key === "scout.interceptShell" && !isScoutActive()) {
-        const note = "Set scout.interceptShell = enabled (Note: interceptor remains dormant while Scout search tools are disabled).";
-        if (ctx.hasUI) ctx.ui.notify(note, "info");
-        else console.log(note);
-        return;
-      }
     } else if (def.options.includes(rawVal)) {
       store.set(key, rawVal as any);
     } else {
@@ -289,9 +280,6 @@ export async function handleSettingsEnhancedCommand(
   const activeSettings = store.getAll();
   activeSettings["feedback.askUser"] = isFeedbackToolActive();
   activeSettings["scout.enabled"] = isScoutActive();
-  if (!activeSettings["scout.enabled"]) {
-    activeSettings["scout.interceptShell"] = false;
-  }
   activeSettings["subagent.enabled"] = isSubagentActive();
   activeSettings["web.enabled"] = isWebActive();
   const output = formatEnhancedSettings(activeSettings, store.getFilePath(), { disabledKeys });

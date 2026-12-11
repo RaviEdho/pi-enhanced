@@ -205,7 +205,6 @@ function formatDetectionReport(
 
 function readPluginFeatures(store: EnhancedSettingsStore): AgyPluginFeatures {
   return {
-    scoutEnabled: store.get("scout.enabled"),
     scoutInterceptShell: store.get("scout.interceptShell"),
     compressorEnabled: store.get("compressor.enabled"),
   };
@@ -285,7 +284,6 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     if (
       changedKey &&
       changedKey !== "antigravity.syncPlugin" &&
-      changedKey !== "scout.enabled" &&
       changedKey !== "scout.interceptShell" &&
       changedKey !== "compressor.enabled"
     ) {
@@ -294,7 +292,6 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     if (!changedKey && !settings["antigravity.syncPlugin"]) return;
     try {
       syncGlobalAgyPlugin(settings["antigravity.syncPlugin"], {
-        scoutEnabled: settings["scout.enabled"],
         scoutInterceptShell: settings["scout.interceptShell"],
         compressorEnabled: settings["compressor.enabled"],
       });

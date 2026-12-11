@@ -100,7 +100,6 @@ function resolveScoutDecision(): PreToolUseOutput["decision"] {
 
 interface HookSettings {
   syncPlugin: boolean;
-  scoutEnabled: boolean;
   scoutInterceptShell: boolean;
   compressorEnabled: boolean;
 }
@@ -115,7 +114,6 @@ function parseBooleanSetting(rawValue: unknown, fallback: boolean): boolean {
 function readHookSettings(): HookSettings {
   const defaults: HookSettings = {
     syncPlugin: false,
-    scoutEnabled: true,
     scoutInterceptShell: true,
     compressorEnabled: true,
   };
@@ -126,7 +124,6 @@ function readHookSettings(): HookSettings {
     const raw = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
     return {
       syncPlugin: parseBooleanSetting(raw["antigravity.syncPlugin"], defaults.syncPlugin),
-      scoutEnabled: parseBooleanSetting(raw["scout.enabled"], defaults.scoutEnabled),
       scoutInterceptShell: parseBooleanSetting(raw["scout.interceptShell"], defaults.scoutInterceptShell),
       compressorEnabled: parseBooleanSetting(raw["compressor.enabled"], defaults.compressorEnabled),
     };
@@ -168,7 +165,6 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
 
   // 1. Scout rewrite: intercept non-daemon shell search commands with Scout CLI.
   if (
-    settings.scoutEnabled &&
     settings.scoutInterceptShell &&
     args.IsDaemon !== true &&
     process.env.PI_SCOUT_AGY_DISABLED !== "1"

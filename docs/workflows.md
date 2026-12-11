@@ -37,7 +37,7 @@ Configure `pi-enhanced` subsystems interactively or via CLI commands:
 
 Configurable options include:
 - `scout.enabled`: Scout Search Tools (`find`, `grep`) with session cache memory (`enabled` / `disabled`)
-- `scout.interceptShell`: Scout Shell Interceptor - shell grep/find/rg interception & scout steering (`enabled` / `disabled`)
+- `scout.interceptShell`: Scout Shell Interceptor - shell grep/find/rg interception via Scout, independent of `scout.enabled` (`enabled` / `disabled`)
 - `web.enabled`: Web Access Tools - multi-provider search & extraction (`web_search`, `web_fetch`) with session cache memory (`enabled` / `disabled`)
 - `web.searchOrder`: Web Search Fallback Order - provider order `web_search` falls back through (comma-separated, e.g. `tavily, brave, exa`; only configured providers are tried, so reorder instead of disabling)
 - `web.fetchOrder`: Web Fetch Fallback Order - provider order `web_fetch` falls back through (comma-separated, e.g. `parallel, tinyfish, jina`; only configured providers are tried)

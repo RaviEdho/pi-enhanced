@@ -19,13 +19,11 @@ export interface PluginStatus {
 }
 
 export interface AgyPluginFeatures {
-  scoutEnabled?: boolean;
   scoutInterceptShell?: boolean;
   compressorEnabled?: boolean;
 }
 
 interface NormalizedPluginFeatures {
-  scoutEnabled: boolean;
   scoutInterceptShell: boolean;
   compressorEnabled: boolean;
   needsPreToolUse: boolean;
@@ -33,12 +31,10 @@ interface NormalizedPluginFeatures {
 }
 
 function normalizeFeatures(features?: AgyPluginFeatures): NormalizedPluginFeatures {
-  const scoutEnabled = features?.scoutEnabled ?? true;
   const scoutInterceptShell = features?.scoutInterceptShell ?? true;
   const compressorEnabled = features?.compressorEnabled ?? true;
-  const needsPreToolUse = compressorEnabled || (scoutEnabled && scoutInterceptShell);
+  const needsPreToolUse = compressorEnabled || scoutInterceptShell;
   return {
-    scoutEnabled,
     scoutInterceptShell,
     compressorEnabled,
     needsPreToolUse,
@@ -140,7 +136,7 @@ export function getAgyPluginStatus(
       ? existsSync(hooksPath) && readFileSync(hooksPath, "utf8") === buildHooksConfig(paths.hookEntry, normalized)
       : !existsSync(hooksPath);
     const mcpRemoved = !existsSync(mcpPath);
-    const ruleActive = normalized.scoutEnabled && normalized.scoutInterceptShell;
+    const ruleActive = normalized.scoutInterceptShell;
     const ruleMatches = ruleActive
       ? existsSync(rulePath) &&
         readFileSync(rulePath, "utf8") === readFileSync(join(paths.pluginSrc, "rules", "AGENTS.md"), "utf8")
@@ -186,7 +182,7 @@ export function installAgyPlugin(options: {
 
   // Scout MCP is retired in favor of the warm Scout daemon + hook interception.
   rmSync(join(targetDir, "mcp_config.json"), { force: true });
-  if (!normalized.scoutEnabled || !normalized.scoutInterceptShell) {
+  if (!normalized.scoutInterceptShell) {
     rmSync(join(targetDir, "rules"), { recursive: true, force: true });
   }
 
