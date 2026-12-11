@@ -115,7 +115,7 @@ export class FileContentCache {
           signature(after) !== signature(before) || signature(current) !== signature(before)) continue;
         const text = buffer.toString("utf8", 0, length);
         const binary = text.includes("\0");
-        const lines = binary ? undefined : text.split(/\r?\n/);
+        const lines = binary ? undefined : text.split("\n");
         // Conservative accounting includes decoded text, line/string overhead and metadata.
         const bytes = (binary ? 0 : 2 * text.length + (lines?.length ?? 0) * 64) + filePath.length * 2 + 512;
         if (generation === this.generation && bytes <= MAX_CACHE_BYTES) {

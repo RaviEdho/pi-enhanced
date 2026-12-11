@@ -62,6 +62,9 @@ export function registerSearchInterceptor(
       return;
     }
 
+    // Drop stale entries from calls that never produced a tool_result (e.g. aborted turns)
+    prunePendingSearches(pendingShellSearches, Date.now());
+
     if (!isEnabled()) {
       return;
     }
@@ -73,14 +76,16 @@ export function registerSearchInterceptor(
     if (!rawCmd) return;
 
     const baseCwd = ctx?.cwd || process.cwd();
-    const parsed = parseSearchCommand(rawCmd, baseCwd);
-    if (!parsed) return;
-    if (parsed.cwd && !existsSync(resolveTargetPath(parsed.cwd, baseCwd))) {
+    let parsed: ParsedSearchCommand | null = null;
+    try {
+      parsed = parseSearchCommand(rawCmd, baseCwd);
+      if (!parsed) return;
+      if (parsed.cwd && !existsSync(resolveTargetPath(parsed.cwd, baseCwd))) {
+        return;
+      }
+    } catch {
       return;
     }
-
-    // Drop stale entries from calls that never produced a tool_result (e.g. aborted turns)
-    prunePendingSearches(pendingShellSearches, Date.now());
 
     // Track pending search keyed by toolCallId
     pendingShellSearches.set(event.toolCallId, {
@@ -102,6 +107,8 @@ export function registerSearchInterceptor(
       return;
     }
 
+    prunePendingSearches(pendingShellSearches, Date.now());
+
     const pending = pendingShellSearches.get(event.toolCallId);
     if (!pending) return;
     pendingShellSearches.delete(event.toolCallId);
@@ -120,7 +127,6 @@ export function registerSearchInterceptor(
       );
     }
     headerLines.push("");
-    const steeringHeader = headerLines.join("\n");
 
     const baseDetails =
       typeof event.details === "object" && event.details !== null
@@ -134,8 +140,20 @@ export function registerSearchInterceptor(
         res.details !== null &&
         typeof (res.details as { error?: unknown }).error === "string";
       if (!resultError) {
+        const dynamicHeaders = [...headerLines];
+        const insertAt = dynamicHeaders.length - 1;
+        if (pending.command.hasOrderingPipe) {
+          dynamicHeaders.splice(
+            insertAt,
+            0,
+            `Note: Results are relevance/frecency-ranked rather than raw shell/sort order.`
+          );
+        }
+        if (typeof res.details === "object" && res.details !== null && (res.details as { truncated?: boolean }).truncated === true) {
+          dynamicHeaders.splice(insertAt, 0, `Note: Scan cap reached; results are partial.`);
+        }
         return {
-          content: [{ type: "text", text: steeringHeader + res.output }],
+          content: [{ type: "text", text: dynamicHeaders.join("\n") + res.output }],
           details: {
             ...baseDetails,
             ...(typeof res.details === "object" && res.details !== null ? res.details : {}),

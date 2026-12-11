@@ -6,7 +6,14 @@ import { rankFirstBatch, TopK } from "./ranking.js";
 import { classifyLine } from "./classifier.js";
 import { FileContentCache, type FileContent } from "./content-cache.js";
 import { FrecencyTracker } from "./frecency.js";
-import { fuzzyMatch, matchesConstraints, matchesDepthRange, parseQueryConstraints, scoreFindPath } from "./matcher.js";
+import {
+  fuzzyMatch,
+  isHiddenPathExcluded,
+  matchesConstraints,
+  matchesDepthRange,
+  parseQueryConstraints,
+  scoreFindPath,
+} from "./matcher.js";
 import type { FileCountItem, GitFileStatus, GlobConstraint, GrepOutputMode, IndexedFile, SearchMatch, SearchQueryConstraints } from "./types.js";
 import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.js";
 
@@ -363,9 +370,13 @@ export class FileIndexer {
     globOpt?: string,
     pathsOpt?: readonly string[],
     globsOpt?: readonly string[],
-    globConstraintsOpt?: readonly GlobConstraint[]
+    globConstraintsOpt?: readonly GlobConstraint[],
+    excludeHidden?: boolean,
   ): SearchQueryConstraints {
     const constraints: SearchQueryConstraints = { pattern: "" };
+    if (excludeHidden) {
+      constraints.excludeHidden = true;
+    }
 
     const rawPaths = pathsOpt?.length ? pathsOpt : pathOpt ? [pathOpt] : [];
     const includePaths: string[] = [];
@@ -415,7 +426,15 @@ export class FileIndexer {
    */
   public async findFiles(
     query: string | readonly SearchQueryConstraints[],
-    options?: { limit?: number; offset?: number; path?: string; paths?: readonly string[]; minDepth?: number; maxDepth?: number }
+    options?: {
+      limit?: number;
+      offset?: number;
+      path?: string;
+      paths?: readonly string[];
+      minDepth?: number;
+      maxDepth?: number;
+      excludeHidden?: boolean;
+    }
   ): Promise<{ files: IndexedFile[]; totalMatched: number }> {
     const queries = typeof query === "string" ? [parseQueryConstraints(query)] : query;
     await this.scan();
@@ -438,6 +457,12 @@ export class FileIndexer {
         return;
       }
       if (!matchesDepthRange(file.relativePath, options?.minDepth, options?.maxDepth, scopes)) {
+        return;
+      }
+      if (
+        options?.excludeHidden &&
+        !matchingQueries.some((q) => !isHiddenPathExcluded(file.relativePath, q, scopes))
+      ) {
         return;
       }
       const matchScore = scoreFindPath(file.relativePath, matchingQueries, file.gitStatus);
@@ -533,6 +558,8 @@ export class FileIndexer {
       globConstraints?: readonly GlobConstraint[];
       ignoreCase?: boolean;
       literal?: boolean;
+      wordRegexp?: boolean;
+      lineRegexp?: boolean;
       context?: number;
       contextBefore?: number;
       contextAfter?: number;
@@ -542,6 +569,8 @@ export class FileIndexer {
       maxPerFile?: number;
       enableFuzzyFallback?: boolean;
       outputMode?: GrepOutputMode;
+      excludeHidden?: boolean;
+      includeZeroCountFiles?: boolean;
     }
   ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number; truncated?: boolean; fileCounts?: FileCountItem[]; totalFiles?: number }> {
     await this.scan();
@@ -557,7 +586,8 @@ export class FileIndexer {
       options?.glob,
       options?.paths,
       options?.globs,
-      options?.globConstraints
+      options?.globConstraints,
+      options?.excludeHidden,
     );
 
     // Smart case: if pattern is all lower case, default to case-insensitive
@@ -567,10 +597,29 @@ export class FileIndexer {
 
     let regex: RegExp | null = null;
     if (!options?.literal) {
-      try {
-        regex = new RegExp(pattern, caseSensitive ? "g" : "gi");
-      } catch {
-        // Fallback to literal if invalid regex
+      const flags = caseSensitive ? "g" : "gi";
+      if (options?.wordRegexp) {
+        const unicodeWordPat = `(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`;
+        const effectiveUnicode = options.lineRegexp ? `^(?:${unicodeWordPat})$` : unicodeWordPat;
+        try {
+          regex = new RegExp(effectiveUnicode, `${flags}u`);
+        } catch {
+          // Fallback when pattern contains non-`u` identity escapes (e.g. `\/`).
+          const fallbackWordPat = `(?<![\\w\\u0080-\\uFFFF])(?:${pattern})(?![\\w\\u0080-\\uFFFF])`;
+          const effectiveFallback = options.lineRegexp ? `^(?:${fallbackWordPat})$` : fallbackWordPat;
+          try {
+            regex = new RegExp(effectiveFallback, flags);
+          } catch {
+            // Fallback to literal if invalid regex
+          }
+        }
+      } else {
+        const effectivePattern = options?.lineRegexp ? `^(?:${pattern})$` : pattern;
+        try {
+          regex = new RegExp(effectivePattern, flags);
+        } catch {
+          // Fallback to literal if invalid regex
+        }
       }
     }
 
@@ -696,6 +745,8 @@ export class FileIndexer {
           matchStart: 0,
           matchEnd: 0,
         });
+      } else if (fileCountsMap && options?.includeZeroCountFiles && fileMatchCount === 0) {
+        fileCountsMap.set(file.relativePath, { filePath: file.relativePath, count: 0, isDefinition: false });
       }
 
       if (outputMode === "matches" && matches.length >= 300) {
@@ -804,6 +855,8 @@ export class FileIndexer {
       maxDepth?: number;
       maxPerFile?: number;
       outputMode?: GrepOutputMode;
+      excludeHidden?: boolean;
+      includeZeroCountFiles?: boolean;
     }
   ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number; truncated?: boolean; fileCounts?: FileCountItem[]; totalFiles?: number }> {
     await this.scan();
@@ -819,7 +872,8 @@ export class FileIndexer {
       options?.glob,
       options?.paths,
       options?.globs,
-      options?.globConstraints
+      options?.globConstraints,
+      options?.excludeHidden,
     );
     const needles = patterns.map((pattern) => {
       const ignoreCase = options?.ignoreCase ?? (pattern.toLowerCase() === pattern);
@@ -929,6 +983,8 @@ export class FileIndexer {
           matchStart: 0,
           matchEnd: 0,
         });
+      } else if (fileCountsMap && options?.includeZeroCountFiles && fileMatchCount === 0) {
+        fileCountsMap.set(file.relativePath, { filePath: file.relativePath, count: 0, isDefinition: false });
       }
       if (outputMode === "matches" && matches.length >= 250) {
         scanTruncated = true;

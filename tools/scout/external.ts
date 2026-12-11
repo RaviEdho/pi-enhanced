@@ -101,6 +101,8 @@ export interface ExternalGrepOptions {
   globConstraints?: readonly GlobConstraint[];
   ignoreCase?: boolean;
   literal?: boolean;
+  wordRegexp?: boolean;
+  lineRegexp?: boolean;
   context?: number;
   contextBefore?: number;
   contextAfter?: number;
@@ -109,6 +111,7 @@ export interface ExternalGrepOptions {
   maxDepth?: number;
   maxPerFile?: number;
   outputMode?: GrepOutputMode;
+  excludeHidden?: boolean;
 }
 
 function appendContextArgs(args: string[], before: number, after: number): void {
@@ -273,7 +276,7 @@ export async function externalGrep(
           : ["--line-number", "--no-heading", "-H", "--max-columns=500", "--max-columns-preview"]),
     "--color=never",
     "--no-ignore",
-    "--hidden",
+    ...(options.excludeHidden ? [] : ["--hidden"]),
     "-g", "!.git/*",
   ];
 
@@ -287,6 +290,12 @@ export async function externalGrep(
 
   if (options.literal) {
     rgArgs.push("-F");
+  }
+  if (options.wordRegexp) {
+    rgArgs.push("-w");
+  }
+  if (options.lineRegexp) {
+    rgArgs.push("-x");
   }
 
   if (options.maxDepth !== undefined) {
@@ -332,6 +341,8 @@ export async function externalGrep(
                 : ["-rn", "-H", "-I"];
         if (options.ignoreCase) grepArgs.push("-i");
         if (options.literal) grepArgs.push("-F");
+        if (options.wordRegexp) grepArgs.push("-w");
+        if (options.lineRegexp) grepArgs.push("-x");
         if (options.maxPerFile !== undefined && outputMode !== "filesWithoutMatch") {
           grepArgs.push("-m", String(options.maxPerFile));
         }
@@ -445,6 +456,7 @@ export interface ExternalMultiGrepOptions {
   maxDepth?: number;
   maxPerFile?: number;
   outputMode?: GrepOutputMode;
+  excludeHidden?: boolean;
 }
 
 /**
@@ -478,7 +490,7 @@ export async function externalMultiGrep(
           : ["--line-number", "--no-heading", "-H", "--max-columns=500", "--max-columns-preview"]),
     "--color=never",
     "--no-ignore",
-    "--hidden",
+    ...(options.excludeHidden ? [] : ["--hidden"]),
     "-g", "!.git/*",
     "-F",
   ];
@@ -636,6 +648,8 @@ export interface ExternalFindOptions {
   offset?: number;
   minDepth?: number;
   maxDepth?: number;
+  excludeHidden?: boolean;
+  includeRoot?: boolean;
 }
 
 // External scans are not guaranteed to enumerate paths in the same order per page.
@@ -662,7 +676,7 @@ export async function externalFind(
   try {
     const { stdout } = await execFileAsync(
       "rg",
-      ["--files", "--no-ignore", "--hidden", "-g", "!.git/*", `--max-depth=${maxDepth}`, ...targetDirs],
+      ["--files", "--no-ignore", ...(options.excludeHidden ? [] : ["--hidden"]), "-g", "!.git/*", `--max-depth=${maxDepth}`, ...targetDirs],
       {
         maxBuffer: 10 * 1024 * 1024,
         timeout: 10000,
@@ -765,7 +779,17 @@ export async function findDirectories(
   }
 
   for (const root of roots) {
-    await walk(root, "", 1);
+    if (options.includeRoot && (options.minDepth === undefined || options.minDepth === 0)) {
+      const displayRoot = formatDisplayPath(root, cwd);
+      const score = scoreFindPath(displayRoot, queries);
+      if (score !== undefined) {
+        scored.add({ relativePath: displayRoot, score });
+        totalMatched++;
+      }
+    }
+    if (options.depth >= 1) {
+      await walk(root, "", 1);
+    }
   }
   return { items: scored.sorted().slice(offset, offset + limit), totalMatched };
 }

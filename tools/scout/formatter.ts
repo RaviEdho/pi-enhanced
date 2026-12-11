@@ -62,6 +62,7 @@ export function formatFindOutput(
   totalMatched: number,
   cursor?: string,
   type: "file" | "directory" = "file",
+  plainPaths = false,
 ): string {
   const noun = type === "directory" ? "directories" : "files";
   if (items.length === 0) {
@@ -70,7 +71,10 @@ export function formatFindOutput(
 
   const lines: string[] = [];
   for (const item of items) {
-    const suffix = type === "directory" ? "/" : formatFileSuffix(item.gitStatus, item.frecencyTag);
+    const suffix =
+      type === "directory"
+        ? (item.relativePath === "." || plainPaths ? "" : "/")
+        : (plainPaths ? "" : formatFileSuffix(item.gitStatus, item.frecencyTag));
     lines.push(`${item.relativePath}${suffix}`);
   }
 
@@ -177,7 +181,7 @@ export function formatGrepOutput(
 
   const notices: string[] = [];
   if (scanTruncated) {
-    notices.push(`${matchesShown}/${totalMatched}+ matches shown (results truncated at scan cap; narrow the pattern)`);
+    notices.push(`${matchesShown} of at least ${totalMatched} matches shown (scan cap reached; narrow the pattern)`);
   } else if (totalMatched > matchesShown || hitCharLimit) {
     notices.push(`${matchesShown}/${totalMatched} matches shown`);
   }
@@ -200,13 +204,14 @@ export function formatGrepFilesOutput(
   files: SearchMatch[],
   totalFiles: number,
   cursor?: string,
-  withoutMatch = false
+  withoutMatch = false,
+  plainPaths = false,
 ): string {
   if (files.length === 0) {
     return withoutMatch ? "No files without matches found." : "No matching files found.";
   }
 
-  const lines = files.map((f) => `${f.filePath}${f.isDefinition ? " [def]" : ""}`);
+  const lines = files.map((f) => `${f.filePath}${!plainPaths && f.isDefinition ? " [def]" : ""}`);
   const notices: string[] = [];
   if (totalFiles > files.length) {
     const noun = withoutMatch ? "files without matches" : "matching files";

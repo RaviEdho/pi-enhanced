@@ -93,4 +93,6 @@ export interface SearchQueryConstraints {
   sizeFilters?: FindSizeFilter[];
   /** Emptiness constraint (true for -empty, false for -not -empty) */
   emptyOnly?: boolean;
+  /** Exclude dotfiles and hidden directories unless explicitly targeted */
+  excludeHidden?: boolean;
 }

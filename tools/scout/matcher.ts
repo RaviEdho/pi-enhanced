@@ -80,19 +80,24 @@ export function parseQueryConstraints(query: string): SearchQueryConstraints {
 export function globMatches(filePath: string, glob: string, ignoreCase = false): boolean {
   if (!glob) return true;
   const isNegative = glob.startsWith("!");
-  const pattern = isNegative ? glob.slice(1) : glob;
+  const rawPattern = isNegative ? glob.slice(1) : glob;
+  const anchored = rawPattern.includes("/");
+  let pattern = rawPattern.replace(/^(?:\.\/|\/)+/, "");
+  if (pattern.endsWith("/")) {
+    pattern += "**";
+  }
   const normPath = filePath.replace(/\\/g, "/");
   const hayPath = ignoreCase ? normPath.toLowerCase() : normPath;
 
   // Simple extension check: *.ext
-  if (/^\*\.[a-zA-Z0-9_-]+$/.test(pattern)) {
+  if (!anchored && /^\*\.[a-zA-Z0-9_-]+$/.test(pattern)) {
     const ext = ignoreCase ? pattern.slice(1).toLowerCase() : pattern.slice(1);
     const matches = hayPath.endsWith(ext);
     return isNegative ? !matches : matches;
   }
 
   // Brace expansion: *.{ts,tsx,js}
-  const braceMatch = pattern.match(/^\*\.\{([a-zA-Z0-9_,-]+)\}$/);
+  const braceMatch = !anchored ? pattern.match(/^\*\.\{([a-zA-Z0-9_,-]+)\}$/) : null;
   if (braceMatch) {
     const exts = braceMatch[1].split(",").map((e) => {
       const cleaned = e.trim();
@@ -108,9 +113,13 @@ export function globMatches(filePath: string, glob: string, ignoreCase = false):
   while (i < pattern.length) {
     const c = pattern[i];
     if (c === "*" && pattern[i + 1] === "*") {
-      regexStr += ".*";
-      i += 2;
-      if (pattern[i] === "/") i++;
+      if (pattern[i + 2] === "/") {
+        regexStr += "(?:.+/)?";
+        i += 3;
+      } else {
+        regexStr += ".*";
+        i += 2;
+      }
     } else if (c === "*") {
       regexStr += "[^/]*";
       i++;
@@ -132,12 +141,55 @@ export function globMatches(filePath: string, glob: string, ignoreCase = false):
   }
 
   try {
-    const regex = new RegExp(`(^|/)${regexStr}$`, ignoreCase ? "i" : "");
+    const regex = new RegExp(anchored ? `^${regexStr}$` : `(^|/)${regexStr}$`, ignoreCase ? "i" : "");
     const matches = regex.test(normPath);
     return isNegative ? !matches : matches;
   } catch {
     return true;
   }
+}
+
+export function isHiddenPathExcluded(
+  filePath: string,
+  constraints: SearchQueryConstraints,
+  scopes?: readonly string[],
+): boolean {
+  let normPath = filePath.replace(/\\/g, "/");
+  if (normPath.startsWith("./")) {
+    normPath = normPath.slice(2);
+  }
+  const segments = normPath.split("/");
+  if (!segments.some((s) => s.startsWith("."))) {
+    return false;
+  }
+
+  const explicitPrefixes = [
+    ...(constraints.includePaths ?? []),
+    ...(scopes ?? []),
+  ]
+    .map((s) => s.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, ""))
+    .filter((s) => s && s !== ".");
+
+  for (const prefix of explicitPrefixes) {
+    if (normPath === prefix) return false;
+    if (normPath.startsWith(`${prefix}/`)) {
+      const rest = normPath.slice(prefix.length + 1);
+      return rest.split("/").some((s) => s.startsWith("."));
+    }
+  }
+
+  if (!segments.slice(0, -1).some((s) => s.startsWith("."))) {
+    const globSpecs =
+      constraints.globConstraints && constraints.globConstraints.length > 0
+        ? constraints.globConstraints
+        : (constraints.globs ?? []).map((pattern) => ({ pattern }));
+    const hasExplicitDotGlob = globSpecs.some(
+      (g) => !g.pattern.startsWith("!") && g.pattern.replace(/^(?:\.\/|\/)+/, "").startsWith(".")
+    );
+    if (hasExplicitDotGlob) return false;
+  }
+
+  return true;
 }
 
 /**
@@ -151,6 +203,10 @@ export function matchesConstraints(
   let normPath = filePath.replace(/\\/g, "/");
   if (normPath.startsWith("./")) {
     normPath = normPath.slice(2);
+  }
+
+  if (constraints.excludeHidden && isHiddenPathExcluded(normPath, constraints)) {
+    return false;
   }
 
   // Check git status constraint

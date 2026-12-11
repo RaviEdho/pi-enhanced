@@ -21,6 +21,9 @@ export interface FindParams {
   limit?: number;
   offset?: number;
   cursor?: string;
+  excludeHidden?: boolean;
+  includeRoot?: boolean;
+  plainPaths?: boolean;
 }
 
 export interface GrepParams {
@@ -33,6 +36,8 @@ export interface GrepParams {
   globConstraints?: GlobConstraint[];
   ignoreCase?: boolean;
   literal?: boolean;
+  wordRegexp?: boolean;
+  lineRegexp?: boolean;
   context?: number;
   contextBefore?: number;
   contextAfter?: number;
@@ -43,6 +48,9 @@ export interface GrepParams {
   cursor?: string;
   outputMode?: GrepOutputMode;
   countTotalOnly?: boolean;
+  excludeHidden?: boolean;
+  includeZeroCountFiles?: boolean;
+  plainPaths?: boolean;
 }
 
 let loadedIndexer: typeof import("./indexer.js") | undefined;
@@ -141,7 +149,8 @@ export async function executeFind(params: FindParams, cwd: string): Promise<{ ou
   }
   const search = previous ? previous.options as FindParams : params;
   const patterns = findPatterns(search);
-  const queries = search.queries?.length ? search.queries : (patterns.length ? patterns : [""]).map(parseQueryConstraints);
+  const rawQueries = search.queries?.length ? search.queries : (patterns.length ? patterns : [""]).map(parseQueryConstraints);
+  const queries = search.excludeHidden ? rawQueries.map((q) => ({ ...q, excludeHidden: true })) : rawQueries;
   const type = search.type ?? "file";
   const depth = search.depth ?? 1;
   const minDepth = search.minDepth;
@@ -158,6 +167,8 @@ export async function executeFind(params: FindParams, cwd: string): Promise<{ ou
     maxDepth,
     limit,
     offset,
+    ...(search.excludeHidden ? { excludeHidden: true } : {}),
+    ...(search.includeRoot ? { includeRoot: true } : {}),
   };
 
   let items: FindResultItem[];
@@ -189,10 +200,10 @@ export async function executeFind(params: FindParams, cwd: string): Promise<{ ou
   }
 
   const nextCursor = items.length && offset + items.length < totalMatched
-    ? cursorStore.store("find", patterns.join(" | "), offset + items.length, { patterns, queries: search.queries, type, depth, minDepth, maxDepth, path: targetPath, paths: options.paths, limit }, cwd)
+    ? cursorStore.store("find", patterns.join(" | "), offset + items.length, { patterns, queries: search.queries, type, depth, minDepth, maxDepth, path: targetPath, paths: options.paths, limit, excludeHidden: search.excludeHidden, includeRoot: search.includeRoot, plainPaths: search.plainPaths }, cwd)
     : undefined;
   return {
-    output: formatFindOutput(items, totalMatched, nextCursor, type),
+    output: formatFindOutput(items, totalMatched, nextCursor, type, Boolean(search.plainPaths)),
     details: { totalMatched, count: items.length, ...(external ? { external: true } : {}) },
   };
 }
@@ -221,12 +232,17 @@ export async function executeGrep(
   let globConstraints = params.globConstraints ? [...params.globConstraints] : undefined;
   let ignoreCase = params.ignoreCase;
   let literal = params.literal;
+  let wordRegexp = params.wordRegexp;
+  let lineRegexp = params.lineRegexp;
   let context = params.context;
   let contextBefore = params.contextBefore;
   let contextAfter = params.contextAfter;
   let maxDepth = params.maxDepth;
   let maxPerFile = params.maxPerFile;
   let outputMode: GrepOutputMode = params.outputMode ?? "matches";
+  let excludeHidden = params.excludeHidden;
+  let includeZeroCountFiles = params.includeZeroCountFiles;
+  let plainPaths = params.plainPaths;
 
   if (params.cursor) {
     const stored = cursorStore.get(params.cursor);
@@ -249,12 +265,17 @@ export async function executeGrep(
     globConstraints = globConstraints ?? stored.options?.globConstraints;
     ignoreCase = ignoreCase ?? stored.options?.ignoreCase;
     literal = literal ?? stored.options?.literal;
+    wordRegexp = wordRegexp ?? stored.options?.wordRegexp;
+    lineRegexp = lineRegexp ?? stored.options?.lineRegexp;
     context = context ?? stored.options?.context;
     contextBefore = contextBefore ?? stored.options?.contextBefore;
     contextAfter = contextAfter ?? stored.options?.contextAfter;
     maxDepth = maxDepth ?? stored.options?.maxDepth;
     maxPerFile = maxPerFile ?? stored.options?.maxPerFile;
     outputMode = stored.options?.outputMode ?? outputMode;
+    excludeHidden = excludeHidden ?? stored.options?.excludeHidden;
+    includeZeroCountFiles = includeZeroCountFiles ?? stored.options?.includeZeroCountFiles;
+    plainPaths = plainPaths ?? stored.options?.plainPaths;
     if (params.limit === undefined && typeof stored.options?.limit === "number") {
       limit = stored.options.limit;
     }
@@ -293,6 +314,8 @@ export async function executeGrep(
     globConstraints,
     ignoreCase,
     literal,
+    wordRegexp,
+    lineRegexp,
     context,
     contextBefore,
     contextAfter,
@@ -300,6 +323,9 @@ export async function executeGrep(
     maxPerFile,
     limit,
     outputMode,
+    excludeHidden,
+    includeZeroCountFiles,
+    plainPaths,
   };
 
   let matches: SearchMatch[];
@@ -313,7 +339,7 @@ export async function executeGrep(
     if (isExternal) {
       ({ matches, totalMatched, fileCounts, totalFiles } = await externalMultiGrep(
         patterns!,
-        { path: targetPath, paths: targetPaths, glob, globs, globConstraints, ignoreCase, context, contextBefore, contextAfter, limit, offset, maxDepth, maxPerFile, outputMode },
+        { path: targetPath, paths: targetPaths, glob, globs, globConstraints, ignoreCase, context, contextBefore, contextAfter, limit, offset, maxDepth, maxPerFile, outputMode, excludeHidden },
         cwd
       ));
     } else {
@@ -333,12 +359,14 @@ export async function executeGrep(
         maxDepth,
         maxPerFile,
         outputMode,
+        excludeHidden,
+        includeZeroCountFiles,
       }));
     }
   } else if (isExternal) {
     ({ matches, totalMatched, fileCounts, totalFiles } = await externalGrep(
       pattern!,
-      { path: targetPath, paths: targetPaths, glob, globs, globConstraints, ignoreCase, literal, context, contextBefore, contextAfter, limit, offset, maxDepth, maxPerFile, outputMode },
+      { path: targetPath, paths: targetPaths, glob, globs, globConstraints, ignoreCase, literal, wordRegexp, lineRegexp, context, contextBefore, contextAfter, limit, offset, maxDepth, maxPerFile, outputMode, excludeHidden },
       cwd
     ));
   } else {
@@ -351,6 +379,8 @@ export async function executeGrep(
       globConstraints,
       ignoreCase,
       literal,
+      wordRegexp,
+      lineRegexp,
       context,
       contextBefore,
       contextAfter,
@@ -360,6 +390,8 @@ export async function executeGrep(
       maxPerFile,
       enableFuzzyFallback: outputMode === "matches" && !params.countTotalOnly,
       outputMode,
+      excludeHidden,
+      includeZeroCountFiles,
     }));
   }
 
@@ -371,11 +403,12 @@ export async function executeGrep(
   }
 
   if (params.countTotalOnly) {
+    const totalCount = includeZeroCountFiles && outputMode === "count" ? (totalFiles ?? fileCounts?.length ?? 0) : totalMatched;
     return {
-      output: String(totalMatched),
+      output: String(totalCount),
       details: {
-        totalMatched,
-        count: totalMatched,
+        totalMatched: totalCount,
+        count: totalCount,
         filesSearched,
         ...(isExternal ? { external: true } : {}),
         ...(isMulti ? { patterns } : {}),
@@ -410,7 +443,7 @@ export async function executeGrep(
 
   const output =
     outputMode === "files" || outputMode === "filesWithoutMatch"
-      ? formatGrepFilesOutput(matches, totalMatched, nextCursor, outputMode === "filesWithoutMatch")
+      ? formatGrepFilesOutput(matches, totalMatched, nextCursor, outputMode === "filesWithoutMatch", Boolean(plainPaths))
       : formatGrepOutput(matches, totalMatched, nextCursor, truncated);
 
   return {
@@ -429,6 +462,20 @@ export async function executeGrep(
 
 function isSpecialOrAbsolutePath(p: string): boolean {
   return p === "~" || p.startsWith("~/") || p.startsWith("!") || path.isAbsolute(p);
+}
+
+function hasAnchoredGlobs(parsed: ParsedSearchCommand): boolean {
+  if (parsed.type === "grep") {
+    const globs = parsed.globConstraints?.map((g) => g.pattern) ?? parsed.globs ?? (parsed.glob ? [parsed.glob] : []);
+    return globs.some((g) => (g.startsWith("!") ? g.slice(1) : g).includes("/"));
+  }
+  return Boolean(
+    parsed.queries?.some((q) =>
+      (q.globConstraints?.map((g) => g.pattern) ?? q.globs ?? []).some((g) =>
+        (g.startsWith("!") ? g.slice(1) : g).includes("/")
+      )
+    )
+  );
 }
 
 /**
@@ -451,7 +498,7 @@ export function resolveParsedSearchContext(
     const relFromBase = path.relative(baseCwd, resolvedCd).replace(/\\/g, "/");
     const insideBase = relFromBase === "" || (!relFromBase.startsWith("..") && !path.isAbsolute(relFromBase));
 
-    if (insideBase && relFromBase !== "") {
+    if (insideBase && relFromBase !== "" && !hasAnchoredGlobs(parsed)) {
       // Keep baseCwd to reuse the warm workspace index by rebasing relative paths.
       if (rawPaths.length === 0) {
         return { cwd: baseCwd, path: relFromBase };
@@ -499,6 +546,8 @@ export async function executeParsedSearch(
         globConstraints: parsed.globConstraints,
         ignoreCase: parsed.ignoreCase,
         literal: parsed.literal,
+        wordRegexp: parsed.wordRegexp,
+        lineRegexp: parsed.lineRegexp,
         context: parsed.context,
         contextBefore: parsed.contextBefore,
         contextAfter: parsed.contextAfter,
@@ -509,6 +558,9 @@ export async function executeParsedSearch(
         cursor: parsed.cursor,
         outputMode: parsed.outputMode,
         countTotalOnly: parsed.countTotalOnly,
+        excludeHidden: parsed.excludeHidden,
+        includeZeroCountFiles: parsed.includeZeroCountFiles,
+        plainPaths: true,
       },
       cwd
     );
@@ -528,6 +580,9 @@ export async function executeParsedSearch(
       limit: parsed.limit,
       offset: parsed.offset,
       cursor: parsed.cursor,
+      excludeHidden: parsed.excludeHidden,
+      includeRoot: parsed.includeRoot,
+      plainPaths: true,
     },
     cwd
   );
