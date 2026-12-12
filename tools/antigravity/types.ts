@@ -88,6 +88,8 @@ export interface SessionUpdate {
   currentModeId?: string;
   /** config_option_update */
   configOptions?: ConfigOption[];
+  /** plan update entries (ACP standard `plan` notification) */
+  entries?: Array<{ content?: string; title?: string; status?: string; priority?: string }>;
   /** tool_call / tool_call_update / session_info_update */
   toolCallId?: string;
   name?: string;
@@ -250,6 +252,13 @@ export interface AntigravityTaskOptions {
   signal?: AbortSignal;
 }
 
+export type AntigravityStepStatus = "pending" | "in_progress" | "done" | "skipped" | "failed";
+
+export interface AntigravityStep {
+  title: string;
+  status: AntigravityStepStatus;
+}
+
 export interface AntigravityProgress {
   /** Cumulative assistant text. */
   text: string;
@@ -257,6 +266,8 @@ export interface AntigravityProgress {
   thought: string;
   /** Completed tool calls, in order. */
   tools: ToolCallRecord[];
+  /** Latest checklist emitted via `update_steps` or ACP `plan`, if any. */
+  steps?: AntigravityStep[];
   /** Context window consumption, when reported. */
   context?: { used: number; size: number };
   /** Session title emitted via `session_info_update`, when reported. */

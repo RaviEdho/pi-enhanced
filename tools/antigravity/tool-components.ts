@@ -31,6 +31,7 @@ import {
 import { Spacer, Text, getCapabilities, hyperlink, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { formatAskUserResultText } from "../feedback/tools.js";
 import { activeTui, repaint } from "./live-ui.js";
+import { formatStepsLines, parseSteps } from "./steps-widget.js";
 import type { PermissionRequest, ToolCallRecord } from "./types.js";
 
 type Theme = ExtensionContext["ui"]["theme"];
@@ -53,6 +54,14 @@ function keyOf(call: ToolCallRecord, turnId?: string): string {
 export function isToolCallSettled(call: ToolCallRecord): boolean {
   const status = call.status?.toLowerCase() ?? "";
   return status.includes("complet") || status === "failed" || status === "cancelled";
+}
+
+/**
+ * True when `call` is a live `update_steps` progress update handled by the
+ * pinned checklist widget rather than emitted as a transcript tool box.
+ */
+export function isLiveChecklistCall(call: ToolCallRecord): boolean {
+  return call.name === "update_steps" && !call.error && call.status !== "failed";
 }
 
 function resultOf(call: ToolCallRecord) {
@@ -447,6 +456,15 @@ export function formatCallHeader(
     if (args.questions.length > 1) {
       inPathText = theme.fg("toolOutput", ` (+${args.questions.length - 1} more)`);
     }
+  } else if (call.name === "update_steps") {
+    const steps = parseSteps(args.steps ?? args);
+    if (steps) {
+      const done = steps.filter((step) => step.status === "done").length;
+      const active = steps.find((step) => step.status === "in_progress");
+      primary = active ? `${done}/${steps.length} · ${active.title}` : `${done}/${steps.length} steps`;
+    } else {
+      primary = call.title;
+    }
   } else if (query) {
     consumedKey = query.key;
     primary = query.value;
@@ -745,6 +763,17 @@ export function formatToolRecordResult(
   }
 
   const sections: string[] = [];
+  if (call.name === "update_steps") {
+    const steps = parseSteps(call.args?.steps ?? call.args);
+    if (steps) {
+      sections.push(
+        formatStepsLines(steps, {
+          maxStepRows: expanded ? steps.length : undefined,
+          theme,
+        }).join("\n")
+      );
+    }
+  }
   let rawOutput = call.output ? sanitizeToolText(call.output) : "";
   let outputClipped = false;
   if (options.maxOutputChars !== undefined && rawOutput.length > options.maxOutputChars) {

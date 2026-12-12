@@ -18,6 +18,7 @@ import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { AcpClient, AcpError, type AcpSpawnOptions } from "./acp-client.js";
 import { summarizeElicitationResponse } from "./elicitation.js";
 import { normalizeCommandOutput, normalizeSearchWebOutput } from "./normalize.js";
+import { parseSteps } from "./steps-widget.js";
 import type {
   AgyExecutionMode,
   AntigravityProgress,
@@ -590,6 +591,7 @@ export class Conversation {
         text: progress.text,
         thought: progress.thought,
         tools: progress.tools,
+        steps: progress.steps,
         context: progress.context,
         title: progress.title,
       });
@@ -622,6 +624,14 @@ export class Conversation {
             emit();
           }
           return;
+        case "plan": {
+          const steps = parseSteps(update.entries);
+          if (steps) {
+            progress.steps = steps;
+            emit();
+          }
+          return;
+        }
         case "agent_message_chunk":
           markToken();
           progress.text += textContent(update.content);
@@ -657,6 +667,10 @@ export class Conversation {
             toolIndex.set(update.toolCallId, entry);
           }
           progress.tools.push(entry);
+          if (entry.name === "update_steps") {
+            const steps = parseSteps(entry.args?.steps ?? entry.args);
+            if (steps) progress.steps = steps;
+          }
           emit();
           return;
         }
@@ -765,6 +779,10 @@ export class Conversation {
             };
           }
           if (target.startedAt !== undefined) target.durationMs = Date.now() - target.startedAt;
+          if (toolName === "update_steps") {
+            const steps = parseSteps((update.args ?? target.args)?.steps ?? update.args ?? target.args);
+            if (steps) progress.steps = steps;
+          }
           emit();
           return;
         }

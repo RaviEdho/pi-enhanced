@@ -16,6 +16,7 @@ import {
   formatCallHeader,
   formatToolRecordResult,
   hasRenderedToolCall,
+  isLiveChecklistCall,
   isToolCallSettled,
   renderToolEntry,
   styleLines,
@@ -239,9 +240,11 @@ export function registerPipeRenderer(pi: ExtensionAPI): void {
     }
     container.addChild(new Markdown(data.text.trim() || "(no response)", 1, 0, getMarkdownTheme()));
 
+    const renderedCandidates = (data.tools ?? []).filter((tool) => !isLiveChecklistCall(tool));
     const allToolsAlreadyRendered =
-      Boolean(data.tools?.length) &&
-      data.tools!.every((tool) => hasRenderedToolCall(tool, data.turnId));
+      renderedCandidates.length > 0
+        ? renderedCandidates.every((tool) => hasRenderedToolCall(tool, data.turnId))
+        : Boolean(data.tools?.length);
     if (expanded && !allToolsAlreadyRendered) {
       const extra = body(data, theme);
       if (extra.children.length > 0) {

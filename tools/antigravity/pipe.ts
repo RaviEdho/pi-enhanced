@@ -27,7 +27,8 @@ import {
   setExternalProviderTier,
   updateExternalContext,
 } from "../../ux/usage/external-stats.js";
-import { clearToolComponents, confirmToolPermission, isToolCallSettled, trackToolCall } from "./tool-components.js";
+import { clearToolComponents, confirmToolPermission, isLiveChecklistCall, isToolCallSettled, trackToolCall } from "./tool-components.js";
+import { clearStepsWidget, updateStepsWidget } from "./steps-widget.js";
 import { handleElicitationRequest } from "./elicitation.js";
 import { ensureTuiProbed, repaint, setUiContext } from "./live-ui.js";
 import {
@@ -74,7 +75,7 @@ import { promptPlanApproval } from "../../ux/plan/gate.js";
 import { PlanModeManager } from "../../ux/plan/manager.js";
 import { MANUAL_CONTINUE_PROMPT } from "../../ux/continue/prompt.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import type { AgyDetection, AgyExecutionMode, PromptUsage, ToolCallRecord } from "./types.js";
+import type { AgyDetection, AgyExecutionMode, AntigravityStep, PromptUsage, ToolCallRecord } from "./types.js";
 
 export const PIPE_ENTRY_TYPE = "antigravity-turn";
 export const PIPE_USER_ENTRY_TYPE = "antigravity-user";
@@ -475,6 +476,7 @@ function emitToolCalls(
 ): void {
   if (!ctx.hasUI) return;
   for (const call of calls) {
+    if (isLiveChecklistCall(call)) continue;
     const settled = isToolCallSettled(call);
     const key = toolKey(call);
 
@@ -590,6 +592,7 @@ async function runPipeTurn(
   let lastContextUsed: number | undefined;
   let lastContextSize: number | undefined;
   let lastForwardedTitle: string | undefined;
+  let lastRenderedSteps: AntigravityStep[] | undefined;
 
   const closeActiveThought = () => {
     if (!activeThoughtId) return;
@@ -832,14 +835,20 @@ async function runPipeTurn(
             }
           }
 
-          if (progress.tools.length > 0) {
-            const hasNewTool = progress.tools.some((call) => !emittedToolCalls.has(toolKey(call)));
+          if (progress.steps !== lastRenderedSteps) {
+            lastRenderedSteps = progress.steps;
+            updateStepsWidget(ctx, progress.steps);
+          }
+
+          const visibleTools = progress.tools.filter((call) => !isLiveChecklistCall(call));
+          if (visibleTools.length > 0) {
+            const hasNewTool = visibleTools.some((call) => !emittedToolCalls.has(toolKey(call)));
             if (hasNewTool) {
               closeActiveThought();
               closeActiveText();
               lastEmittedKind = "tool";
             }
-            emitToolCalls(pi, progress.tools, ctx, turnId);
+            emitToolCalls(pi, visibleTools, ctx, turnId);
           }
         }
       },
@@ -968,6 +977,7 @@ async function runPipeTurn(
     // `session_shutdown` handler), in which case the ctx is stale and every
     // access throws. The spinner is already disposed in that case.
     if (ctxIsLive(ctx)) {
+      clearStepsWidget(ctx);
       if (usingNativeWorking) hideBorderSpinner(ctx);
       else ctx.ui.setWidget(LOADER_KEY, undefined);
     } else {
@@ -1242,6 +1252,7 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     settledToolCalls = new Set<string>();
     setUiContext(ctx.ui);
     if (ctx.hasUI) {
+      clearStepsWidget(ctx);
       ensureTuiProbed(ctx);
       installIdlePipeEditorHooks(pi, ctx);
     }
@@ -1278,6 +1289,7 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     clearToolComponents();
     clearStreamBlocks();
     resetThinking();
+    clearStepsWidget(ctx);
     if (ctx.hasUI) repaint();
   });
 
