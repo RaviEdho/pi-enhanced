@@ -480,6 +480,7 @@ mechanisms distribute one user's usage across several entitlements, which §6(c)
 - Do not enable `--disable-telemetry` silently; if exposed, make it an explicit setting defaulting to off.
 - No fallback to the direct API when `agy` is missing or unauthenticated. Fail with "run `agy` and sign in."
 - Never log paths, token contents, or full `agy` stderr (it can contain identity material).
+- Never enable Antigravity (pipe mode, virtual models, subagent delegation, or `/usage` probing) inside multi-user Discord or WhatsApp gateway child processes (`PI_ENHANCED_DISCORD_GATEWAY_CHILD=1` / `PI_ENHANCED_WHATSAPP_GATEWAY_CHILD=1`), and exclude `google-antigravity/*` from gateway setup, pickers, `/model`, and startup/config validation — keeps §6(c) (no sharing individual entitlements across multiple users) enforced.
 - Apply the existing cold-cache rewrite warning in `ux/settings/`, since this adds a tool definition.
 
 ## 7. Authentication and detection

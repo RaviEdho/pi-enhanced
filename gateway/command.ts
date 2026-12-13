@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { refreshProviderCatalogs } from "../providers/refresh.js";
+import { isAgyModel } from "../tools/antigravity/catalog.js";
 import { getAvailablePickerModels } from "../ux/available-models.js";
 import { DiscordConfirmationDialog, type DiscordConfirmationDialogOptions } from "./confirm-dialog.js";
 import { defaultThinkingSetting } from "./default-thinking.js";
@@ -54,7 +55,14 @@ import {
 } from "./storage.js";
 
 const TOKEN_ENV_VAR = "PI_ENHANCED_DISCORD_BOT_TOKEN";
+const ANTIGRAVITY_GATEWAY_MODEL_ERROR =
+  "Antigravity models cannot be used in the Discord gateway (Google Antigravity Terms §6(c) prohibit sharing individual entitlements across users). Choose another model in /discord configure.";
 const onOff = (value: boolean) => value ? "on" : "off";
+
+function hasBlockedAntigravityModel(config: DiscordGatewayConfig): boolean {
+  const routerModel = config.channelReplies.routerModel;
+  return isAgyModel(config.model) || (typeof routerModel === "object" && isAgyModel(routerModel));
+}
 
 function openSetting(
   kind: "group" | "picker" | "input" | "action", id: string, label: string, currentValue: string,
@@ -247,6 +255,9 @@ async function configureBootService(ctx: ExtensionCommandContext, paths: Discord
   }
   const config = readDiscordGatewayConfig();
   if (!config) throw new Error("A valid gateway configuration is required.");
+  if (hasBlockedAntigravityModel(config)) {
+    throw new Error(ANTIGRAVITY_GATEWAY_MODEL_ERROR);
+  }
   if (!existsSync(config.cwd) || !statSync(config.cwd).isDirectory()) {
     throw new Error(`Configured workspace is unavailable: ${config.cwd}`);
   }
@@ -507,6 +518,14 @@ async function setupGateway(ctx: ExtensionCommandContext): Promise<void> {
     return;
   }
 
+  const inheritedModel = ctx.model && !isAgyModel(ctx.model)
+    ? { provider: ctx.model.provider, id: ctx.model.id }
+    : existing?.model && !isAgyModel(existing.model)
+      ? existing.model
+      : undefined;
+  const inheritedThinking = ctx.model && !isAgyModel(ctx.model) && ctx.thinkingLevel
+    ? ctx.thinkingLevel
+    : existing?.thinkingLevel;
   const config: DiscordGatewayConfig = {
     token,
     allowedUserIds,
@@ -516,8 +535,8 @@ async function setupGateway(ctx: ExtensionCommandContext): Promise<void> {
     ...(homeChannelId ? { homeChannelId } : {}),
     notifyConfigReloads: existing?.notifyConfigReloads ?? false,
     cwd,
-    ...(ctx.model ? { model: { provider: ctx.model.provider, id: ctx.model.id } } : existing?.model ? { model: existing.model } : {}),
-    ...(ctx.thinkingLevel ? { thinkingLevel: ctx.thinkingLevel } : existing?.thinkingLevel ? { thinkingLevel: existing.thinkingLevel } : {}),
+    ...(inheritedModel ? { model: inheritedModel } : {}),
+    ...(inheritedThinking ? { thinkingLevel: inheritedThinking } : {}),
     toolCallVerbosity: existing?.toolCallVerbosity ?? "full",
     toolCallVisibility: existing?.toolCallVisibility ?? { channels: false, threads: true, dms: true },
     tableRendering: existing?.tableRendering ?? { enabled: false, showTitleFooter: false, attachMarkdown: false },
@@ -683,6 +702,7 @@ async function configureDefaultModel(ctx: ExtensionCommandContext, config: Disco
   const refresh = refreshProviderCatalogs(ctx);
   const currentValue = config.model ? `${config.model.provider}/${config.model.id}` : "";
   const models = (await getAvailablePickerModels(ctx))
+    .filter((model) => !isAgyModel(model))
     .map((model) => ({ value: `${model.provider}/${model.id}`, model }))
     .sort((a, b) => a.value.localeCompare(b.value));
   const choices = [
@@ -833,6 +853,7 @@ async function configureRoutingModel(ctx: ExtensionCommandContext, config: Disco
   const routerModel = config.channelReplies.routerModel;
   const currentValue = typeof routerModel === "string" ? routerModel : routerModel ? `${routerModel.provider}/${routerModel.id}` : "";
   const models = (await getAvailablePickerModels(ctx))
+    .filter((model) => !isAgyModel(model))
     .map((model) => ({ value: `${model.provider}/${model.id}`, model }))
     .sort((a, b) => a.value.localeCompare(b.value));
   const choices = [
@@ -1017,6 +1038,10 @@ async function startGateway(ctx: ExtensionCommandContext, startReason: "start" |
   const config = readDiscordGatewayConfig();
   if (!config) {
     notify(ctx, "No Discord gateway configuration found. Run /discord setup first.", "error");
+    return;
+  }
+  if (hasBlockedAntigravityModel(config)) {
+    notify(ctx, ANTIGRAVITY_GATEWAY_MODEL_ERROR, "error");
     return;
   }
   if (!existsSync(config.cwd) || !statSync(config.cwd).isDirectory()) {

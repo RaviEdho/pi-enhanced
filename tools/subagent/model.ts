@@ -3,7 +3,7 @@ import { findAvailablePickerModel } from "../../ux/available-models.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { MODEL_SETTING_SESSION_VALUE } from "../../ux/settings/types.js";
 import { resolveSessionThinkingLevel } from "../../ux/thinking-levels.js";
-import { isAgyModel } from "../antigravity/catalog.js";
+import { isAgyModel, isAgyModelRef, isGatewayChildProcess } from "../antigravity/catalog.js";
 import { agyRequiresPermissionReview, readAgyPolicy } from "../antigravity/detect.js";
 import type { SubagentRunOptions } from "./types.js";
 
@@ -34,6 +34,12 @@ export async function resolveSubagentModelOptions(
   const configured = store.get("subagent.model");
   const thinking = store.get("subagent.thinkingLevel");
   const inheritModel = configured === MODEL_SETTING_SESSION_VALUE;
+  if (isGatewayChildProcess() && (!inheritModel ? isAgyModelRef(configured) : isAgyModel(ctx.model))) {
+    return {
+      error:
+        "Antigravity models cannot be used for subagents in Discord/WhatsApp gateway sessions (Google Antigravity Terms §6(c) prohibit sharing individual entitlements across users). Choose another 'subagent.model' in /settings-enhanced.",
+    };
+  }
   const model = inheritModel
     ? ctx.model
     : await findAvailablePickerModel(ctx, configured, signal).catch(() => undefined);

@@ -105,6 +105,10 @@ async function main() {
     await shutdown("failed", "Run /whatsapp setup to configure the gateway.");
     return;
   }
+  if (config.model?.provider === "google-antigravity") {
+    await shutdown("failed", "Antigravity models cannot be used in the WhatsApp gateway (ToS §6(c)). Choose another model in /whatsapp configure.");
+    return;
+  }
   config.cwd = validateWorkspaceDirectory(config.cwd);
   const piExecutable = process.env.PI_ENHANCED_WHATSAPP_PI_EXECUTABLE;
   const piArgs = JSON.parse(process.env.PI_ENHANCED_WHATSAPP_PI_ARGS || "[]");

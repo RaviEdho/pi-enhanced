@@ -25,6 +25,7 @@ import {
   isAntigravityUnconfiguredError,
 } from "./antigravity.js";
 import { getExternalProviderTier } from "./external-stats.js";
+import { isGatewayChildProcess } from "../../tools/antigravity/catalog.js";
 import { fetchCodexUsage } from "./codex.js";
 import { fetchCommandCodeUsage } from "./commandcode.js";
 import { fetchKenariUsage } from "./kenari.js";
@@ -508,8 +509,9 @@ export async function collectUsageReports(
   }
 
   // Antigravity runs through the local `agy` CLI rather than AccountStore.
+  // Skip inside Discord/WhatsApp gateway children (Antigravity is disabled there per ToS §6(c)).
   const isAntigravityActive = options?.currentProvider === AGY_USAGE_PROVIDER_ID;
-  const antigravityPromise = signal?.aborted ? undefined : (async (): Promise<ProviderUsageReport | undefined> => {
+  const antigravityPromise = signal?.aborted || isGatewayChildProcess() ? undefined : (async (): Promise<ProviderUsageReport | undefined> => {
     const quota = QuotaManager.getInstance();
     const hadCached = Boolean(quota.getReport(AGY_QUOTA_CACHE_KEY));
     const hasModelsCache = existsSync(join(homedir(), ".pi", "agent", "agy-models-cache.json"));

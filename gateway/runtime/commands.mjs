@@ -10,6 +10,11 @@ import { getThreadSessionKey } from "./threads.mjs";
 
 const UI_DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_MODEL_SESSION_KEY = "gateway:default-model-catalog";
+const BLOCKED_GATEWAY_PROVIDERS = new Set(["google-antigravity"]);
+
+function isAllowedGatewayModel(model) {
+  return Boolean(model && typeof model.provider === "string" && !BLOCKED_GATEWAY_PROVIDERS.has(model.provider));
+}
 
 function buildScheduleCommand() {
   return new SlashCommandBuilder().setName("schedule").setDescription("Manage scheduled reminders, Pi agent jobs, and shell commands in this conversation")
@@ -538,7 +543,9 @@ export function createCommandHandlers({ client, config, configPath, allowedUsers
           session.request("get_state"),
         ]);
         if (!modelsResponse.success || !stateResponse.success) throw new Error("Could not read model settings");
-        options = Array.isArray(modelsResponse.data?.models) ? modelsResponse.data.models : [];
+        options = Array.isArray(modelsResponse.data?.models)
+          ? modelsResponse.data.models.filter(isAllowedGatewayModel)
+          : [];
         state = stateResponse.data;
         if (options.length === 0) {
           await interaction.editReply("No models are currently available to this Pi session.");
@@ -631,6 +638,7 @@ export function createCommandHandlers({ client, config, configPath, allowedUsers
   }
 
   function saveDefaultModel(interaction, selected) {
+    if (!isAllowedGatewayModel(selected)) throw new Error("That model provider is not permitted in the Discord gateway");
     if (lifecycle.isStopping() || !isDefaultModelChannel(interaction)) throw new Error("Channel is no longer authorized");
     const latest = readGatewayConfig(configPath);
     if (latest.allowServerMessages === false ||
@@ -750,7 +758,7 @@ function buildModelAutocompleteChoices(models, query) {
   const seen = new Set();
   return models
     .map((model, index) => {
-      if (typeof model?.provider !== "string" || typeof model?.id !== "string") return undefined;
+      if (!isAllowedGatewayModel(model) || typeof model?.id !== "string") return undefined;
       const value = `${model.provider}/${model.id}`;
       if (value.length > 100 || seen.has(value)) return undefined;
       seen.add(value);

@@ -20,6 +20,7 @@ import {
   refreshModels,
   discoverAndCacheModels,
   catalogsEqual,
+  isGatewayChildProcess,
   AGY_PROVIDER_ID,
 } from "./catalog.js";
 import { detectAgy } from "./detect.js";
@@ -269,6 +270,11 @@ function handlePluginCommand(subcommand: string | undefined, ctx: ExtensionComma
 }
 
 export function registerAntigravity(pi: ExtensionAPI): void {
+  // Google Antigravity Additional Terms §6(c) prohibit sharing individual
+  // entitlements across multiple users. Never register Antigravity virtual
+  // models, pipe mode, or commands inside Discord/WhatsApp gateway children.
+  if (isGatewayChildProcess()) return;
+
   registerPipeRenderer(pi);
   registerPipeMode(pi);
 

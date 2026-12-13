@@ -12,6 +12,12 @@ import {
   readConversationSelection, saveWorkspace, validateForkSource, validateWorkspaceDirectory,
 } from "./workspace.mjs";
 
+const BLOCKED_GATEWAY_PROVIDERS = new Set(["google-antigravity"]);
+
+function isBlockedGatewayModel(model) {
+  return Boolean(model?.provider && BLOCKED_GATEWAY_PROVIDERS.has(model.provider));
+}
+
 /** One Pi child process and its newline-delimited RPC transport. */
 export class PiRpcSession {
   constructor(sessionDirectory, { config, piExecutable, piArgs, interactions, extensionRoot, client, configPath, seed, cwd, scheduled = false, scheduleTool, onWorkspaceChanged = () => {}, transport }) {
@@ -197,8 +203,12 @@ export class PiRpcSession {
         ] : []),
       ].join("\n"),
     ];
-    const selectedModel = model || (!sessionFile && !forkFrom ? this.config.model : undefined);
+    const rawModel = model || (!sessionFile && !forkFrom ? this.config.model : undefined);
+    const selectedModel = isBlockedGatewayModel(rawModel) ? undefined : rawModel;
     const selectedThinking = thinkingLevel ?? (!sessionFile && !forkFrom ? this.config.thinkingLevel : undefined);
+    if (isBlockedGatewayModel(rawModel)) {
+      log(`Ignored ${rawModel.provider}/${rawModel.id} in ${this.transportName} gateway session (disallowed by Antigravity ToS §6(c))`);
+    }
     if (selectedModel?.provider && selectedModel?.id) {
       sessionArgs.push("--model", `${selectedModel.provider}/${selectedModel.id}`);
     }
@@ -336,7 +346,8 @@ export class PiRpcSession {
     } catch {
       // Best-effort metadata lookup only.
     }
-    const model = sourceSelection?.model ?? workspaceSelection?.model ?? this.config.model;
+    const rawModel = sourceSelection?.model ?? workspaceSelection?.model ?? this.config.model;
+    const model = isBlockedGatewayModel(rawModel) ? undefined : rawModel;
     const thinkingLevel = sourceSelection?.thinkingLevel ?? workspaceSelection?.thinkingLevel ?? this.config.thinkingLevel;
     return model || thinkingLevel
       ? { ...(model ? { model } : {}), ...(thinkingLevel ? { thinkingLevel } : {}) }
@@ -346,7 +357,7 @@ export class PiRpcSession {
   /** Session replacement may restore the CLI defaults; keep the prior selection. */
   async restoreSelection(previous, state, operation = "workspace switch") {
     let switchedModel = false;
-    if (previous.model?.provider && previous.model?.id &&
+    if (previous.model?.provider && previous.model?.id && !isBlockedGatewayModel(previous.model) &&
         (state.model?.provider !== previous.model.provider || state.model?.id !== previous.model.id)) {
       try {
         const restored = await this.request("set_model", { provider: previous.model.provider, modelId: previous.model.id });
@@ -378,7 +389,7 @@ export class PiRpcSession {
   /** Retry only the explicitly configured default, never an arbitrary model. */
   async fallbackToDefault(failure) {
     const target = modelIdentity((this.turnConfig ?? this.config).model);
-    if (!target) return { reported: false, detail: "No explicit gateway default model is configured; no automatic switch was made." };
+    if (!target || isBlockedGatewayModel(target)) return { reported: false, detail: "No explicit gateway default model is configured; no automatic switch was made." };
     let reported = false;
     let confirmedChange;
     try {

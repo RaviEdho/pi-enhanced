@@ -9,7 +9,7 @@ import {
 import { Type } from "typebox";
 import { PlanModeManager } from "../../ux/plan/manager.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { clampEffort, isAgyModel, loadCachedModels } from "../antigravity/catalog.js";
+import { clampEffort, isAgyModel, isGatewayChildProcess, loadCachedModels } from "../antigravity/catalog.js";
 import { handleElicitationRequest } from "../antigravity/elicitation.js";
 import { runAntigravityTask } from "../antigravity/run.js";
 import { confirmToolPermission, isToolCallSettled } from "../antigravity/tool-components.js";
@@ -159,6 +159,11 @@ function formatAgyToolStep(call: ToolCallRecord): string {
  * headless fallback) so Antigravity keeps ownership of its tools and session.
  */
 async function runAntigravitySubagent(options: SubagentRunOptions): Promise<SubagentResult> {
+  if (isGatewayChildProcess()) {
+    throw new Error(
+      "Antigravity models cannot be used for subagents in Discord/WhatsApp gateway sessions (Google Antigravity Terms §6(c) prohibit sharing individual entitlements across users)."
+    );
+  }
   const settings = EnhancedSettingsStore.getInstance().getAll();
   const timeoutMs = options.timeoutMs ?? settings["subagent.timeoutMs"];
   const uiContext = options.uiContext;

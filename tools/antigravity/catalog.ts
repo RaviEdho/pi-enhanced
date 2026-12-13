@@ -201,6 +201,24 @@ export function isAgyModel(model: { provider?: string } | undefined): boolean {
   return model?.provider === AGY_PROVIDER_ID;
 }
 
+/** Whether a `<provider>/<id>` model ref string targets Antigravity. */
+export function isAgyModelRef(modelRef: string | undefined): boolean {
+  return typeof modelRef === "string" && modelRef.startsWith(`${AGY_PROVIDER_ID}/`);
+}
+
+/**
+ * Whether this Pi process is running as a child of a multi-user chat gateway
+ * (Discord or WhatsApp). Google Antigravity Additional Terms §6(c) prohibit
+ * sharing individual entitlements across multiple users, so Antigravity stays
+ * disabled inside gateway child processes.
+ */
+export function isGatewayChildProcess(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (
+    env.PI_ENHANCED_DISCORD_GATEWAY_CHILD === "1" ||
+    env.PI_ENHANCED_WHATSAPP_GATEWAY_CHILD === "1"
+  );
+}
+
 /**
  * Clamp a requested thinking level to one this model actually offers.
  *

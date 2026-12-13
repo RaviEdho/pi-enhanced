@@ -215,9 +215,12 @@ export function isValidChannelReplies(value) {
   return true;
 }
 
+const BLOCKED_GATEWAY_PROVIDERS = new Set(["google-antigravity"]);
+
 function isModelChoice(model) {
   return model && typeof model === "object" && !Array.isArray(model) &&
     typeof model.provider === "string" && Boolean(model.provider) &&
+    !BLOCKED_GATEWAY_PROVIDERS.has(model.provider) &&
     typeof model.id === "string" && Boolean(model.id);
 }
 

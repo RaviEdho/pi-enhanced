@@ -6,6 +6,7 @@
  * point: Pi may delegate a task to Antigravity, never use it as a model.
  */
 
+import { isGatewayChildProcess } from "./catalog.js";
 import { detectAgy } from "./detect.js";
 import { runTaskAcp } from "./acp-session.js";
 import { runTaskHeadless } from "./headless.js";
@@ -19,6 +20,14 @@ export interface RunTaskOutcome {
 
 /** Run one delegated task, choosing ACP when available. */
 export async function runAntigravityTask(options: AntigravityTaskOptions): Promise<RunTaskOutcome> {
+  if (isGatewayChildProcess()) {
+    const error =
+      "Antigravity is disabled in Discord/WhatsApp gateway sessions to comply with Google Antigravity Terms of Service §6(c) (no multi-user sharing of individual entitlements).";
+    return {
+      detection: { ok: false, command: process.env.PI_ANTIGRAVITY_AGY || "agy", supportsAcp: false, problems: [error], warnings: [] },
+      error,
+    };
+  }
   const detection = await detectAgy();
   if (!detection.ok) {
     return { detection, error: detection.problems.join(" ") };

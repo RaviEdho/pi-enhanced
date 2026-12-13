@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { DynamicBorder, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { refreshProviderCatalogs } from "../../providers/refresh.js";
+import { isAgyModel } from "../../tools/antigravity/catalog.js";
 import { getAvailablePickerModels } from "../../ux/available-models.js";
 import { defaultThinkingSetting } from "../default-thinking.js";
 import { withDiscordDialogSession } from "../dialog-session.js";
@@ -98,6 +99,11 @@ async function manage(ctx: ExtensionCommandContext, paths: Paths, action: string
   if (!existing || !await hasPairing(paths, readJson(paths.status) as DaemonStatus | undefined)) {
     throw new UserError("Run /whatsapp setup to pair first.");
   }
+  if (isAgyModel(existing.model)) {
+    throw new UserError(
+      "Antigravity models cannot be used in the WhatsApp gateway (Google Antigravity Terms §6(c) prohibit sharing individual entitlements across users). Choose another model in /whatsapp configure."
+    );
+  }
   if (action === "start" && readGatewayPid(paths.pid)) throw new UserError("The WhatsApp gateway is already running.");
   if (action === "restart") await stop(paths);
   await start(paths);
@@ -138,10 +144,18 @@ async function chooseConfig(ctx: ExtensionCommandContext, existing?: WhatsAppCon
   if (!allowedPhones) return undefined;
   const cwd = await resolveWorkspace(ctx, value.trim() || defaultWorkspace);
   if (!cwd) return undefined;
+  const inheritedModel = ctx.model && !isAgyModel(ctx.model)
+    ? { provider: ctx.model.provider, id: ctx.model.id }
+    : existing?.model && !isAgyModel(existing.model)
+      ? existing.model
+      : undefined;
+  const inheritedThinking = ctx.model && !isAgyModel(ctx.model) && ctx.thinkingLevel
+    ? ctx.thinkingLevel
+    : existing?.thinkingLevel;
   return {
     version: 1, cwd, allowedPhones,
-    ...(ctx.model ? { model: { provider: ctx.model.provider, id: ctx.model.id } } : existing?.model ? { model: existing.model } : {}),
-    ...(ctx.thinkingLevel ? { thinkingLevel: ctx.thinkingLevel } : existing?.thinkingLevel ? { thinkingLevel: existing.thinkingLevel } : {}),
+    ...(inheritedModel ? { model: inheritedModel } : {}),
+    ...(inheritedThinking ? { thinkingLevel: inheritedThinking } : {}),
     ...(existing?.dmSessions ? { dmSessions: existing.dmSessions } : {}),
   };
 }
@@ -181,6 +195,7 @@ async function showSettings(ctx: ExtensionCommandContext, paths: Paths) {
         async open() {
           const refresh = refreshProviderCatalogs(ctx);
           const models = (await getAvailablePickerModels(ctx))
+            .filter((model) => !isAgyModel(model))
             .map((model) => ({ value: `${model.provider}/${model.id}`, model }))
             .sort((a, b) => a.value.localeCompare(b.value));
           const choices = [{ value: "", label: "Pi default", description: "Use Pi's configured default at startup" },
