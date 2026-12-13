@@ -45,7 +45,7 @@ import {
   restorePipeQueuesToEditor,
   shiftPipeFollowUp,
 } from "./pipe-input.js";
-import { disposeInstalledSpinner, hideBorderSpinner, showBorderSpinner } from "./border-spinner.js";
+import { disposeInstalledSpinner, hideBorderSpinner, setBorderSpinnerMessage, showBorderSpinner } from "./border-spinner.js";
 import { flushThinking, setThinking, resetThinking } from "./thinking-block.js";
 import {
   clearStreamBlocks,
@@ -54,7 +54,7 @@ import {
   markStreamTextRendered,
   updateStreamSegment,
 } from "./stream-block.js";
-import { formatTurnSummary } from "../../ux/timer/index.js";
+import { formatTurnSummary, formatWorkingDuration } from "../../ux/timer/index.js";
 import { buildSummary } from "./entry-renderer.js";
 import {
   activeBinding,
@@ -561,6 +561,148 @@ interface RunPipeTurnOptions {
   showSpinner?: boolean;
 }
 
+interface PipeWorkingController {
+  initialMessage: string;
+  start: (usingBorder: boolean) => void;
+  bindLoader: (loader: PipeLoader) => void;
+  pauseForPrompt: <T>(fn: () => Promise<T>) => Promise<T>;
+  dispose: () => void;
+}
+
+/**
+ * Drives the live `"Working (1s)"` elapsed timer on Antigravity's spinner
+ * (border spinner or fallback widget) while `timer.showWorkingTelemetry` is
+ * enabled, pausing and excluding time spent waiting on interactive prompts.
+ */
+function createPipeWorkingController(
+  ctx: ExtensionContext,
+  startedAt: number,
+  fallbackMessage: string,
+  enableTimer: boolean
+): PipeWorkingController {
+  if (!enableTimer) {
+    return {
+      initialMessage: fallbackMessage,
+      start: () => {},
+      bindLoader: () => {},
+      pauseForPrompt: (fn) => fn(),
+      dispose: () => {},
+    };
+  }
+
+  const isTelemetryEnabled = (): boolean =>
+    EnhancedSettingsStore.getInstance().get("timer.showWorkingTelemetry");
+
+  let usingBorder = false;
+  let loader: PipeLoader | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let disposed = false;
+  let waitingCount = 0;
+  let waitingMs = 0;
+  let waitingSinceMs: number | undefined;
+  let lastMessage = "";
+
+  const computeMessage = (now = Date.now()): string => {
+    if (!isTelemetryEnabled()) return fallbackMessage;
+    if (waitingSinceMs !== undefined) return "Waiting for your response…";
+    const elapsedSeconds = Math.floor(Math.max(0, now - startedAt - waitingMs) / 1000);
+    return `Working (${formatWorkingDuration(elapsedSeconds)})`;
+  };
+
+  const applyMessage = (message: string) => {
+    if (disposed || message === lastMessage) return;
+    lastMessage = message;
+    if (usingBorder) {
+      setBorderSpinnerMessage(message);
+    } else {
+      loader?.setMessage(message);
+    }
+  };
+
+  const stopTimer = () => {
+    if (timer) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  };
+
+  const startTimer = () => {
+    if (disposed || !isTelemetryEnabled() || waitingSinceMs !== undefined) {
+      stopTimer();
+      applyMessage(computeMessage());
+      return;
+    }
+    applyMessage(computeMessage());
+    if (!timer) {
+      timer = setInterval(() => {
+        if (disposed || !state.running || !ctxIsLive(ctx)) {
+          stopTimer();
+          return;
+        }
+        applyMessage(computeMessage());
+      }, 250);
+      timer.unref?.();
+    }
+  };
+
+  const unsubscribeSettings = EnhancedSettingsStore.getInstance().onChange((_settings, changedKey) => {
+    if (changedKey !== "timer.showWorkingTelemetry" || disposed || !state.running || !ctxIsLive(ctx)) {
+      return;
+    }
+    if (isTelemetryEnabled()) {
+      if (waitingSinceMs !== undefined) {
+        applyMessage(computeMessage());
+      } else {
+        startTimer();
+      }
+    } else {
+      stopTimer();
+      applyMessage(computeMessage());
+    }
+  });
+
+  lastMessage = computeMessage(startedAt);
+
+  return {
+    initialMessage: lastMessage,
+    start: (border) => {
+      usingBorder = border;
+      startTimer();
+    },
+    bindLoader: (instance) => {
+      loader = instance;
+      if (lastMessage) instance.setMessage(lastMessage);
+    },
+    pauseForPrompt: async <T>(fn: () => Promise<T>): Promise<T> => {
+      if (waitingCount === 0) {
+        waitingSinceMs = Date.now();
+        stopTimer();
+        applyMessage(computeMessage());
+      }
+      waitingCount += 1;
+      try {
+        return await fn();
+      } finally {
+        waitingCount = Math.max(0, waitingCount - 1);
+        if (waitingCount === 0 && waitingSinceMs !== undefined) {
+          waitingMs += Math.max(0, Date.now() - waitingSinceMs);
+          waitingSinceMs = undefined;
+          if (!disposed && state.running && ctxIsLive(ctx)) {
+            startTimer();
+          }
+        }
+      }
+    },
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      stopTimer();
+      unsubscribeSettings();
+      loader = undefined;
+    },
+  };
+}
+
 async function runPipeTurn(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
@@ -575,6 +717,12 @@ async function runPipeTurn(
   const showSpinner = options.showSpinner !== false;
   const spinnerMessage = options.spinnerMessage ?? "Working";
   const startedAt = Date.now();
+  const workingStatus = createPipeWorkingController(
+    ctx,
+    startedAt,
+    spinnerMessage,
+    ctx.hasUI && showSpinner && options.spinnerMessage === undefined
+  );
   emittedToolCalls = new Set<string>();
   settledToolCalls = new Set<string>();
   const turnId = `${startedAt}-${Math.random().toString(36).slice(2, 8)}`;
@@ -716,14 +864,19 @@ async function runPipeTurn(
           rejectIfPipeBusy(ctx);
         },
       });
-    }, spinnerMessage);
+    }, workingStatus.initialMessage);
     if (!usingNativeWorking) {
       ctx.ui.setWidget(
         LOADER_KEY,
-        (tui, theme) => new PipeLoader(tui, theme, spinnerMessage, abortTurn),
+        (tui, theme) => {
+          const loader = new PipeLoader(tui, theme, workingStatus.initialMessage, abortTurn);
+          workingStatus.bindLoader(loader);
+          return loader;
+        },
         { placement: "aboveEditor" }
       );
     }
+    workingStatus.start(usingNativeWorking);
   }
 
   try {
@@ -852,8 +1005,10 @@ async function runPipeTurn(
           }
         }
       },
-      onPermission: (request) => confirmToolPermission(request, ctx, controller.signal),
-      onElicitation: (request) => handleElicitationRequest(request, ctx, controller.signal),
+      onPermission: (request) =>
+        workingStatus.pauseForPrompt(() => confirmToolPermission(request, ctx, controller.signal)),
+      onElicitation: (request) =>
+        workingStatus.pauseForPrompt(() => handleElicitationRequest(request, ctx, controller.signal)),
     });
 
     closeActiveThought();
@@ -971,6 +1126,7 @@ async function runPipeTurn(
     rehydrateExternalStats(ctx);
     if (ctx.hasUI) repaint();
   } finally {
+    workingStatus.dispose();
     state.running = false;
     state.controller = undefined;
     // The session may have been replaced while this turn ran (see the
