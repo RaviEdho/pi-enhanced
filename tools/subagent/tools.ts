@@ -91,7 +91,7 @@ export function createSubagentToolDefinition(): ToolDefinition<typeof SubagentPa
 
       // Determine execution mode (defaults to configured subagent.defaultMode unless explicitly set;
       // Antigravity 'request-review' policy forces foreground so interactive permission prompts can fire).
-      const { forceForeground } = resolveAgySubagentExecution(selection.options.model, ctx);
+      const { forceForeground } = resolveAgySubagentExecution(selection.options.model);
       const configuredMode = EnhancedSettingsStore.getInstance().get("subagent.defaultMode");
       const isBackground = forceForeground
         ? false

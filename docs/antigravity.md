@@ -607,10 +607,10 @@ matching catalog entry omit the dollar estimate; no per-token price is ever inve
 | Sandbox | `agy acp --sandbox` as an explicit opt-in setting. |
 | Non-interactive | Deny by default; no implicit allow rule injection. |
 
-**Pre-flight requirement:** on startup, read `~/.gemini/antigravity-cli/settings.json` and surface
-`toolPermission`, `agentMode`, and `allowNonWorkspaceAccess`. If `toolPermission` is `always-proceed`,
-report plainly that Antigravity tasks run without per-action approval and that Pi cannot intercept
-them. Never display a gate that `agy` will bypass.
+**Pre-flight requirement:** read `~/.gemini/antigravity-cli/settings.json` and surface
+`toolPermission`, `agentMode`, and `allowNonWorkspaceAccess` in `/antigravity` status. If
+`toolPermission` is `always-proceed`, report plainly there that Antigravity tasks run without
+per-action approval and that Pi cannot intercept them. Never display a gate that `agy` will bypass.
 
 Pi must not write to that settings file. It belongs to `agy`, and `agy acp` gives us no per-session
 override.

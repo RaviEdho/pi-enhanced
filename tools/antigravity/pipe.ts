@@ -158,13 +158,6 @@ const state: PipeState = {
   running: false,
 };
 
-/**
- * Whether the "approvals are bypassed by agy's policy" notice has been shown in
- * this session. It describes configuration, not an event, so it is reported
- * once rather than attached to every turn.
- */
-let bypassNotified = false;
-
 export function isPipeArmed(): boolean {
   return state.armed;
 }
@@ -893,16 +886,6 @@ async function runPipeTurn(
       return { aborted, error: turnError };
     }
 
-    if (!bypassNotified && detection.policy?.toolPermission === "always-proceed") {
-      bypassNotified = true;
-      const message =
-        "Antigravity: agy toolPermission is 'always-proceed', so Antigravity runs tools " +
-        "(including shell commands and file writes) without asking. Change \"toolPermission\" to " +
-        "\"request-review\" in ~/.gemini/antigravity-cli/settings.json to be prompted.";
-      if (ctx.hasUI) ctx.ui.notify(message, "warning");
-      else console.error(`[antigravity] ${message}`);
-    }
-
     const { conversation, error } = await ensureConversation(pi, ctx.model, ctx);
     if (!conversation) {
       turnError = error ?? "Could not start Antigravity conversation.";
@@ -1403,7 +1386,6 @@ export function registerPipeMode(pi: ExtensionAPI): void {
   pi.on("session_start", async (event, ctx) => {
     state.cwd = ctx.cwd;
     state.detection = undefined;
-    bypassNotified = false;
     emittedToolCalls = new Set<string>();
     settledToolCalls = new Set<string>();
     setUiContext(ctx.ui);
@@ -1467,7 +1449,6 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     state.armed = false;
     state.running = false;
     clearPipeQueues();
-    bypassNotified = false;
     emittedToolCalls = new Set<string>();
     settledToolCalls = new Set<string>();
     setUiContext(undefined);
