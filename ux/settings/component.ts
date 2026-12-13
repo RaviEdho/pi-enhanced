@@ -2,8 +2,11 @@ import type { Model, Api } from "@earendil-works/pi-ai";
 import type { ExtensionCommandContext, KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import { DynamicBorder, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import {
+  fuzzyFilter,
   matchesKey,
   stripTerminalSequences,
+  truncateToWidth,
+  visibleWidth,
   getKeybindings,
   Input,
   SettingsList,
@@ -12,6 +15,7 @@ import {
   type Component,
   type SelectItem,
   type SettingItem,
+  type SettingsListTheme,
   type TUI,
   type TuiMouseEvent,
   type TuiMouseEventResult,
@@ -75,7 +79,7 @@ const SUBAGENT_CHILD_KEYS = [
 
 type SubagentChildKey = (typeof SUBAGENT_CHILD_KEYS)[number];
 
-const SUBAGENT_DORMANT_SUFFIX = " (Dormant: requires Subagent Tools to be enabled)";
+const SUBAGENT_DORMANT_SUFFIX = " (Dormant: takes effect when Subagent Tools is enabled)";
 
 const WEB_CHILD_KEYS = [
   "web.searchOrder",
@@ -84,7 +88,7 @@ const WEB_CHILD_KEYS = [
 
 type WebChildKey = (typeof WEB_CHILD_KEYS)[number];
 
-const WEB_DORMANT_SUFFIX = " (Dormant: requires Web Access Tools to be enabled)";
+const WEB_DORMANT_SUFFIX = " (Dormant: takes effect when Web Access Tools is enabled)";
 
 const ACCORDION_PARENT_KEYS = ["web.enabled", "subagent.enabled"] as const satisfies readonly EnhancedSettingKey[];
 
@@ -105,18 +109,15 @@ function isAccordionParentKey(key: string | undefined): key is AccordionParentKe
   return key !== undefined && (ACCORDION_PARENT_KEYS as readonly string[]).includes(key);
 }
 
-function isSubagentChildKey(key: string | undefined): key is SubagentChildKey {
-  return key !== undefined && (SUBAGENT_CHILD_KEYS as readonly string[]).includes(key);
-}
-
-function isWebChildKey(key: string | undefined): key is WebChildKey {
-  return key !== undefined && (WEB_CHILD_KEYS as readonly string[]).includes(key);
-}
-
 function getAccordionParentKey(id: string | undefined): AccordionParentKey | undefined {
   if (id === undefined) return undefined;
   return (Object.entries(ACCORDION_CHILD_KEYS_BY_PARENT) as [AccordionParentKey, readonly AccordionChildKey[]][])
     .find(([, childKeys]) => (childKeys as readonly string[]).includes(id))?.[0];
+}
+
+function getNestedChildLabel(key: AccordionChildKey): string {
+  const baseLabel = SETTING_DEFINITIONS[key].label;
+  return `  ${baseLabel.replace(/^(Web|Subagent) /, "")}`;
 }
 
 interface CacheWarningState {
@@ -141,6 +142,7 @@ export class EnhancedSettingsComponent implements Component {
   private ctx?: ExtensionCommandContext;
   private store: EnhancedSettingsStore;
   private settingsList: SettingsList;
+  private listTheme: SettingsListTheme;
   private items: SettingItem[];
   private allItems: SettingItem[] = [];
   private cacheWarning?: CacheWarningState;
@@ -151,6 +153,8 @@ export class EnhancedSettingsComponent implements Component {
     "web.enabled": false,
     "subagent.enabled": false,
   };
+  private isSearching = false;
+  private mouseChevronPressId?: AccordionParentKey;
   private numericInput?: Input;
   private orderEditor?: OrderEditorComponent;
   private bodyIdentity?: string;
@@ -220,8 +224,6 @@ export class EnhancedSettingsComponent implements Component {
       let options = [...def.options];
       let description = def.description;
       let submenu: SettingItem["submenu"];
-      // Order settings edit a permutation; dormant ones can't open the editor.
-      const orderDormant = isOrderSetting(def.key) && !webActive;
 
       if (isModelSetting(def.key)) {
         options = [];
@@ -313,41 +315,29 @@ export class EnhancedSettingsComponent implements Component {
       } else if (isOrderSetting(def.key)) {
         const key = def.key;
         options = [];
-        if (!orderDormant) {
-          submenu = (currentValue, done) => {
-            // Re-read the store so reopening the editor always shows the
-            // latest order, even if the row was updated elsewhere.
-            const live = this.store.get(key);
-            const order = resolveOrderSetting(key, live);
-            const editor = new OrderEditorComponent(this.tui, this.theme, {
-              title: def.label,
-              ids: order,
-              labels: orderLabelsFor(key),
-              onDone: (value) => {
-                this.orderEditor = undefined;
-                done(value);
-              },
-            });
-            editor.focused = this.hasFocus;
-            this.orderEditor = editor;
-            return editor;
-          };
-        }
-      } else if (isSubagentChildKey(def.key) && !subagentActive) {
-        description = def.description + SUBAGENT_DORMANT_SUFFIX;
-      } else if (isWebChildKey(def.key) && !webActive) {
-        description = def.description + WEB_DORMANT_SUFFIX;
+        submenu = (currentValue, done) => {
+          // Re-read the store so reopening the editor always shows the
+          // latest order, even if the row was updated elsewhere.
+          const live = this.store.get(key);
+          const order = resolveOrderSetting(key, live);
+          const editor = new OrderEditorComponent(this.tui, this.theme, {
+            title: def.label,
+            ids: order,
+            labels: orderLabelsFor(key),
+            onDone: (value) => {
+              this.orderEditor = undefined;
+              done(value);
+            },
+          });
+          editor.focused = this.hasFocus;
+          this.orderEditor = editor;
+          return editor;
+        };
       }
 
       return {
         id: def.key,
-        label: isAccordionParentKey(def.key)
-          ? `${def.label} ▸`
-          : isWebChildKey(def.key)
-            ? `  ${def.label.replace(/^Web /, "")}`
-            : isSubagentChildKey(def.key)
-              ? `  ${def.label}`
-              : def.label,
+        label: def.label,
         description,
         currentValue,
         values: options,
@@ -355,15 +345,16 @@ export class EnhancedSettingsComponent implements Component {
       };
     });
     this.items = [...this.allItems];
+    this.syncAccordionItemPresentation();
     this.refreshVisibleItems();
 
     const maxVisible = this.maxVisibleRows();
-    const listTheme = getSettingsListTheme();
+    this.listTheme = getSettingsListTheme();
 
     this.settingsList = new SettingsList(
       this.items,
       maxVisible,
-      listTheme,
+      this.listTheme,
       (id: string, newValue: string) => {
         this.handleSettingChange(id, newValue);
       },
@@ -372,6 +363,9 @@ export class EnhancedSettingsComponent implements Component {
       },
       { enableSearch: true } // Native search filter enabled
     );
+    (this.settingsList as any).applyFilter = (query: string) => {
+      this.applySearchFilter(query);
+    };
   }
 
   public get focused(): boolean {
@@ -426,25 +420,45 @@ export class EnhancedSettingsComponent implements Component {
     }
 
     const border = new DynamicBorder().render(width);
+    const anyList = this.settingsList as any;
+    const isSubmenuOpen = Boolean(anyList.submenuComponent);
     if (this.modelMenu) this.modelMenu.focused = this.hasFocus;
-    else (this.settingsList as any).searchInput.focused = this.hasFocus;
-    const listLines = this.settingsList.render(width).map((line) => {
-      if (this.modelMenu) return line;
-      const clean = stripTerminalSequences(line);
-      if (!this.isSubagentCurrentlyEnabled() && this.isSubagentChildLine(clean)) {
-        return this.theme.fg("dim", clean);
+    else anyList.searchInput.focused = this.hasFocus;
+    const listLines = [...this.settingsList.render(width)];
+    if (!isSubmenuOpen) {
+      const displayItems: SettingItem[] = anyList.getDisplayItems ? anyList.getDisplayItems() : this.items;
+      if (displayItems.length > 0) {
+        const rowOffset = anyList.searchEnabled ? 2 : 0;
+        const { startIndex, endIndex } = anyList.getVisibleRange(displayItems);
+        const cursorText = stripTerminalSequences(this.listTheme.cursor);
+        for (let i = startIndex; i < endIndex; i++) {
+          const item = displayItems[i];
+          if (!item) continue;
+          const parentKey = getAccordionParentKey(item.id);
+          const isDimmed =
+            (parentKey !== undefined && !this.isParentCurrentlyEnabled(parentKey)) ||
+            (this.compactionDisabledByExternal && item.id === "compaction.thresholdPercent");
+          if (!isDimmed) continue;
+          const lineIdx = rowOffset + (i - startIndex);
+          const rawLine = listLines[lineIdx];
+          if (rawLine === undefined) continue;
+          const clean = stripTerminalSequences(rawLine);
+          if (i === anyList.selectedIndex && cursorText.length > 0 && clean.startsWith(cursorText)) {
+            listLines[lineIdx] = this.listTheme.cursor + this.theme.fg("dim", clean.slice(cursorText.length));
+          } else {
+            listLines[lineIdx] = this.theme.fg("dim", clean);
+          }
+        }
+        const selectedItem = displayItems[anyList.selectedIndex];
+        if (!this.isSearching && isAccordionParentKey(selectedItem?.id) && listLines.length > 0) {
+          const expanded = this.accordionExpanded[selectedItem.id];
+          const hint = expanded
+            ? "  Type to search · Enter/Space toggle · ← collapse · Esc cancel"
+            : "  Type to search · Enter/Space toggle · → expand · Esc cancel";
+          listLines[listLines.length - 1] = truncateToWidth(this.listTheme.hint(hint), width);
+        }
       }
-      if (!this.isWebCurrentlyEnabled() && this.isWebChildLine(clean)) {
-        return this.theme.fg("dim", clean);
-      }
-      if (
-        this.compactionDisabledByExternal &&
-        clean.includes(SETTING_DEFINITIONS["compaction.thresholdPercent"].label)
-      ) {
-        return this.theme.fg("dim", clean);
-      }
-      return line;
-    });
+    }
     // Keep native list, descriptions, search, and submenu rows intact. In
     // particular, do not move descriptions above the list or pad pages.
     const header = [...border,
@@ -536,7 +550,6 @@ export class EnhancedSettingsComponent implements Component {
     if (data === "\t" || data === "\x09") {
       if (displayItems.length > 0) {
         anyList.selectedIndex = (anyList.selectedIndex + 1) % displayItems.length;
-        this.skipUnselectableItems("down");
         this.tui.requestRender();
         return true;
       }
@@ -547,58 +560,34 @@ export class EnhancedSettingsComponent implements Component {
       if (displayItems.length > 0) {
         anyList.selectedIndex =
           (anyList.selectedIndex - 1 + displayItems.length) % displayItems.length;
-        this.skipUnselectableItems("up");
         this.tui.requestRender();
         return true;
       }
     }
 
-    // Accordion first so parents' Left/Right expand/collapse instead of
-    // toggling; only later arrows cycle values.
-    if (data === "\x1b[D" || data === "\x1b[C") {
-      const arrowItem = displayItems[anyList.selectedIndex];
-      if (isAccordionParentKey(arrowItem?.id) && searchVal.length === 0) {
-        this.setAccordionExpanded(arrowItem.id, data === "\x1b[C");
-        this.tui.requestRender();
-        return true;
-      }
-    }
-
-    // Left Arrow (\x1b[D): Cycle value backward when not typing inside search query
-    if (data === "\x1b[D" && searchVal.length === 0) {
+    // Left/Right Arrows when not typing inside search query:
+    // - Accordion parents expand (Right) / collapse (Left)
+    // - Multi-value rows cycle values
+    const isLeft = matchesKey(data, "left") || data === "\x1b[D";
+    const isRight = matchesKey(data, "right") || data === "\x1b[C";
+    if ((isLeft || isRight) && searchVal.length === 0) {
       const currentItem = displayItems[anyList.selectedIndex];
-      if (this.isAccordionChildId(currentItem?.id) && !this.isParentCurrentlyEnabled(getAccordionParentKey(currentItem.id)!)) {
+      if (isAccordionParentKey(currentItem?.id)) {
+        this.setAccordionExpanded(currentItem.id, isRight);
         return true;
       }
-      if (isAccordionParentKey(currentItem?.id)) return true;
       if (currentItem && currentItem.values && currentItem.values.length > 1) {
         const curIdx = currentItem.values.indexOf(currentItem.currentValue);
-        const prevIdx =
-          (curIdx - 1 + currentItem.values.length) % currentItem.values.length;
-        const newVal = currentItem.values[prevIdx];
-        currentItem.currentValue = newVal;
-        this.handleSettingChange(currentItem.id, newVal);
-        this.tui.requestRender();
-        return true;
-      }
-    }
-
-    // Right Arrow (\x1b[C): Cycle value forward when not typing inside search query
-    if (data === "\x1b[C" && searchVal.length === 0) {
-      const currentItem = displayItems[anyList.selectedIndex];
-      if (this.isAccordionChildId(currentItem?.id) && !this.isParentCurrentlyEnabled(getAccordionParentKey(currentItem.id)!)) {
-        return true;
-      }
-      if (isAccordionParentKey(currentItem?.id)) return true;
-      if (currentItem && currentItem.values && currentItem.values.length > 1) {
-        const curIdx = currentItem.values.indexOf(currentItem.currentValue);
-        const nextIdx = (curIdx + 1) % currentItem.values.length;
+        const nextIdx = isLeft
+          ? (curIdx - 1 + currentItem.values.length) % currentItem.values.length
+          : (curIdx + 1) % currentItem.values.length;
         const newVal = currentItem.values[nextIdx];
         currentItem.currentValue = newVal;
         this.handleSettingChange(currentItem.id, newVal);
         this.tui.requestRender();
         return true;
       }
+      return true;
     }
 
     // Home (\x1b[H or \x1b[1~): Jump to first item (when search input is empty)
@@ -615,35 +604,8 @@ export class EnhancedSettingsComponent implements Component {
       return true;
     }
 
-    const anyListNow = this.settingsList as any;
-    const selectedId = anyListNow.getDisplayItems?.()?.[anyListNow.selectedIndex]?.id as string | undefined;
-    if (this.isAccordionToggleArrow(data, selectedId, searchVal) && isAccordionParentKey(selectedId)) {
-      this.setAccordionExpanded(selectedId, data === "\x1b[C");
-      this.tui.requestRender();
-      return true;
-    }
-    const dormantSelected =
-      this.isAccordionChildId(selectedId) && !this.isParentCurrentlyEnabled(getAccordionParentKey(selectedId)!);
-
     // Delegate to native SettingsList (handles text typing, arrow navigation, Enter/Space)
-    const isMovingUp = matchesKey(data, "up") || data === "k" || data === "\x1b[A";
-    const isMovingDown = matchesKey(data, "down") || data === "j" || data === "\x1b[B";
-    const childSnapshots = dormantSelected ? this.snapshotAccordionChildren() : undefined;
-
     this.settingsList.handleInput?.(data);
-    if (childSnapshots) {
-      this.restoreDormantAccordionChildren(childSnapshots);
-      if (anyListNow.submenuComponent) {
-        (anyListNow.submenuComponent as any).handleInput?.("\x1b");
-      }
-    }
-
-    if (isMovingUp) {
-      this.skipUnselectableItems("up");
-    } else if (isMovingDown) {
-      this.skipUnselectableItems("down");
-    }
-
     this.tui.requestRender();
     return true;
   }
@@ -653,16 +615,46 @@ export class EnhancedSettingsComponent implements Component {
     const offset = this.listStart;
     if (event.y < offset) return undefined;
     const adjustedEvent: TuiMouseEvent = { ...event, y: event.y - offset, height: Math.max(0, event.height - offset - 1) };
-    const childSnapshots =
-      !this.isParentCurrentlyEnabled("web.enabled") ||
-      !this.isParentCurrentlyEnabled("subagent.enabled")
-        ? this.snapshotAccordionChildren()
-        : undefined;
+    const anyList = this.settingsList as any;
+    if (
+      !anyList.submenuComponent &&
+      !this.isSearching &&
+      event.button === "left" &&
+      (event.type === "press" || event.type === "click")
+    ) {
+      const displayItems: SettingItem[] = anyList.getDisplayItems ? anyList.getDisplayItems() : this.items;
+      const rowOffset = anyList.searchEnabled ? 2 : 0;
+      const { startIndex, endIndex } = anyList.getVisibleRange(displayItems);
+      const itemIndex = startIndex + adjustedEvent.y - rowOffset;
+      if (itemIndex >= startIndex && itemIndex < endIndex) {
+        const item = displayItems[itemIndex];
+        if (isAccordionParentKey(item?.id)) {
+          const prefixWidth = visibleWidth(this.listTheme.cursor);
+          const chevronX = prefixWidth + visibleWidth(item.label) - 1;
+          const onChevron = adjustedEvent.x >= chevronX - 1 && adjustedEvent.x <= chevronX + 1;
+          if (event.type === "press") {
+            if (onChevron) {
+              this.mouseChevronPressId = item.id;
+              anyList.selectedIndex = itemIndex;
+              this.tui.requestRender();
+              return { handled: true, focus: true };
+            }
+            this.mouseChevronPressId = undefined;
+          } else if (event.type === "click" && this.mouseChevronPressId === item.id) {
+            this.mouseChevronPressId = undefined;
+            anyList.selectedIndex = itemIndex;
+            this.setAccordionExpanded(item.id, !this.accordionExpanded[item.id]);
+            return { handled: true };
+          }
+        } else if (event.type === "press") {
+          this.mouseChevronPressId = undefined;
+        }
+      } else if (event.type === "press") {
+        this.mouseChevronPressId = undefined;
+      }
+    }
     const result = this.settingsList.handleMouse?.(adjustedEvent);
-    if (childSnapshots) this.restoreDormantAccordionChildren(childSnapshots);
     if (result) {
-      const direction = event.type === "wheel" && (event.wheelDelta ?? 0) < 0 ? "up" : "down";
-      this.skipUnselectableItems(direction);
       this.tui.requestRender();
       return result;
     }
@@ -680,43 +672,92 @@ export class EnhancedSettingsComponent implements Component {
     }
   }
 
-  private isWebCurrentlyEnabled(): boolean {
-    return this.getAccordionParentEnabledValue("web.enabled");
-  }
-
   private isParentCurrentlyEnabled(parentKey: AccordionParentKey): boolean {
-    return this.getAccordionParentEnabledValue(parentKey);
+    const parentItem = this.allItems.find((i) => i.id === parentKey);
+    if (parentItem) return parentItem.currentValue.startsWith("enabled");
+    if (parentKey === "web.enabled") return isWebActive();
+    return isSubagentActive();
   }
 
-  private isSubagentCurrentlyEnabled(): boolean {
-    return this.getSubagentEnabledValue();
+  private syncAccordionItemPresentation(): void {
+    for (const item of this.allItems) {
+      const id = item.id as EnhancedSettingKey;
+      const def = SETTING_DEFINITIONS[id];
+      if (isAccordionParentKey(id)) {
+        const expanded = this.accordionExpanded[id];
+        const childCount = ACCORDION_CHILD_KEYS_BY_PARENT[id].length;
+        item.label = `${def.label} ${expanded ? "▾" : "▸"}`;
+        item.currentValue = item.currentValue.startsWith("enabled") ? "enabled" : "disabled";
+        item.description = this.isSearching
+          ? def.description
+          : expanded
+            ? `${def.description} (← collapse ${childCount} settings · Enter/Space toggle)`
+            : `${def.description} (→ expand ${childCount} settings · Enter/Space toggle)`;
+      } else {
+        const parentKey = getAccordionParentKey(id);
+        if (parentKey) {
+          const childKey = id as AccordionChildKey;
+          item.label = this.isSearching ? def.label : getNestedChildLabel(childKey);
+          item.description = this.isParentCurrentlyEnabled(parentKey)
+            ? def.description
+            : def.description + ACCORDION_DORMANT_SUFFIX_BY_PARENT[parentKey];
+        }
+      }
+    }
   }
 
-  private isWebChildId(id: string | undefined): id is WebChildKey {
-    return isWebChildKey(id);
-  }
-
-  private isSubagentChildId(id: string | undefined): id is SubagentChildKey {
-    return isSubagentChildKey(id);
-  }
-
-  private isAccordionChildId(id: string | undefined): id is AccordionChildKey {
-    return getAccordionParentKey(id) !== undefined;
-  }
-
-  private refreshVisibleItems(): void {
-    const visible = this.allItems.filter((item) => {
+  private getVisibleBrowseItems(): SettingItem[] {
+    return this.allItems.filter((item) => {
       const parent = getAccordionParentKey(item.id);
       return !parent || this.accordionExpanded[parent];
     });
+  }
+
+  private applySearchFilter(query: string): void {
     const settingsList = this.settingsList as any;
+    const trimmed = query.trim();
+    this.isSearching = trimmed.length > 0;
+    this.syncAccordionItemPresentation();
+    if (this.isSearching) {
+      const matched = fuzzyFilter(this.allItems, query, (item) => {
+        const def = SETTING_DEFINITIONS[item.id as EnhancedSettingKey];
+        return def ? def.label : item.label;
+      });
+      settingsList.items = this.allItems;
+      settingsList.filteredItems = matched;
+      settingsList.selectedIndex = 0;
+      this.items = matched;
+    } else {
+      const visible = this.getVisibleBrowseItems();
+      settingsList.items = visible;
+      settingsList.filteredItems = visible;
+      settingsList.selectedIndex = 0;
+      this.items = visible;
+    }
+    this.settingsList.invalidate();
+  }
+
+  private refreshVisibleItems(): void {
+    const settingsList = this.settingsList as any;
+    const selectedId = settingsList?.getDisplayItems?.()?.[settingsList.selectedIndex]?.id as string | undefined;
+    this.syncAccordionItemPresentation();
+    if (this.isSearching) {
+      if (settingsList) {
+        settingsList.items = this.allItems;
+      }
+      return;
+    }
+    const visible = this.getVisibleBrowseItems();
     if (settingsList) {
       settingsList.items = visible;
-      const query = settingsList.searchInput?.getValue?.() ?? "";
-      if (settingsList.searchEnabled) {
-        settingsList.filteredItems = query ? settingsList.filteredItems.filter((item: SettingItem) => visible.includes(item)) : visible;
-      } else {
-        settingsList.filteredItems = visible;
+      settingsList.filteredItems = visible;
+      if (selectedId) {
+        const nextIdx = visible.findIndex((item) => item.id === selectedId);
+        if (nextIdx !== -1) {
+          settingsList.selectedIndex = nextIdx;
+        } else if (settingsList.selectedIndex >= visible.length) {
+          settingsList.selectedIndex = Math.max(0, visible.length - 1);
+        }
       }
     }
     this.items = visible;
@@ -725,108 +766,14 @@ export class EnhancedSettingsComponent implements Component {
   private setAccordionExpanded(parentKey: AccordionParentKey, expanded: boolean): void {
     if (this.accordionExpanded[parentKey] === expanded) return;
     this.accordionExpanded[parentKey] = expanded;
-    const parentItem = this.allItems.find((item) => item.id === parentKey);
-    if (parentItem) {
-      const definition = SETTING_DEFINITIONS[parentKey];
-      const baseLabel = definition.label;
-      parentItem.label = `${baseLabel} ${expanded ? "▾" : "▸"}`;
-      parentItem.currentValue = parentItem.currentValue.startsWith("enabled") ? "enabled" : "disabled";
-      parentItem.description = expanded
-        ? `${definition.description} (expanded: use Left/Right to expand or collapse)`
-        : definition.description;
-    }
     this.refreshVisibleItems();
     this.settingsList.invalidate();
     this.tui.requestRender();
   }
 
-  private isAccordionToggleArrow(data: string, id: string | undefined, searchValue: string): boolean {
-    return isAccordionParentKey(id) && searchValue.length === 0 && (data === "\x1b[D" || data === "\x1b[C");
-  }
-
-  private getAccordionParentEnabledValue(parentKey: AccordionParentKey): boolean {
-    const parentItem = this.allItems.find((i) => i.id === parentKey);
-    if (parentItem) return parentItem.currentValue.startsWith("enabled");
-    if (parentKey === "web.enabled") return isWebActive();
-    return isSubagentActive();
-  }
-
-  private getSubagentEnabledValue(): boolean {
-    return this.getAccordionParentEnabledValue("subagent.enabled");
-  }
-
-  /**
-   * SettingsList cycles/submenus before our guard runs. Revert dormant
-   * accordion children so clicks/Enter cannot even preview a change.
-   */
-  private restoreDormantAccordionChildren(snapshots?: Map<string, string>): boolean {
-    let restored = false;
-    for (const item of this.allItems) {
-      if (!this.isAccordionChildId(item.id)) continue;
-      if (snapshots?.has(item.id)) {
-        const saved = snapshots.get(item.id)!;
-        if (item.currentValue !== saved) {
-          item.currentValue = saved;
-          restored = true;
-        }
-      }
-    }
-    if (restored) this.settingsList.invalidate();
-    return restored;
-  }
-
-  private snapshotAccordionChildren(): Map<string, string> {
-    return new Map(this.allItems.filter((i) => this.isAccordionChildId(i.id)).map((i) => [i.id, i.currentValue]));
-  }
-
-  private isAccordionChildLine(cleanLine: string): boolean {
-    return (Object.values(ACCORDION_CHILD_KEYS_BY_PARENT).flat() as AccordionChildKey[])
-      .some((key) => cleanLine.includes(SETTING_DEFINITIONS[key].label));
-  }
-
-  private isSubagentChildLine(cleanLine: string): boolean {
-    return SUBAGENT_CHILD_KEYS.some((key) => cleanLine.includes(SETTING_DEFINITIONS[key].label));
-  }
-
-  private isWebChildLine(cleanLine: string): boolean {
-    return WEB_CHILD_KEYS.some((key) => cleanLine.includes(SETTING_DEFINITIONS[key].label) || cleanLine.includes(SETTING_DEFINITIONS[key].label.replace(/^Web /, "")));
-  }
-
-  /**
-   * Automatically jumps past unselectable/locked items (such as subagent or web child
-   * settings when their parent is disabled).
-   */
-  private skipUnselectableItems(direction: "down" | "up"): void {
-    const anyList = this.settingsList as any;
-    const displayItems: SettingItem[] = anyList.getDisplayItems
-      ? anyList.getDisplayItems()
-      : this.items;
-
-    if (!displayItems || displayItems.length === 0) return;
-
-    const currentItem = displayItems[anyList.selectedIndex];
-    const parentKey = getAccordionParentKey(currentItem?.id);
-    const isDormant = parentKey !== undefined && !this.isParentCurrentlyEnabled(parentKey);
-
-    if (isDormant) {
-      if (direction === "down") {
-        anyList.selectedIndex = (anyList.selectedIndex + 1) % displayItems.length;
-      } else {
-        anyList.selectedIndex =
-          (anyList.selectedIndex - 1 + displayItems.length) % displayItems.length;
-      }
-    }
-  }
-
   private handleSettingChange(id: string, newValue: string): void {
     const key = id as EnhancedSettingKey;
     const normalizedValue = newValue;
-
-    // Guard: accordion child settings cannot be changed while their parent is disabled
-    const parentKey = getAccordionParentKey(key);
-    if (parentKey !== undefined && !this.isParentCurrentlyEnabled(parentKey)) {
-      return;
-    }
 
     const enabled = normalizedValue === "enabled";
     if (isToolCacheSetting(key) && TOOL_CACHE_SETTINGS[key].isActive() !== enabled) {
@@ -902,37 +849,11 @@ export class EnhancedSettingsComponent implements Component {
     this.store.set(key, enabled, {
       notifyIfUnchanged: isToolCacheSetting(key) && TOOL_CACHE_SETTINGS[key].isActive() !== enabled,
     });
-    if (key === "web.enabled") {
-      this.syncAccordionParent("web.enabled");
-    } else if (key === "subagent.enabled") {
-      this.syncSubagentChildItems();
+    if (isAccordionParentKey(key)) {
+      this.refreshVisibleItems();
+      this.settingsList.invalidate();
+      this.tui.requestRender();
     }
-  }
-
-  private syncAccordionParent(parentKey: AccordionParentKey): void {
-    const parentItem = this.allItems.find((item) => item.id === parentKey);
-    if (parentItem) {
-      parentItem.currentValue = parentItem.currentValue.startsWith("enabled") ? "enabled" : "disabled";
-      parentItem.description = this.accordionExpanded[parentKey]
-        ? `${SETTING_DEFINITIONS[parentKey].description} (expanded: use Left/Right to expand or collapse)`
-        : SETTING_DEFINITIONS[parentKey].description;
-    }
-    this.refreshVisibleItems();
-    this.settingsList.invalidate();
-    this.tui.requestRender();
-  }
-
-  private syncSubagentChildItems(): void {
-    const parentItem = this.allItems.find((item) => item.id === "subagent.enabled");
-    if (parentItem) {
-      parentItem.currentValue = parentItem.currentValue.startsWith("enabled") ? "enabled" : "disabled";
-      parentItem.description = this.accordionExpanded["subagent.enabled"]
-        ? `${SETTING_DEFINITIONS["subagent.enabled"].description} (expanded: use Left/Right to expand or collapse)`
-        : SETTING_DEFINITIONS["subagent.enabled"].description;
-    }
-    this.refreshVisibleItems();
-    this.settingsList.invalidate();
-    this.tui.requestRender();
   }
 
   /**
