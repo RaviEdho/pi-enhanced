@@ -16,6 +16,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { AskUserResultDetails } from "../feedback/types.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { AcpClient, AcpError, type AcpSpawnOptions } from "./acp-client.js";
+import { clampAgyContextUsage } from "./catalog.js";
 import { resolveAgyCommand } from "./detect.js";
 import { summarizeElicitationResponse } from "./elicitation.js";
 import { normalizeToolOutput } from "./normalize.js";
@@ -818,7 +819,10 @@ export class Conversation {
           return;
         case "usage_update":
           if (typeof update.used === "number" && typeof update.size === "number") {
-            progress.context = { used: update.used, size: update.size };
+            progress.context = clampAgyContextUsage(this.model, {
+              used: update.used,
+              size: update.size,
+            });
             emit();
           }
           return;

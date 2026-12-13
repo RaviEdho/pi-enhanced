@@ -14,7 +14,14 @@ import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendi
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import { openConversation, PIPE_IDLE_TIMEOUT_MS, type Conversation } from "./acp-session.js";
 import {
-  AGY_PROVIDER_ID, clampEffort, isAgyModel, loadCachedModels, toAgentConfig, type AgyModelEntry,
+  AGY_PROVIDER_ID,
+  clampAgyContextUsage,
+  clampEffort,
+  getAgyContextWindow,
+  isAgyModel,
+  loadCachedModels,
+  toAgentConfig,
+  type AgyModelEntry,
 } from "./catalog.js";
 import { detectAgy } from "./detect.js";
 import { PipeLoader } from "./loader.js";
@@ -918,14 +925,16 @@ async function runPipeTurn(
           lastForwardedTitle = progress.title;
           if (forwardAgySessionTitle(pi, ctx, progress.title) && ctx.hasUI) repaint();
         }
+        const activeModelId = conversation.model ?? state.conversationModelId ?? ctx.model?.id;
+        const reportedContext = clampAgyContextUsage(activeModelId, progress.context);
         if (
-          progress.context &&
-          progress.context.size > 0 &&
-          (progress.context.used !== lastContextUsed || progress.context.size !== lastContextSize)
+          reportedContext &&
+          reportedContext.size > 0 &&
+          (reportedContext.used !== lastContextUsed || reportedContext.size !== lastContextSize)
         ) {
-          lastContextUsed = progress.context.used;
-          lastContextSize = progress.context.size;
-          updateExternalContext(AGY_PROVIDER_ID, progress.context);
+          lastContextUsed = reportedContext.used;
+          lastContextSize = reportedContext.size;
+          updateExternalContext(AGY_PROVIDER_ID, reportedContext);
           if (ctx.hasUI) repaint();
         }
         if (ctx.hasUI) {
@@ -1019,13 +1028,14 @@ async function runPipeTurn(
     // Tally into the footer's external-loop telemetry (Pi records nothing here,
     // because its own agent never ran).
     const modelId = conversation.model ?? state.conversationModelId ?? ctx.model?.id;
+    const settledContext = clampAgyContextUsage(modelId, turn.context);
     const elapsedMs = Date.now() - startedAt;
     const estimatedCostUsd = cancelled
       ? undefined
       : recordTurnTelemetry(
           modelId,
           turn.usage,
-          turn.context,
+          settledContext,
           elapsedMs,
           undefined,
           conversation.tier?.id || conversation.tier?.name
@@ -1045,7 +1055,7 @@ async function runPipeTurn(
       forkedFrom,
       usage: turn.usage,
       estimatedCostUsd,
-      context: turn.context,
+      context: settledContext,
       durationMs: elapsedMs,
       ttftMs: turn.ttftMs,
       decodeMs: turn.decodeMs,
@@ -1054,7 +1064,7 @@ async function runPipeTurn(
         ? {
             compaction: {
               tokensBefore: options.compaction.tokensBefore,
-              tokensAfter: turn.context?.used,
+              tokensAfter: settledContext?.used,
               ...(options.compaction.instructions ? { instructions: options.compaction.instructions } : {}),
             },
           }
@@ -1248,7 +1258,7 @@ function rehydrateExternalStats(ctx: ExtensionContext): void {  clearExternalTur
     recordTurnTelemetry(
       data.model,
       data.usage,
-      data.context,
+      clampAgyContextUsage(data.model, data.context),
       data.durationMs,
       data.estimatedCostUsd,
       data.tier?.id || data.tier?.name
@@ -1377,6 +1387,15 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     const armed = isAgyModel(model);
     const wasArmed = state.armed;
     state.armed = armed;
+    if (armed && model?.id) {
+      const existingContext = getExternalTurnStats(AGY_PROVIDER_ID)?.context;
+      if (existingContext) {
+        const nextSize = getAgyContextWindow(model.id);
+        if (existingContext.size !== nextSize) {
+          updateExternalContext(AGY_PROVIDER_ID, { used: existingContext.used, size: nextSize });
+        }
+      }
+    }
     if (wasArmed && !armed) {
       // Leaving Antigravity models ends the live conversation but keeps the
       // binding, so returning to an Antigravity model resumes it rather than

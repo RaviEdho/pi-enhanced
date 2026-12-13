@@ -23,8 +23,15 @@ export const AGY_PROVIDER_ID = "google-antigravity";
 export const AGY_PROVIDER_NAME = "Google Antigravity";
 
 const HANDSHAKE_TIMEOUT_MS = 30_000;
-const CONTEXT_WINDOW = 1_048_576;
+const DEFAULT_CONTEXT_WINDOW = 1_048_576;
 const MAX_OUTPUT_TOKENS = 65_536;
+/**
+ * Verified Antigravity-specific context window caps that differ from the
+ * default 1M window (source: https://antigravity.google/docs/models).
+ */
+const MODEL_CONTEXT_WINDOW_CAPS: Readonly<Record<string, number>> = {
+  "gemini-4-neon": 512_000,
+};
 const EFFORT_SUFFIXES = ["low", "medium", "high", "xhigh"] as const;
 
 export type AgyEffort = (typeof EFFORT_SUFFIXES)[number];
@@ -207,6 +214,40 @@ export async function refreshModels(cwd: string, signal?: AbortSignal): Promise<
   return (await discoverAndCacheModels(cwd, signal)) ?? loadCachedModels() ?? [];
 }
 
+/** Resolve the known Antigravity context window cap for a model id, if any. */
+export function getAgyContextWindowCap(modelId: string | undefined): number | undefined {
+  if (!modelId) return undefined;
+  const trimmed = modelId.trim();
+  if (!trimmed) return undefined;
+  const withoutProvider = trimmed.startsWith(`${AGY_PROVIDER_ID}/`)
+    ? trimmed.slice(AGY_PROVIDER_ID.length + 1)
+    : trimmed;
+  const { base } = splitModelId(withoutProvider);
+  return MODEL_CONTEXT_WINDOW_CAPS[base];
+}
+
+/** Resolve the context window to advertise for a discovered Antigravity model. */
+export function getAgyContextWindow(modelId: string | undefined): number {
+  return getAgyContextWindowCap(modelId) ?? DEFAULT_CONTEXT_WINDOW;
+}
+
+/**
+ * Clamp ACP-reported context window size to any known Antigravity model cap.
+ * `agy acp` can still report the underlying 1M API window for models whose
+ * Antigravity surface window is capped lower (e.g. Gemini 4 Neon at 512K).
+ */
+export function clampAgyContextUsage(
+  modelId: string | undefined,
+  context: { used: number; size: number } | undefined
+): { used: number; size: number } | undefined {
+  if (!context) return undefined;
+  const cap = getAgyContextWindowCap(modelId);
+  if (cap && context.size > cap) {
+    return { used: context.used, size: cap };
+  }
+  return context;
+}
+
 /** Whether a model selection belongs to the Antigravity pipe. */
 export function isAgyModel(model: { provider?: string } | undefined): boolean {
   return model?.provider === AGY_PROVIDER_ID;
@@ -298,7 +339,7 @@ export function registerModelCatalog(
       // Reasoning effort is its own axis; expose it through Pi thinking levels
       // instead of encoding it in the model id.
       thinkingLevels: (model.efforts.length > 0 ? model.efforts : ["high"]) as never,
-      contextWindow: CONTEXT_WINDOW,
+      contextWindow: getAgyContextWindow(model.id),
       maxTokens: MAX_OUTPUT_TOKENS,
       input: ["text", "image"],
       route() {

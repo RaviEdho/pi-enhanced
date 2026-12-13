@@ -274,8 +274,12 @@ function analyzeAntigravityContext(
     }
   }
 
-  const contextWindow =
+  const reportedContextWindow =
     extStats?.context?.size || latestContext?.size || model?.contextWindow || DEFAULT_CONTEXT_WINDOW;
+  const contextWindow =
+    model?.contextWindow && model.contextWindow > 0 && reportedContextWindow > model.contextWindow
+      ? model.contextWindow
+      : reportedContextWindow;
   const totalTokens = Math.max(0, extStats?.context?.used ?? latestContext?.used ?? 0);
   const percentUsed = contextWindow > 0 ? Math.min(100, (totalTokens / contextWindow) * 100) : 0;
   const remainingTokens = Math.max(0, contextWindow - totalTokens);
