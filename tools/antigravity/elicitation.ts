@@ -7,7 +7,6 @@
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { ExtensionSelectorComponent } from "@earendil-works/pi-coding-agent";
 import { QuestionnaireComponent, type QuestionnaireResult } from "../feedback/component.js";
 import {
   validateScalarAnswer,
@@ -15,7 +14,7 @@ import {
   type QuestionnaireItem,
   type SingleAnswerDetail,
 } from "../feedback/types.js";
-import { sanitizeToolText } from "./tool-components.js";
+import { ScrollableChoiceDialog, sanitizeToolText } from "./tool-components.js";
 import type {
   ElicitationOption,
   ElicitationPropertySchema,
@@ -469,7 +468,7 @@ async function promptUrlElicitation(
   }
 
   return ctx.ui.custom<ElicitationResponse>(
-    (tui, theme, _kb, done) => {
+    (tui, theme, kb, done) => {
       let settled = false;
       const finish = (response: ElicitationResponse) => {
         if (settled) return;
@@ -481,19 +480,14 @@ async function promptUrlElicitation(
       signal?.addEventListener("abort", onAbort, { once: true });
       if (signal?.aborted) finish({ action: "cancel" });
 
-      const selector = new ExtensionSelectorComponent(
-        "Antigravity requests action",
-        ["Yes", "No"],
-        (choice) => finish(choice === "Yes" ? { action: "accept", content: {} } : { action: "decline" }),
-        () => finish({ action: "cancel" }),
-        { tui, description: body }
-      );
-      const baseDispose = selector.dispose.bind(selector);
-      selector.dispose = () => {
-        signal?.removeEventListener("abort", onAbort);
-        baseDispose();
-      };
-      return selector;
+      return new ScrollableChoiceDialog(tui, theme, kb, {
+        title: "Antigravity requests action",
+        body: theme.fg("text", body),
+        options: ["Yes", "No"],
+        onSelect: (choice) => finish(choice === "Yes" ? { action: "accept", content: {} } : { action: "decline" }),
+        onCancel: () => finish({ action: "cancel" }),
+        onDispose: () => signal?.removeEventListener("abort", onAbort),
+      });
     },
     { blocked: { kind: "question", message: "Antigravity requests action" } }
   );

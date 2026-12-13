@@ -17,18 +17,29 @@ import { homedir } from "node:os";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ExtensionContext, ThemeColor, ToolRenderers } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, KeybindingsManager, ThemeColor, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import {
-  ExtensionSelectorComponent,
   ToolExecutionComponent,
   formatReadLineRange,
   generateDiffString,
   getLanguageFromPath,
   highlightCode,
+  keyHint,
   keyText,
+  rawKeyHint,
   renderDiff,
 } from "@earendil-works/pi-coding-agent";
-import { Spacer, Text, getCapabilities, hyperlink, stripTerminalSequences } from "@earendil-works/pi-tui";
+import type { Component, TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
+import {
+  Spacer,
+  Text,
+  getCapabilities,
+  hyperlink,
+  matchesKey,
+  stripTerminalSequences,
+  wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
+import { DialogFrame, renderDialogActions } from "../../ux/dialog.js";
 import { formatAskUserResultText } from "../feedback/tools.js";
 import { activeTui, repaint } from "./live-ui.js";
 import { formatStepsLines, parseSteps } from "./steps-widget.js";
@@ -1251,11 +1262,155 @@ export function describeToolPermission(
   };
 }
 
+export interface ScrollableChoiceDialogOptions {
+  title: string;
+  body: string;
+  options: readonly string[];
+  onSelect: (choice: string) => void;
+  onCancel: () => void;
+  onToggleToolsExpanded?: () => void;
+  onDispose?: () => void;
+}
+
 /**
- * Prompt the user to allow or deny an Antigravity tool call. Uses Pi's native
- * `ExtensionSelectorComponent` with `description` in TUI mode so the title
- * stays in title colour (`accent` + bold) while the tool call and notice render
- * in distinct body colours; falls back to `ctx.ui.confirm` outside the TUI.
+ * Height-bounded confirmation/choice dialog with an independently scrollable
+ * body and pinned action rows so long commands or diffs never push action
+ * choices out of view.
+ */
+export class ScrollableChoiceDialog implements Component {
+  readonly capturesViewportInput = true;
+  private readonly frame: DialogFrame;
+  private readonly options: string[];
+  private selectedIndex = 0;
+  private cachedWidth?: number;
+  private cachedBody: string[] = [];
+
+  constructor(
+    private readonly tui: TUI,
+    theme: Theme,
+    private readonly keybindings: KeybindingsManager,
+    private readonly config: ScrollableChoiceDialogOptions
+  ) {
+    this.frame = new DialogFrame(tui, theme);
+    this.options = [...config.options];
+  }
+
+  invalidate(): void {
+    this.cachedWidth = undefined;
+  }
+
+  handleInput(data: string): void {
+    if (this.keybindings.matches(data, "app.tools.expand")) {
+      this.config.onToggleToolsExpanded?.();
+      this.tui.requestRender();
+      return;
+    }
+    if (this.frame.handleInput(data)) return;
+    if (matchesKey(data, "ctrl+u")) {
+      this.frame.scrollBy(-Math.max(1, Math.floor(this.frame.bodyHeight / 2)));
+      return;
+    }
+    if (matchesKey(data, "ctrl+d")) {
+      this.frame.scrollBy(Math.max(1, Math.floor(this.frame.bodyHeight / 2)));
+      return;
+    }
+    if (matchesKey(data, "shift+up")) {
+      this.frame.scrollBy(-1);
+      return;
+    }
+    if (matchesKey(data, "shift+down")) {
+      this.frame.scrollBy(1);
+      return;
+    }
+    if (matchesKey(data, "home")) {
+      this.frame.scrollTo(0);
+      return;
+    }
+    if (matchesKey(data, "end")) {
+      this.frame.scrollTo(Number.MAX_SAFE_INTEGER);
+      return;
+    }
+    if (
+      this.keybindings.matches(data, "tui.select.cancel") ||
+      this.keybindings.matches(data, "app.interrupt") ||
+      data === "\x03"
+    ) {
+      this.config.onCancel();
+      return;
+    }
+    if (this.keybindings.matches(data, "tui.select.confirm") || data === "\n") {
+      if (this.frame.refocusScrolledAction(this.selectedIndex)) {
+        this.tui.requestRender();
+        return;
+      }
+      const selected = this.options[this.selectedIndex];
+      if (selected !== undefined) this.config.onSelect(selected);
+      return;
+    }
+    if (!this.options.length) return;
+    const up = this.keybindings.matches(data, "tui.select.up") || data === "k";
+    const down = this.keybindings.matches(data, "tui.select.down") || data === "j";
+    if (matchesKey(data, "tab")) {
+      this.selectedIndex = (this.selectedIndex + 1) % this.options.length;
+      this.frame.followActions();
+      this.tui.requestRender();
+    } else if (up || down) {
+      this.selectedIndex = up
+        ? Math.max(0, this.selectedIndex - 1)
+        : Math.min(this.options.length - 1, this.selectedIndex + 1);
+      this.frame.followActions();
+      this.tui.requestRender();
+    }
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const scrolled = this.frame.handleMouse(event);
+    if (scrolled) return scrolled;
+    const row = this.frame.actionRowAt(event.y);
+    if (row === undefined || event.button !== "left" || (event.type !== "press" && event.type !== "click")) {
+      return undefined;
+    }
+    if (row >= 0 && row < this.options.length) {
+      this.selectedIndex = row;
+      this.frame.followActions();
+      if (event.type === "click") this.config.onSelect(this.options[this.selectedIndex]);
+      return { handled: true, render: true };
+    }
+    return undefined;
+  }
+
+  render(width: number): string[] {
+    const safeWidth = Math.max(1, Math.floor(width));
+    if (this.cachedWidth !== safeWidth) {
+      this.cachedWidth = safeWidth;
+      const contentWidth = Math.max(1, safeWidth - 4);
+      this.cachedBody = this.config.body
+        ? wrapTextWithAnsi(this.config.body, contentWidth).map((line) => (line ? `  ${line}` : ""))
+        : [];
+    }
+    return this.frame.render(safeWidth, {
+      title: this.config.title,
+      content: this.cachedBody,
+      actions: renderDialogActions(this.options, this.selectedIndex, safeWidth),
+      actionFocusLine: this.selectedIndex,
+      hints: [
+        rawKeyHint("↑↓", "navigate"),
+        keyHint("tui.select.confirm", "select"),
+        keyHint("tui.select.cancel", "cancel"),
+      ],
+    });
+  }
+
+  dispose(): void {
+    this.config.onDispose?.();
+  }
+}
+
+/**
+ * Prompt the user to allow or deny an Antigravity tool call. Uses `DialogFrame`
+ * in TUI mode so long commands or proposed diffs scroll inside a height-bounded
+ * viewport while the `Yes` / `No` actions stay pinned at the bottom; falls back
+ * to `ctx.ui.confirm` outside the TUI.
  */
 export async function confirmToolPermission(
   request: PermissionRequest,
@@ -1268,7 +1423,7 @@ export async function confirmToolPermission(
     return ctx.ui.confirm(title, body, signal ? { signal } : undefined);
   }
   return ctx.ui.custom<boolean>(
-    (tui, theme, _kb, done) => {
+    (tui, theme, kb, done) => {
       let settled = false;
       const finish = (allowed: boolean) => {
         if (settled) return;
@@ -1281,26 +1436,18 @@ export async function confirmToolPermission(
       if (signal?.aborted) finish(false);
 
       const { title, body } = describeToolPermission(request, theme);
-      const selector = new ExtensionSelectorComponent(
+      return new ScrollableChoiceDialog(tui, theme, kb, {
         title,
-        ["Yes", "No"],
-        (choice) => finish(choice === "Yes"),
-        () => finish(false),
-        {
-          tui,
-          description: body,
-          onToggleToolsExpanded:
-            typeof ctx.ui.getToolsExpanded === "function" && typeof ctx.ui.setToolsExpanded === "function"
-              ? () => ctx.ui.setToolsExpanded(!ctx.ui.getToolsExpanded())
-              : undefined,
-        }
-      );
-      const baseDispose = selector.dispose.bind(selector);
-      selector.dispose = () => {
-        signal?.removeEventListener("abort", onAbort);
-        baseDispose();
-      };
-      return selector;
+        body,
+        options: ["Yes", "No"],
+        onSelect: (choice) => finish(choice === "Yes"),
+        onCancel: () => finish(false),
+        onToggleToolsExpanded:
+          typeof ctx.ui.getToolsExpanded === "function" && typeof ctx.ui.setToolsExpanded === "function"
+            ? () => ctx.ui.setToolsExpanded(!ctx.ui.getToolsExpanded())
+            : undefined,
+        onDispose: () => signal?.removeEventListener("abort", onAbort),
+      });
     },
     { blocked: { kind: "permission", message: describeToolPermission(request).summary } }
   );

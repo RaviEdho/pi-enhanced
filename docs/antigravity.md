@@ -628,7 +628,7 @@ matching catalog entry omit the dollar estimate; no per-token price is ever inve
 | Pi state | Behaviour |
 |---|---|
 | Plan mode | `session/set_mode` → `plan`. Verified to block writes and require plan approval. |
-| Approval gate | `session/request_permission` → `ExtensionSelectorComponent` (`ctx.ui.custom` in TUI, `ctx.ui.confirm` fallback), with `toolCall.content` diff rendered in content colour. `deny` verified honored. **Only fires when `toolPermission` is not `always-proceed`.** |
+| Approval gate | `session/request_permission` → height-bounded scrollable `DialogFrame` (`ScrollableChoiceDialog` via `ctx.ui.custom` in TUI, `ctx.ui.confirm` fallback), with pinned `Yes`/`No` actions and `toolCall.content` diff rendered in content colour. `deny` verified honored. **Only fires when `toolPermission` is not `always-proceed`.** |
 | Sandbox | `agy acp --sandbox` as an explicit opt-in setting. |
 | Non-interactive | Deny by default; no implicit allow rule injection. |
 
