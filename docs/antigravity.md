@@ -272,7 +272,7 @@ tools/antigravity/
   detect.ts           resolves `agy` (PATH + default install dir), checks version, `agy acp --help`, `agy login --status`, and reads `~/.gemini/antigravity-cli/settings.json`
   lifecycle.ts        user-initiated `/antigravity setup|install|update|login|logout` delegating to Google's official installer and `agy` CLI subcommands over piped stdio
   lifecycle-ui.ts     in-Pi TUI progress (`AgyProgressDialog`) and Codex-style OAuth (`AgyLoginDialog`) components plus stdout parsers for `install`/`update`/`login`
-  login-hook.ts       lightweight `ModelRuntime` hook exposing Google Antigravity in `/login` (Account providers) and delegating to `setupAgyCli`/`loginAgyCli` without touching `auth.json`
+  login-hook.ts       lightweight `ModelRuntime` hook exposing Google Antigravity in `/login` (Account providers) and `/logout` (when signed in), delegating to `setupAgyCli`/`loginAgyCli`/`logoutAgyCli` without touching `auth.json`
   catalog.ts          discovers models via ACP `session/new`, collapses effort variants, registers virtual models, clamps effort
   acp-client.ts       minimal JSON-RPC 2.0 stdio transport for `agy acp`
   acp-session.ts      `Conversation` (multi-turn pipe sessions) and `runTaskAcp` (one-shot delegation)
@@ -520,6 +520,7 @@ User-initiated lifecycle commands (`tools/antigravity/lifecycle.ts`, `tools/anti
 - `/antigravity login [--no-browser]` — runs `agy login` (offering `--no-browser` automatically in SSH/headless environments) inside an in-Pi login dialog with a clickable/copyable URL, live browser waiting spinner, and native `Input` for pasting an authorization code or callback URL when in `--no-browser` or headless fallback mode, then verifies via `agy login --status` and refreshes models.
 - `/antigravity logout` — confirms, runs `agy logout`, clears the local virtual model cache, and unregisters `google-antigravity/*` models.
 - `/login` (Account providers) / `/login google-antigravity` — via `tools/antigravity/login-hook.ts`, lists **Google Antigravity** under account providers (showing `✓ agy CLI` when signed in or `• not configured` otherwise) and runs the same install + sign-in flow (`setupAgyCli` when `agy` is missing, `loginAgyCli` when installed) without persisting any credentials to `auth.json` or `accounts.json`.
+- `/logout` — via `tools/antigravity/login-hook.ts`, lists **Google Antigravity** whenever `agy` is signed in; selecting it closes any idle ACP process, runs `agy logout`, clears the local virtual model cache, and unregisters `google-antigravity/*` models without touching `auth.json` or `accounts.json`.
 
 ## 8. Usage and cost reporting
 

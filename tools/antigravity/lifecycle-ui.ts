@@ -12,6 +12,7 @@ import {
   getKeybindings,
   hyperlink,
   Input,
+  isFocusable,
   Loader,
   replaceControlCharacters,
   Spacer,
@@ -145,6 +146,86 @@ export function parseLoginOutput(text: string): LoginOutputSignals {
   return signals;
 }
 
+export interface AgyFlowView extends Component {
+  handleInput?: (data: string) => void;
+  dispose?: () => void;
+}
+
+/**
+ * Persistent single-dialog host for multi-step Antigravity TUI flows
+ * (consent -> install -> verify -> sign-in method -> login -> model discovery).
+ *
+ * Swapping views inside one `ctx.ui.custom` component keeps the user inside the
+ * TUI dialog continuously without ever closing and flashing back to the editor
+ * between steps.
+ */
+export class AgyFlowHost extends Container implements Component, Focusable {
+  private currentView?: AgyFlowView;
+  private _focused = false;
+  private disposed = false;
+
+  get focused(): boolean {
+    return this._focused;
+  }
+
+  set focused(value: boolean) {
+    this._focused = value;
+    if (this.currentView && isFocusable(this.currentView)) {
+      this.currentView.focused = value;
+    }
+  }
+
+  constructor(
+    private readonly tui: TUI,
+    private readonly onDispose?: () => void
+  ) {
+    super();
+  }
+
+  /** Replace the active view in-place, disposing the previous view first. */
+  setView(view: AgyFlowView): void {
+    if (this.disposed) {
+      view.dispose?.();
+      return;
+    }
+    const previous = this.currentView;
+    this.currentView = view;
+    if (previous) {
+      const disposePrev = previous.dispose?.bind(previous);
+      if (isFocusable(previous)) {
+        previous.focused = false;
+      }
+      disposePrev?.();
+    }
+    this.clear();
+    this.addChild(view);
+    if (isFocusable(view)) {
+      view.focused = this._focused;
+    }
+    this.tui.requestRender();
+  }
+
+  handleInput(data: string): void {
+    this.currentView?.handleInput?.(data);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    const active = this.currentView;
+    this.currentView = undefined;
+    if (active) {
+      const disposeActive = active.dispose?.bind(active);
+      if (isFocusable(active)) {
+        active.focused = false;
+      }
+      disposeActive?.();
+    }
+    this.clear();
+    this.onDispose?.();
+  }
+}
+
 export interface AgyProgressDialogOptions {
   /** Keybinding hint label next to `esc`, defaults to `"to cancel"`. */
   cancelLabel?: string;
@@ -244,6 +325,11 @@ export class AgyProgressDialog extends Container implements Component {
 
 type LoginDialogMode = "starting" | "browser" | "manual" | "submitting" | "post-auth";
 
+export interface AgyLoginDialogOptions {
+  /** Completed steps from earlier in a guided setup flow (e.g. CLI install). */
+  completedSteps?: string[];
+}
+
 /**
  * In-Pi OAuth login dialog for `agy login` / `agy login --no-browser`.
  * Modeled directly on Pi's native `LoginDialogComponent` (Codex login UX),
@@ -253,6 +339,7 @@ type LoginDialogMode = "starting" | "browser" | "manual" | "submitting" | "post-
 export class AgyLoginDialog extends Container implements Component, Focusable {
   private readonly contentContainer: Container;
   private readonly input: Input;
+  private readonly completedSteps: string[];
   private activeLoader?: Loader;
   private urlHintText?: Text;
   private validationHintText?: Text;
@@ -278,9 +365,11 @@ export class AgyLoginDialog extends Container implements Component, Focusable {
     private readonly onSubmitCode: (code: string) => void,
     private readonly onCancel: () => void,
     private readonly keybindings?: KeybindingsManager,
-    private readonly onDispose?: () => void
+    private readonly onDispose?: () => void,
+    options: AgyLoginDialogOptions = {}
   ) {
     super();
+    this.completedSteps = (options.completedSteps ?? []).filter((step) => step.trim().length > 0);
     const borderColor = (s: string) => theme.fg("border", s);
     this.addChild(new DynamicBorder(borderColor));
     this.addChild(new Text(theme.fg("accent", theme.bold("Login to Google Antigravity")), 1, 0));
@@ -313,6 +402,22 @@ export class AgyLoginDialog extends Container implements Component, Focusable {
 
     this.addChild(new DynamicBorder(borderColor));
     this.showStarting();
+  }
+
+  private addCompletedSteps(extra?: string): boolean {
+    const items: string[] = [];
+    for (const step of this.completedSteps) {
+      if (!items.includes(step)) items.push(step);
+    }
+    if (extra && !items.includes(extra)) items.push(extra);
+    if (items.length === 0) return false;
+    this.contentContainer.addChild(new Spacer(1));
+    for (const item of items) {
+      this.contentContainer.addChild(
+        new Text(`${this.theme.fg("success", "✓")} ${this.theme.fg("muted", item)}`, 1, 0)
+      );
+    }
+    return true;
   }
 
   private stopLoader(): void {
@@ -351,7 +456,9 @@ export class AgyLoginDialog extends Container implements Component, Focusable {
     this.urlHintText = undefined;
     this.validationHintText = undefined;
     this.contentContainer.clear();
-    this.contentContainer.addChild(new Spacer(1));
+    if (!this.addCompletedSteps()) {
+      this.contentContainer.addChild(new Spacer(1));
+    }
     this.contentContainer.addChild(this.createLoader("Starting Antigravity sign-in..."));
     this.contentContainer.addChild(new Spacer(1));
     this.contentContainer.addChild(new Text(`(${keyHint("tui.select.cancel", "to cancel")})`, 1, 0));
@@ -366,6 +473,7 @@ export class AgyLoginDialog extends Container implements Component, Focusable {
     this.mode = "browser";
     this.validationHintText = undefined;
     this.contentContainer.clear();
+    this.addCompletedSteps();
     this.addUrlSection(url);
     this.contentContainer.addChild(new Spacer(1));
     this.contentContainer.addChild(
@@ -394,6 +502,7 @@ export class AgyLoginDialog extends Container implements Component, Focusable {
     this.mode = "manual";
     this.stopLoader();
     this.contentContainer.clear();
+    this.addCompletedSteps();
     if (this.currentUrl) {
       this.addUrlSection(this.currentUrl);
     } else {
@@ -432,7 +541,9 @@ export class AgyLoginDialog extends Container implements Component, Focusable {
     this.validationHintText = undefined;
     this.currentUrl = undefined;
     this.contentContainer.clear();
-    this.contentContainer.addChild(new Spacer(1));
+    if (!this.addCompletedSteps()) {
+      this.contentContainer.addChild(new Spacer(1));
+    }
     this.contentContainer.addChild(this.createLoader(message));
     this.contentContainer.addChild(new Spacer(1));
     this.contentContainer.addChild(new Text(`(${keyHint("tui.select.cancel", "to cancel")})`, 1, 0));
@@ -448,11 +559,8 @@ export class AgyLoginDialog extends Container implements Component, Focusable {
     this.validationHintText = undefined;
     this.currentUrl = undefined;
     this.contentContainer.clear();
-    this.contentContainer.addChild(new Spacer(1));
-    if (completedLabel) {
-      this.contentContainer.addChild(
-        new Text(`${this.theme.fg("success", "✓")} ${this.theme.fg("muted", completedLabel)}`, 1, 0)
-      );
+    if (!this.addCompletedSteps(completedLabel)) {
+      this.contentContainer.addChild(new Spacer(1));
     }
     this.contentContainer.addChild(this.createLoader(message));
     this.contentContainer.addChild(new Spacer(1));
@@ -572,6 +680,37 @@ export function formatInstallPromptBody(
 }
 
 /**
+ * Create a native `ExtensionSelectorComponent` view that also treats `Ctrl+C`
+ * / `app.interrupt` as cancellation, suitable for mounting inside `AgyFlowHost`.
+ */
+export function createAgySelectorView(
+  tui: TUI,
+  title: string,
+  options: string[],
+  onSelect: (choice: string) => void,
+  onCancel: () => void,
+  opts: {
+    description?: string;
+    keybindings?: KeybindingsManager;
+  } = {}
+): AgyFlowView {
+  const selector = new ExtensionSelectorComponent(title, options, onSelect, onCancel, {
+    tui,
+    description: opts.description,
+  });
+  const baseHandleInput = selector.handleInput.bind(selector);
+  selector.handleInput = (data: string) => {
+    const kb = opts.keybindings ?? getKeybindings();
+    if (data === "\x03" || kb.matches(data, "app.interrupt")) {
+      onCancel();
+      return;
+    }
+    baseHandleInput(data);
+  };
+  return selector;
+}
+
+/**
  * Prompt Yes/No using `ExtensionSelectorComponent` with `description` in TUI
  * mode so the heading stays in title colour (`accent` + bold) while the body
  * renders in a distinct body colour; falls back to `ctx.ui.confirm` elsewhere.
@@ -585,7 +724,7 @@ export async function confirmAgyPrompt(
     return ctx.ui.confirm(content.title, content.plainBody);
   }
   return ctx.ui.custom<boolean>(
-    (tui, theme, _kb, done) => {
+    (tui, theme, keybindings, done) => {
       let settled = false;
       const finish = (confirmed: boolean) => {
         if (settled) return;
@@ -595,12 +734,13 @@ export async function confirmAgyPrompt(
       const description = content.renderBody
         ? content.renderBody(theme)
         : theme.fg("muted", content.plainBody);
-      return new ExtensionSelectorComponent(
+      return createAgySelectorView(
+        tui,
         content.title,
         ["Yes", "No"],
         (choice) => finish(choice === "Yes"),
         () => finish(false),
-        { tui, description }
+        { description, keybindings }
       );
     },
     { blocked: { kind: "permission", message: content.blockedMessage ?? content.title } }

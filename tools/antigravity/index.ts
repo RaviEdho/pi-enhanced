@@ -67,6 +67,7 @@ import {
   type AgySessionSummary,
 } from "./session-bindings.js";
 import type { AgyModelEntry } from "./catalog.js";
+import type { AgyDetection } from "./types.js";
 
 function notify(ctx: ExtensionContext, message: string, type: "info" | "warning" | "error" = "info"): void {
   if (ctx.hasUI) ctx.ui.notify(message, type);
@@ -416,9 +417,17 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     },
   });
 
+  const clearAfterLogout = () => {
+    lastDiscoveredAt = 0;
+    loginHook.setSignedIn(false);
+    clearCachedModels();
+    registered = registerModelCatalog(pi, [], registered);
+  };
+
   const loginHook = createAgyLoginHook({
     hasModels: () => registered.length > 0,
     onLoginSuccess: (ctx, signal) => syncDiscoveredModels(ctx.cwd, signal),
+    onLogoutSuccess: () => clearAfterLogout(),
   });
 
   const installModelRefreshHook = (ctx: ExtensionContext) => {
@@ -651,9 +660,9 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         }
         const result = await logoutAgyCli(ctx);
         if (result.ok) {
-          loginHook.setSignedIn(false);
-          clearCachedModels();
-          registered = registerModelCatalog(pi, [], registered);
+          clearAfterLogout();
+        } else if (!result.cancelled) {
+          loginHook.refreshAuthStatus(true);
         }
         notify(ctx, result.message, result.level ?? (result.ok ? "info" : "warning"));
         return;
@@ -777,12 +786,17 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         notify(ctx, report.join("\n"), detection.ok ? "info" : "warning");
       };
 
-      const runDialogLoop = async (initialNotice?: AntigravityDialogNotice): Promise<void> => {
+      const runDialogLoop = async (
+        initialNotice?: AntigravityDialogNotice,
+        initialDetection?: AgyDetection
+      ): Promise<void> => {
         let notice: AntigravityDialogNotice | undefined = initialNotice;
         let selectedAction: AntigravityDialogAction | undefined;
+        let pendingDetection: AgyDetection | undefined = initialDetection;
 
         while (true) {
-          const detection = await detectAgy();
+          const detection = pendingDetection ?? (await detectAgy());
+          pendingDetection = undefined;
           if (!detection.ok) {
             notify(
               ctx,
@@ -822,16 +836,19 @@ export function registerAntigravity(pi: ExtensionAPI): void {
                 text: "Antigravity is already running a turn. Wait for it to finish or cancel it first.",
                 level: "warning",
               };
+              pendingDetection = detection;
               continue;
             }
             let models: AgyModelEntry[] = [];
             const result = await loginAgyCli(ctx, {
+              initialDetection: detection,
               afterAuth: createModelDiscoveryStep(ctx.cwd, (discovered) => {
                 models = discovered;
               }),
             });
             if (result.ok) {
               loginHook.setSignedIn(true);
+              pendingDetection = result.detection;
               const modelHint =
                 models.length > 0
                   ? ` ${models.length} models ready — pick one in /model.`
@@ -839,6 +856,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
               notice = { text: `${result.message}${modelHint}`, level: "success" };
             } else {
               loginHook.refreshAuthStatus(true);
+              pendingDetection = result.detection;
               notice = {
                 text: result.message,
                 level: result.cancelled ? "info" : (result.level ?? "warning"),
@@ -949,11 +967,12 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             }
             const result = await logoutAgyCli(ctx);
             if (result.ok) {
-              loginHook.setSignedIn(false);
-              clearCachedModels();
-              registered = registerModelCatalog(pi, [], registered);
+              clearAfterLogout();
               notice = { text: result.message, level: "info" };
             } else {
+              if (!result.cancelled) {
+                loginHook.refreshAuthStatus(true);
+              }
               notice = {
                 text: result.message,
                 level: result.cancelled ? "info" : (result.level ?? "warning"),
@@ -988,11 +1007,13 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         if (rejectIfPipeBusy(ctx)) return;
         let models: AgyModelEntry[] = [];
         const setupResult = await setupAgyCli(ctx, {
+          initialDetection,
           afterAuth: createModelDiscoveryStep(ctx.cwd, (discovered) => {
             models = discovered;
           }),
         });
-        const afterSetup = await detectAgy();
+        const afterSetup =
+          setupResult.detection ?? (setupResult.changed ? await detectAgy() : initialDetection);
         if (!afterSetup.ok) {
           loginHook.setSignedIn(false);
           notify(ctx, setupResult.message, setupResult.level ?? "warning");
@@ -1004,17 +1025,23 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             models.length > 0
               ? ` ${models.length} models ready — pick one in /model.`
               : " Select Refresh models once ready.";
-          await runDialogLoop({ text: `${setupResult.message}${modelHint}`, level: "success" });
+          await runDialogLoop(
+            { text: `${setupResult.message}${modelHint}`, level: "success" },
+            afterSetup
+          );
           return;
         }
-        await runDialogLoop({
-          text: setupResult.message,
-          level: setupResult.cancelled ? "info" : (setupResult.level ?? "warning"),
-        });
+        await runDialogLoop(
+          {
+            text: setupResult.message,
+            level: setupResult.cancelled ? "info" : (setupResult.level ?? "warning"),
+          },
+          afterSetup
+        );
         return;
       }
 
-      await runDialogLoop();
+      await runDialogLoop(undefined, initialDetection);
     },
   });
 }

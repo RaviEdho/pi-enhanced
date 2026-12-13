@@ -1,16 +1,26 @@
 /**
- * Integrates Google Antigravity into Pi's `/login` account provider menu.
+ * Integrates Google Antigravity into Pi's `/login` and `/logout` flows.
  *
- * Exposes `Google Antigravity` under Account providers (`auth.oauth`) via a
- * lightweight hook on `ModelRuntime` without turning Antigravity into a Pi
- * inference provider or writing any credentials to `auth.json` / `accounts.json`.
- * Selecting it runs the exact same official install + `agy login` flow as
- * `/antigravity` (`setupAgyCli` when `agy` is missing, `loginAgyCli` when
- * installed), keeping `agy` as the sole owner of its credentials and agent loop.
+ * Exposes `Google Antigravity` under Account providers (`auth.oauth`) and in
+ * `/logout` when signed in via a lightweight hook on `ModelRuntime`, without
+ * turning Antigravity into a Pi inference provider or writing any credentials
+ * to `auth.json` / `accounts.json`. Selecting it in `/login` runs the exact
+ * same official install + `agy login` flow as `/antigravity` (`setupAgyCli`
+ * when `agy` is missing, `loginAgyCli` when installed), and selecting it in
+ * `/logout` runs `agy logout` and clears cached virtual models, keeping `agy`
+ * as the sole owner of its credentials and agent loop.
  */
 
 import { existsSync } from "node:fs";
-import type { AuthInteraction, AuthType, Credential, LoginOptions, Provider } from "@earendil-works/pi-ai";
+import type {
+  AuthInteraction,
+  AuthOperationOptions,
+  AuthType,
+  Credential,
+  CredentialInfo,
+  LoginOptions,
+  Provider,
+} from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   AGY_PROVIDER_ID,
@@ -25,7 +35,7 @@ import {
   isAgyOnPath,
   resolveAgyCommand,
 } from "./detect.js";
-import { loginAgyCli, setupAgyCli } from "./lifecycle.js";
+import { loginAgyCli, logoutAgyCli, setupAgyCli } from "./lifecycle.js";
 import { isPipeRunning } from "./pipe.js";
 
 const AUTH_PROBE_TTL_MS = 5_000;
@@ -38,14 +48,17 @@ interface AuthStatusLike {
 
 interface HookableModelRuntime {
   getProviders?: () => readonly Provider[];
+  getProvider?: (providerId: string) => Provider | undefined;
   getProviderAuthStatus?: (providerId: string) => AuthStatusLike;
   isUsingOAuth?: (providerId: string) => boolean;
+  listCredentials?: (options?: AuthOperationOptions) => Promise<readonly CredentialInfo[]>;
   login?: (
     providerId: string,
     type: AuthType,
     interaction: AuthInteraction,
     options?: LoginOptions
   ) => Promise<Credential>;
+  logout?: (providerId: string, options?: AuthOperationOptions) => Promise<void>;
 }
 
 export interface AgyLoginHookOptions {
@@ -53,6 +66,8 @@ export interface AgyLoginHookOptions {
   hasModels: () => boolean;
   /** Discover and register virtual models after login/setup succeeds. */
   onLoginSuccess: (ctx: ExtensionContext, signal?: AbortSignal) => Promise<AgyModelEntry[]>;
+  /** Clear cached virtual models and catalog state after `/logout` succeeds. */
+  onLogoutSuccess?: (ctx: ExtensionContext) => Promise<void> | void;
 }
 
 export interface AgyLoginHookController {
@@ -76,11 +91,15 @@ function stripAntigravityPrefix(message: string): string {
   return message.replace(/^Antigravity:\s*/i, "").trim() || message;
 }
 
-function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+function raceAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+  message = "Login cancelled"
+): Promise<T> {
   if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(new Error("Login cancelled"));
+  if (signal.aborted) return Promise.reject(new Error(message));
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new Error("Login cancelled"));
+    const onAbort = () => reject(new Error(message));
     signal.addEventListener("abort", onAbort, { once: true });
     promise.then(
       (value) => {
@@ -200,10 +219,31 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
       hookedRuntime = undefined;
     }
 
+    const resolveSignedIn = async (signal?: AbortSignal): Promise<boolean> => {
+      if (isGatewayChildProcess()) return false;
+      if (!hasLocalAgyBinary()) {
+        cachedSignedIn = false;
+        lastProbeAt = Date.now();
+        return false;
+      }
+      const now = Date.now();
+      const isFresh = cachedSignedIn !== undefined && now - lastProbeAt < AUTH_PROBE_TTL_MS;
+      if (!isFresh) {
+        refreshAuthStatus(false);
+      }
+      if (probeInFlight) {
+        await raceAbort(probeInFlight, signal, "Cancelled");
+      }
+      return isSignedIn();
+    };
+
     const nativeGetProviders = runtime.getProviders;
+    const nativeGetProvider = runtime.getProvider;
     const nativeGetProviderAuthStatus = runtime.getProviderAuthStatus;
     const nativeIsUsingOAuth = runtime.isUsingOAuth;
+    const nativeListCredentials = runtime.listCredentials;
     const nativeLogin = runtime.login;
+    const nativeLogout = runtime.logout;
 
     if (
       typeof nativeGetProviders !== "function" ||
@@ -214,9 +254,12 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
       return;
     }
 
+    let disposed = false;
+
     const hookedGetProviders = (): readonly Provider[] => {
-      refreshAuthStatus(false);
       const providers = nativeGetProviders.call(runtime);
+      if (disposed) return providers;
+      refreshAuthStatus(false);
       const existingIndex = providers.findIndex((provider) => provider.id === AGY_PROVIDER_ID);
       const existing = existingIndex >= 0 ? providers[existingIndex] : undefined;
       const descriptor = createAgyLoginProviderDescriptor(existing);
@@ -228,8 +271,19 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
       return [...providers, descriptor];
     };
 
+    const hookedGetProvider =
+      typeof nativeGetProvider === "function"
+        ? (providerId: string): Provider | undefined => {
+            const existing = nativeGetProvider.call(runtime, providerId);
+            if (disposed || providerId !== AGY_PROVIDER_ID) {
+              return existing;
+            }
+            return createAgyLoginProviderDescriptor(existing);
+          }
+        : undefined;
+
     const hookedGetProviderAuthStatus = (providerId: string): AuthStatusLike => {
-      if (providerId !== AGY_PROVIDER_ID) {
+      if (disposed || providerId !== AGY_PROVIDER_ID) {
         return nativeGetProviderAuthStatus.call(runtime, providerId);
       }
       if (isSignedIn()) {
@@ -239,11 +293,28 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
     };
 
     const hookedIsUsingOAuth = (providerId: string): boolean => {
-      if (providerId !== AGY_PROVIDER_ID) {
+      if (disposed || providerId !== AGY_PROVIDER_ID) {
         return nativeIsUsingOAuth.call(runtime, providerId);
       }
       return isSignedIn();
     };
+
+    const hookedListCredentials =
+      typeof nativeListCredentials === "function"
+        ? async (listOptions?: AuthOperationOptions): Promise<readonly CredentialInfo[]> => {
+            if (disposed || isGatewayChildProcess()) {
+              return nativeListCredentials.call(runtime, listOptions);
+            }
+            const [credentials, signedIn] = await Promise.all([
+              nativeListCredentials.call(runtime, listOptions),
+              resolveSignedIn(listOptions?.signal),
+            ]);
+            if (!signedIn || credentials.some((entry) => entry.providerId === AGY_PROVIDER_ID)) {
+              return credentials;
+            }
+            return [...credentials, { providerId: AGY_PROVIDER_ID, type: "oauth" }];
+          }
+        : undefined;
 
     const hookedLogin = async (
       providerId: string,
@@ -251,7 +322,7 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
       interaction: AuthInteraction,
       loginOptions?: LoginOptions
     ): Promise<Credential> => {
-      if (providerId !== AGY_PROVIDER_ID) {
+      if (disposed || providerId !== AGY_PROVIDER_ID) {
         return nativeLogin.call(runtime, providerId, type, interaction, loginOptions);
       }
       if (isGatewayChildProcess()) {
@@ -288,10 +359,18 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
 
       // Mirror `/antigravity`: install + sign in when `agy` is missing; run
       // `agy login` directly when `agy` is already installed. Model discovery
-      // runs as the final step inside the login/setup dialog (never on the footer).
+      // runs as the final step inside the unified login/setup dialog.
       const result = detection.ok
-        ? await loginAgyCli(activeCtx, { afterAuth })
-        : await setupAgyCli(activeCtx, { afterAuth });
+        ? await loginAgyCli(activeCtx, {
+            afterAuth,
+            initialDetection: detection,
+            signal: interaction?.signal,
+          })
+        : await setupAgyCli(activeCtx, {
+            afterAuth,
+            initialDetection: detection,
+            signal: interaction?.signal,
+          });
 
       if (result.cancelled) {
         refreshAuthStatus(true);
@@ -324,15 +403,67 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
       };
     };
 
+    const hookedLogout =
+      typeof nativeLogout === "function"
+        ? async (providerId: string, logoutOptions?: AuthOperationOptions): Promise<void> => {
+            if (disposed || providerId !== AGY_PROVIDER_ID) {
+              return nativeLogout.call(runtime, providerId, logoutOptions);
+            }
+            if (isGatewayChildProcess()) {
+              throw new Error("Antigravity is disabled in Discord/WhatsApp gateway sessions.");
+            }
+            if (isPipeRunning()) {
+              throw new Error(
+                "Antigravity is already running a turn. Wait for it to finish or cancel it first."
+              );
+            }
+            const activeCtx = currentCtx;
+            if (!activeCtx) {
+              throw new Error("Antigravity logout requires an active Pi session.");
+            }
+            if (logoutOptions?.signal?.aborted) {
+              throw new Error("Logout cancelled");
+            }
+
+            const result = await logoutAgyCli(activeCtx, {
+              skipConfirm: true,
+              signal: logoutOptions?.signal,
+            });
+
+            if (result.cancelled) {
+              refreshAuthStatus(true);
+              throw new Error("Logout cancelled");
+            }
+            if (!result.ok) {
+              refreshAuthStatus(true);
+              throw new Error(stripAntigravityPrefix(result.message));
+            }
+
+            setSignedIn(false);
+            await options.onLogoutSuccess?.(activeCtx);
+          }
+        : undefined;
+
     runtime.getProviders = hookedGetProviders;
+    if (hookedGetProvider) {
+      runtime.getProvider = hookedGetProvider;
+    }
     runtime.getProviderAuthStatus = hookedGetProviderAuthStatus;
     runtime.isUsingOAuth = hookedIsUsingOAuth;
     runtime.login = hookedLogin;
+    if (hookedListCredentials && hookedLogout) {
+      runtime.listCredentials = hookedListCredentials;
+      runtime.logout = hookedLogout;
+    }
     hookedRuntime = runtime;
 
     restoreRuntime = () => {
+      disposed = true;
       if (runtime.getProviders === hookedGetProviders) {
         runtime.getProviders = nativeGetProviders;
+      }
+      if (hookedGetProvider && runtime.getProvider === hookedGetProvider) {
+        runtime.getProvider = nativeGetProvider;
       }
       if (runtime.getProviderAuthStatus === hookedGetProviderAuthStatus) {
         runtime.getProviderAuthStatus = nativeGetProviderAuthStatus;
@@ -340,8 +471,14 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
       if (runtime.isUsingOAuth === hookedIsUsingOAuth) {
         runtime.isUsingOAuth = nativeIsUsingOAuth;
       }
+      if (hookedListCredentials && runtime.listCredentials === hookedListCredentials) {
+        runtime.listCredentials = nativeListCredentials;
+      }
       if (runtime.login === hookedLogin) {
         runtime.login = nativeLogin;
+      }
+      if (hookedLogout && runtime.logout === hookedLogout) {
+        runtime.logout = nativeLogout;
       }
     };
   };

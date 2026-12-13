@@ -18,13 +18,21 @@ export default async function (pi: ExtensionAPI) {
   // Register workflow & UX enhancements (working timer, continue shortcut, quota monitor & footer)
   registerUX(pi);
 
+  // Hook into Pi's ModelRuntime.logout to present native account selector on multi-account logout.
+  // Installed before registerTools so tool-level logout hooks (e.g. Antigravity) wrap outside it
+  // and unwrap in LIFO order on session_shutdown.
+  let restoreLogoutHook: (() => void) | undefined;
+  pi.on("session_start", async (_event, ctx) => {
+    restoreLogoutHook = installLogoutHook(ctx);
+  });
+
   // Register agent capabilities & tools (scout search, web search/fetch, commit sub-agent, output compressor)
   registerTools(pi);
   await registerDiscordGateway(pi);
   registerWhatsAppGateway(pi);
 
-  // Hook into Pi's ModelRuntime.logout to present native account selector on multi-account logout
-  pi.on("session_start", async (_event, ctx) => {
-    installLogoutHook(ctx);
+  pi.on("session_shutdown", () => {
+    restoreLogoutHook?.();
+    restoreLogoutHook = undefined;
   });
 }

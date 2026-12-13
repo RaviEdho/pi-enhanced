@@ -13,18 +13,36 @@ const PROVIDER_NAMES: Record<string, string> = {
   [OPENCODE_GO_ID]: OPENCODE_GO_NAME,
 };
 
+interface MultiAccountLogoutHandle {
+  updateCtx: (ctx: ExtensionContext) => void;
+  restore: () => void;
+}
+
+const activeLogoutHooks = new WeakMap<object, MultiAccountLogoutHandle>();
+
 /**
  * Installs a lightweight hook on Pi's ModelRuntime.logout to intercept provider logouts
  * when multiple accounts are configured for that provider.
+ *
+ * Returns a cleanup callback that restores the previous `runtime.logout` handler.
  */
-export function installLogoutHook(ctx: ExtensionContext): void {
+export function installLogoutHook(ctx: ExtensionContext): () => void {
   const modelRegistry = ctx.modelRegistry as unknown as { runtime?: any };
   const runtime = modelRegistry?.runtime;
-  if (!runtime || typeof runtime.logout !== "function" || runtime.logout._isMultiAccountHooked) {
-    return;
+  if (!runtime || typeof runtime.logout !== "function") {
+    return () => {};
   }
 
-  const nativeLogout = runtime.logout.bind(runtime);
+  const existing = activeLogoutHooks.get(runtime);
+  if (existing) {
+    existing.updateCtx(ctx);
+    return existing.restore;
+  }
+
+  let currentCtx = ctx;
+  let disposed = false;
+  const rawNativeLogout = runtime.logout;
+  const nativeLogout = rawNativeLogout.bind(runtime);
   const originalLogout = async (providerId: string, options: any) => {
     const result = await nativeLogout(providerId, options);
     if (providerId === "ollama-cloud") {
@@ -36,8 +54,12 @@ export function installLogoutHook(ctx: ExtensionContext): void {
   };
 
   const hookedLogout = async (providerId: string, options: any = {}) => {
+    if (disposed) {
+      return nativeLogout(providerId, options);
+    }
+
     // In non-TUI modes or if UI is unavailable, fall back to native logout
-    if (!ctx.hasUI || ctx.mode !== "tui") {
+    if (!currentCtx.hasUI || currentCtx.mode !== "tui") {
       return originalLogout(providerId, options);
     }
 
@@ -76,7 +98,7 @@ export function installLogoutHook(ctx: ExtensionContext): void {
     const allOptionLabel = `All accounts (${accounts.length})`;
     optionsList.push(allOptionLabel);
 
-    const selected = await ctx.ui.select(
+    const selected = await currentCtx.ui.select(
       `Select ${providerName} account to logout:`,
       optionsList
     );
@@ -90,7 +112,7 @@ export function installLogoutHook(ctx: ExtensionContext): void {
     if (selected === allOptionLabel) {
       store.removeAllForProvider(providerId);
       const res = await originalLogout(providerId, options);
-      ctx.ui.notify(`Logged out of all ${providerName} accounts.`, "info");
+      currentCtx.ui.notify(`Logged out of all ${providerName} accounts.`, "info");
       return res;
     }
 
@@ -106,7 +128,7 @@ export function installLogoutHook(ctx: ExtensionContext): void {
 
     if (newActive) {
       const newActiveIdentity = accountIdentity(newActive);
-      ctx.ui.notify(
+      currentCtx.ui.notify(
         `Logged out ${chosenIdentity}. Active account is now ${newActiveIdentity}.`,
         "info"
       );
@@ -117,11 +139,31 @@ export function installLogoutHook(ctx: ExtensionContext): void {
         // Ignore refresh errors
       }
     } else {
-      ctx.ui.notify(`Logged out ${chosenIdentity}.`, "info");
+      currentCtx.ui.notify(`Logged out ${chosenIdentity}.`, "info");
       return originalLogout(providerId, options);
     }
   };
 
   hookedLogout._isMultiAccountHooked = true;
   runtime.logout = hookedLogout;
+
+  const restore = () => {
+    if (disposed) return;
+    disposed = true;
+    if (activeLogoutHooks.get(runtime)?.restore === restore) {
+      activeLogoutHooks.delete(runtime);
+    }
+    if (runtime.logout === hookedLogout) {
+      runtime.logout = rawNativeLogout;
+    }
+  };
+
+  activeLogoutHooks.set(runtime, {
+    updateCtx: (nextCtx) => {
+      currentCtx = nextCtx;
+    },
+    restore,
+  });
+
+  return restore;
 }
