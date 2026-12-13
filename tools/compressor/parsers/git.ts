@@ -100,12 +100,15 @@ function filterGitStatus(raw: string): ParsedOutput {
   let branchTracking = "";
 
   for (const line of lines) {
-    const trimmed = line.trim();
-
-    // Working tree clean check
-    if (trimmed.includes("nothing to commit, working tree clean")) {
-      return { text: "clean: working tree clean", lossy: false };
+    // Tab-indented lines are file entries in long-form `git status` (never
+    // headers or guidance). Keep them verbatim (normalized to 2 spaces) even
+    // if a path spells a git phrase like "nothing to commit, working tree clean".
+    if (line.startsWith("\t")) {
+      filtered.push(line.replace(/^\t+/, "  ").trimEnd());
+      continue;
     }
+
+    const trimmed = line.trim();
 
     // Branch headers
     if (trimmed.startsWith("On branch ")) {
@@ -141,8 +144,8 @@ function filterGitStatus(raw: string): ParsedOutput {
     if (trimmed.startsWith("nothing added to commit but untracked files present")) continue;
 
     if (trimmed.length > 0) {
-      // Normalize indentation: replace leading tabs or deep indentation with 2 spaces
-      const formatted = line.replace(/^\t+/, "  ").replace(/^\s{4,}/, "  ").trimEnd();
+      // Normalize deep indentation while preserving short/porcelain status prefixes.
+      const formatted = line.replace(/^\s{4,}/, "  ").trimEnd();
       filtered.push(formatted);
     }
   }
@@ -253,10 +256,16 @@ function filterGitDiff(raw: string): ParsedOutput {
 }
 
 /**
- * Filters `git show`: retains commit metadata and cleans or budgets diff content.
+ * Filters `git show`: retains commit/tag metadata and cleans or budgets diff content.
+ * Bare blob dumps (e.g. `git show <blob-sha>`) do not start with a commit or tag header
+ * and return `{ passthrough: true }` so callers deliver raw bytes unmodified.
  */
-function filterGitShow(raw: string): ParsedOutput {
+function filterGitShow(raw: string): ParserResult {
   const lines = raw.split("\n");
+  const firstLine = lines[0] ?? "";
+  if (!/^(?:commit [0-9a-f]{7,64}\b|tag \S+)/.test(firstLine)) {
+    return { text: raw, lossy: false, passthrough: true };
+  }
   const diffIndex = lines.findIndex((l) => l.startsWith("diff --git "));
 
   if (diffIndex === -1) {
@@ -376,8 +385,12 @@ function filterGitPull(raw: string): ParsedOutput {
  * Compacts multi-line commit blocks into single-line formats.
  * Lossless if <= 30 commits; caps at 30 if deep log is printed.
  */
-function filterGitLog(raw: string): ParsedOutput {
+function filterGitLog(raw: string): ParserResult {
   const lines = raw.split("\n");
+  // Do not collapse `git log` output carrying patches or diffstats.
+  if (lines.some((l) => l.startsWith("diff --git ") || /^\s+\d+\s+files?\s+changed\b/.test(l))) {
+    return null;
+  }
   const hasCommitBlocks = lines.some((l) => l.startsWith("commit "));
 
   if (hasCommitBlocks) {

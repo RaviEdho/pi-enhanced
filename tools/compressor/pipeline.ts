@@ -1,4 +1,4 @@
-import { getFilterCommand } from "./command.js";
+import { getFilterCommand, isGitShowBlobCommand } from "./command.js";
 import { filterGitCommand } from "./parsers/git.js";
 import { filterLintCommand } from "./parsers/lint.js";
 import { filterSystemCommand } from "./parsers/system.js";
@@ -14,12 +14,12 @@ import type { DeclarativeRule, FilterResult, ParserResult } from "./types.js";
 /**
  * Normalizes parser output into a uniform text and lossy flag.
  */
-function normalizeParserResult(res: ParserResult): { text: string; lossy: boolean } | null {
+function normalizeParserResult(res: ParserResult): { text: string; lossy: boolean; passthrough?: boolean } | null {
   if (res === null) return null;
   if (typeof res === "string") {
     return { text: res, lossy: false };
   }
-  return { text: res.text, lossy: res.lossy ?? false };
+  return { text: res.text, lossy: res.lossy ?? false, passthrough: res.passthrough };
 }
 
 export function formatRecallHint(id: string): string {
@@ -32,6 +32,10 @@ export function runFilterPipeline(
   rawOutput: string,
   isError: boolean
 ): FilterResult | null {
+  if (isGitShowBlobCommand(command)) {
+    return null;
+  }
+
   const originalBytes = Buffer.byteLength(rawOutput, "utf8");
 
   // Phase 1: Pre-clean ANSI codes and carriage returns
@@ -41,12 +45,15 @@ export function runFilterPipeline(
   // cleanup: their combined output cannot safely be attributed to one parser.
   command = filterCommand ?? "";
 
-  let parsed: { text: string; lossy: boolean } | null = null;
+  let parsed: { text: string; lossy: boolean; passthrough?: boolean } | null = null;
   let filterName = "generic";
   let isDeclarative = false;
 
   // Phase 2: Specialized ecosystem parsers
   parsed = isError ? null : normalizeParserResult(filterGitCommand(command, cleaned, isError));
+  if (parsed?.passthrough) {
+    return null;
+  }
   if (parsed !== null) {
     filterName = "git";
   }

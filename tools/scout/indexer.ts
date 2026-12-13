@@ -149,11 +149,21 @@ export class FileIndexer {
   public async refreshGitStatus(): Promise<void> {
     this.lastGitRefreshTime = performance.now();
     try {
-      const { stdout } = await execFileAsync("git", ["status", "--porcelain", "-uall"], {
-        cwd: this.cwd,
-        timeout: 5000,
-        maxBuffer: 5 * 1024 * 1024,
-      });
+      const [{ stdout }, prefixRes] = await Promise.all([
+        execFileAsync("git", ["status", "--porcelain", "-uall", "--", "."], {
+          cwd: this.cwd,
+          timeout: 5000,
+          maxBuffer: 5 * 1024 * 1024,
+        }),
+        execFileAsync("git", ["rev-parse", "--show-prefix"], {
+          cwd: this.cwd,
+          timeout: 5000,
+          maxBuffer: 64 * 1024,
+        }).catch(() => ({ stdout: "" })),
+      ]);
+
+      const rawPrefix = prefixRes.stdout.trim().replace(/\\/g, "/");
+      const repoPrefix = rawPrefix ? (rawPrefix.endsWith("/") ? rawPrefix : `${rawPrefix}/`) : "";
 
       this.gitStatuses.clear();
       this.deletedPaths.clear();
@@ -173,6 +183,11 @@ export class FileIndexer {
           }
         }
         filePath = filePath.replace(/\\/g, "/");
+        if (repoPrefix) {
+          if (!filePath.startsWith(repoPrefix)) continue;
+          filePath = filePath.slice(repoPrefix.length);
+        }
+        if (!filePath) continue;
 
         let status: GitFileStatus | undefined;
         if (x === "?" && y === "?") {
@@ -680,7 +695,7 @@ export class FileIndexer {
           }
 
           fileMatchCount++;
-          const { isDefinition, isImport } = classifyLine(line, { start: matchStart, end: matchEnd });
+          const { isDefinition, isImport } = classifyLine(line, { start: matchStart, end: matchEnd }, file.relativePath);
 
           if (fileCountsMap) {
             totalCountMatches++;
@@ -780,7 +795,7 @@ export class FileIndexer {
         let fileMatchCount = 0;
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i];
-          const declaration = classifyLine(line);
+          const declaration = classifyLine(line, undefined, file.relativePath);
           const symbolMatch = declaration.definedSymbol ? fuzzyMatch(pattern, declaration.definedSymbol) : null;
           // A greedy whole-line alignment can consume keyword characters
           // before reaching the name (e.g. the 'n' in `function Needle`). Give
@@ -794,7 +809,7 @@ export class FileIndexer {
             fileMatchCount++;
             const { isDefinition, isImport } = classifyLine(line, {
               start: fuzzyRes.matchRanges[0][0], end: fuzzyRes.matchRanges[0][1], ranges: fuzzyRes.matchRanges,
-            });
+            }, file.relativePath);
             matches.push({
               filePath: file.relativePath,
               lineNumber: i + 1,
@@ -919,7 +934,7 @@ export class FileIndexer {
             }
 
             fileMatchCount++;
-            const { isDefinition, isImport } = classifyLine(line, { start: idx, end: idx + pattern.length });
+            const { isDefinition, isImport } = classifyLine(line, { start: idx, end: idx + pattern.length }, file.relativePath);
 
             if (fileCountsMap) {
               totalCountMatches++;

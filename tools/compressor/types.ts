@@ -10,6 +10,8 @@ export interface FilterResult {
 export interface ParsedOutput {
   text: string;
   lossy?: boolean;
+  /** Signal exact raw passthrough, bypassing generic cleanup and deduplication. */
+  passthrough?: boolean;
 }
 
 export type ParserResult = string | ParsedOutput | null;

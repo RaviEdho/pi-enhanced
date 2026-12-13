@@ -212,7 +212,7 @@ Repeated display reads of settings and credentials share a 250ms file-check wind
 
 Scout honors Git ignore rules by default while retaining fixed exclusions (`node_modules`, build/cache directories, and most hidden directories). Configure `scout.respectGitIgnore` and `scout.includeHidden` in `/settings-enhanced`; changes apply on the next search. In Git workspaces, a read-only `git ls-files` call per scan evaluates nested `.gitignore`, negations, repository/global excludes and tracked exceptions. Non-Git workspaces or Git failures retain fixed exclusions. File and content searches targeting external or unindexed paths retain their broad inspection behavior.
 
-Reviewed upstream SHAs, adopted behavior, licensing boundaries, and the next-update procedure are recorded in [UPSTREAM.md](../UPSTREAM.md).
+Reviewed upstream SHAs, adopted behavior, licensing boundaries, and the next-update procedure are recorded in [upstream review checkpoints](upstream.md).
 
 Scout checks directory metadata on demand without filesystem watchers, reusing unchanged directory listings and refreshing file metadata only where needed. File contents use a memory-only LRU with a conservative 32MiB accounting budget and at most 4,096 entries; each reuse validates size, timestamps, and file identity. Directory listings and cached text are also revalidated on the next search after ten seconds, covering coarse filesystem timestamps. Files over 2MiB and known binary extensions remain excluded from content search. Explicit Git filters refresh Git status, `/scout-rescan` forces a full scan and clears cached text, and session shutdown/workspace replacement releases the active index. No cached file contents are written to disk.
 

@@ -411,7 +411,7 @@ export async function externalGrep(
       }
     }
 
-    const { isDefinition, isImport } = classifyLine(item.content, { start: matchStart, end: matchEnd });
+    const { isDefinition, isImport } = classifyLine(item.content, { start: matchStart, end: matchEnd }, item.filePath);
 
     allMatches.push({
       filePath: item.filePath,
@@ -611,7 +611,7 @@ export async function externalMultiGrep(
       }
     }
 
-    const { isDefinition, isImport } = classifyLine(item.content, { start: matchStart, end: matchEnd });
+    const { isDefinition, isImport } = classifyLine(item.content, { start: matchStart, end: matchEnd }, item.filePath);
 
     allMatches.push({
       filePath: item.filePath,

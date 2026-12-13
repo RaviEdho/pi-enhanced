@@ -23,8 +23,7 @@
     "ux",
     "gateway",
     "docs",
-    "README.md",
-    "UPSTREAM.md"
+    "README.md"
   ],
   "pi": {
     "extensions": [
