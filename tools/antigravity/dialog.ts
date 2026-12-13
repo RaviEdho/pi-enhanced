@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { sep } from "node:path";
 import type { Component, TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { matchesKey, SelectList, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
@@ -129,6 +131,16 @@ export function buildAntigravityDialogActions(state: AntigravityDialogState): An
   return actions;
 }
 
+function formatCompactPath(targetPath: string): string {
+  const home = homedir();
+  if (!home) return targetPath;
+  if (targetPath === home) return "~";
+  if (targetPath.startsWith(`${home}${sep}`)) {
+    return `~${targetPath.slice(home.length)}`;
+  }
+  return targetPath;
+}
+
 function noticeTone(level: AntigravityDialogNotice["level"]): "success" | "warning" | "error" | "accent" {
   switch (level) {
     case "success":
@@ -239,16 +251,20 @@ export class AntigravityDialog implements Component {
       }
     };
 
+    const pushStyledField = (label: string, styledValue: string) => {
+      const prefix = `${this.theme.fg("dim", `${label}:`)} `;
+      const styled = `${prefix}${styledValue}`;
+      for (const line of wrapTextWithAnsi(styled, contentWidth)) {
+        content.push(`  ${line}`);
+      }
+    };
+
     const pushField = (
       label: string,
       value: string,
       valueTone: "text" | "muted" | "warning" | "error" | "success" = "text"
     ) => {
-      const prefix = `${this.theme.fg("dim", `${label}:`)} `;
-      const styled = `${prefix}${this.theme.fg(valueTone, value)}`;
-      for (const line of wrapTextWithAnsi(styled, contentWidth)) {
-        content.push(`  ${line}`);
-      }
+      pushStyledField(label, this.theme.fg(valueTone, value));
     };
 
     if (this.state.notice?.text) {
@@ -256,12 +272,11 @@ export class AntigravityDialog implements Component {
       content.push("");
     }
 
-    pushField("CLI", `${detection.command}${detection.version ? ` (${detection.version})` : ""}`);
-    pushField(
-      "ACP",
-      detection.supportsAcp ? "available" : "unavailable (headless fallback)",
-      detection.supportsAcp ? "text" : "warning"
-    );
+    const cliLabel = `${detection.command}${detection.version ? ` (${detection.version})` : ""}`;
+    const acpStatus = detection.supportsAcp
+      ? this.theme.fg("muted", "ACP available")
+      : this.theme.fg("warning", "ACP unavailable (headless fallback)");
+    pushStyledField("CLI", `${this.theme.fg("text", cliLabel)}${this.theme.fg("dim", " · ")}${acpStatus}`);
 
     if (detection.auth?.supported) {
       if (detection.auth.signedIn) {
@@ -273,54 +288,57 @@ export class AntigravityDialog implements Component {
       pushField("Auth", "status unavailable (run Sign in to authenticate)", "muted");
     }
 
-    if (detection.policy) {
-      pushField(
-        "Policy",
-        `toolPermission=${detection.policy.toolPermission ?? "(default)"}, ` +
-          `agentMode=${detection.policy.agentMode ?? "(default)"}, ` +
-          `allowNonWorkspaceAccess=${detection.policy.allowNonWorkspaceAccess ?? false}`,
-        "muted"
-      );
-    } else {
-      pushField("Policy", "~/.gemini/antigravity-cli/settings.json not found (agy defaults apply)", "muted");
-    }
-
     pushField(
       "Models",
       models.length > 0 ? `${models.length} selectable via /model` : "none discovered",
       models.length > 0 ? "text" : "muted"
     );
-    pushField(
-      "Pipe mode",
-      pipeArmed ? "armed (Antigravity model selected)" : "off",
-      pipeArmed ? "success" : "muted"
-    );
-    pushField("Execution mode", planMode ? "plan (ACP modeId: plan)" : "implement", "muted");
 
+    const pipeLabel = pipeArmed
+      ? this.theme.fg("success", "pipe armed")
+      : this.theme.fg("muted", "pipe off");
+    const execLabel = this.theme.fg("muted", planMode ? "plan (ACP)" : "implement");
+    pushStyledField("Mode", `${pipeLabel}${this.theme.fg("dim", " · ")}${execLabel}`);
+
+    if (detection.policy) {
+      pushField(
+        "Policy",
+        `permission=${detection.policy.toolPermission ?? "default"}, ` +
+          `mode=${detection.policy.agentMode ?? "default"}, ` +
+          `non-workspace=${detection.policy.allowNonWorkspaceAccess ? "on" : "off"}`,
+        "muted"
+      );
+    } else {
+      pushField("Policy", "agy defaults (no settings.json)", "muted");
+    }
+
+    const pluginPath = formatCompactPath(pluginStatus.targetDir);
     pushField(
       "Plugin",
       pluginStatus.synced
-        ? `synced (${pluginStatus.targetDir})`
+        ? `synced (${pluginPath})`
         : pluginStatus.installed
-          ? `installed, out of sync (${pluginStatus.targetDir})`
+          ? `out of sync (${pluginPath})`
           : "not installed",
       pluginStatus.synced ? "text" : "muted"
     );
 
-    const sessionLabel = boundSessionId
-      ? `${boundSessionId}${boundModel ? ` (${boundModel})` : ""}`
-      : pendingForkSessionId
-        ? `none — next turn forks ${pendingForkSessionId}${boundModel ? ` (${boundModel})` : ""}`
-        : "none — the next turn starts one";
-    pushField("Session", sessionLabel, "muted");
+    if (!signedOut) {
+      const sessionLabel = boundSessionId
+        ? `${boundSessionId}${boundModel ? ` (${boundModel})` : ""}`
+        : pendingForkSessionId
+          ? `none — next turn forks ${pendingForkSessionId}${boundModel ? ` (${boundModel})` : ""}`
+          : "none — next turn starts one";
+      pushField("Session", sessionLabel, "muted");
 
-    if (this.state.forkedSession) {
-      const forkNote = pendingForkSessionId
-        ? "inherits parent Antigravity context via session/fork on the next turn"
-        : boundSessionId
-          ? "using its own Antigravity session"
-          : "starts its own Antigravity session";
-      pushField("Fork", forkNote, "muted");
+      if (this.state.forkedSession) {
+        const forkNote = pendingForkSessionId
+          ? "inherits parent context via session/fork on next turn"
+          : boundSessionId
+            ? "using its own Antigravity session"
+            : "starts its own Antigravity session";
+        pushField("Fork", forkNote, "muted");
+      }
     }
 
     // Avoid duplicating the generic "not signed in" warning when Auth already flags it.
@@ -340,8 +358,7 @@ export class AntigravityDialog implements Component {
     } else if (!pipeArmed) {
       content.push("");
       pushWrapped(
-        `Select an ${AGY_PROVIDER_ID}/* model in /model to chat through Antigravity, ` +
-          "or set subagent.model in /settings-enhanced.",
+        `Select a ${AGY_PROVIDER_ID}/* model in /model, or set subagent.model.`,
         "muted"
       );
     }
@@ -359,7 +376,6 @@ export class AntigravityDialog implements Component {
       content,
       actions: this.list.render(Math.max(1, width - 2)).map((line) => `  ${line}`),
       actionFocusLine: selectedIndex,
-      preferFullBody: true,
       hints: [
         keyHint("tui.select.confirm", "select"),
         keyHint("tui.select.cancel", "close"),

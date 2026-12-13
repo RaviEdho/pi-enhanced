@@ -212,8 +212,10 @@ export class DialogFrame {
       const available = Math.max(0, height - chromeHeight - hintRows - (spacious ? 2 : 0) - gap);
       // Keep controls independent from the body. If controls alone overflow,
       // their own bounded window follows the selected row, not the body scroll.
-      const bodyReserve = hasBody && available > 1
-        ? Math.min(available - 1, options.preferFullBody ? content.lines.length : 1)
+      const minActionReserve = hasActions ? Math.min(actions.lines.length, 4) : 0;
+      const maxBodyReserve = hasActions ? Math.max(1, available - minActionReserve) : available;
+      const bodyReserve = hasBody && available > (hasActions ? 1 : 0)
+        ? Math.min(maxBodyReserve, options.preferFullBody ? content.lines.length : 1)
         : 0;
       const actionHeight = hasActions
         ? Math.min(actions.lines.length, Math.max(1, available - bodyReserve))
