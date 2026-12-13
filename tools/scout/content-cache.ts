@@ -33,6 +33,29 @@ function signature(stat: FileMetadata): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 }
 
+/**
+ * Decode a file buffer using its Unicode BOM when present (UTF-8, UTF-16LE,
+ * UTF-16BE), falling back to UTF-8. Excludes UTF-32LE (`FF FE 00 00`) so it
+ * remains classified as binary rather than misdecoded as UTF-16LE.
+ */
+function decodeTextBuffer(buffer: Buffer, length: number): string {
+  if (length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+    return buffer.toString("utf8", 3, length);
+  }
+  if (length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+    const isUtf32Le = length >= 4 && buffer[2] === 0x00 && buffer[3] === 0x00;
+    if (!isUtf32Le && (length - 2) % 2 === 0) {
+      return buffer.toString("utf16le", 2, length);
+    }
+  }
+  if (length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff && (length - 2) % 2 === 0) {
+    const payload = buffer.subarray(2, length);
+    payload.swap16();
+    return payload.toString("utf16le");
+  }
+  return buffer.toString("utf8", 0, length);
+}
+
 /** Bounded, memory-only LRU. Every reuse validates the file, including atomic replacements. */
 export class FileContentCache {
   private entries = new Map<string, CachedContent>();
@@ -113,7 +136,7 @@ export class FileContentCache {
         const current = await fs.promises.lstat(filePath);
         if (!current.isFile() || length !== before.size ||
           signature(after) !== signature(before) || signature(current) !== signature(before)) continue;
-        const text = buffer.toString("utf8", 0, length);
+        const text = decodeTextBuffer(buffer, length);
         const binary = text.includes("\0");
         const lines = binary ? undefined : text.split("\n");
         // Conservative accounting includes decoded text, line/string overhead and metadata.

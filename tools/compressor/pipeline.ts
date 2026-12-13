@@ -8,6 +8,7 @@ import {
   collapseConsecutiveDuplicates,
   collapseEmptyLines,
   preCleanOutput,
+  repairUtf16AsUtf8,
 } from "./sanitizer.js";
 import type { DeclarativeRule, FilterResult, ParserResult } from "./types.js";
 
@@ -38,8 +39,10 @@ export function runFilterPipeline(
 
   const originalBytes = Buffer.byteLength(rawOutput, "utf8");
 
-  // Phase 1: Pre-clean ANSI codes and carriage returns
-  const cleaned = preCleanOutput(rawOutput);
+  // Phase 1: Repair UTF-16-as-UTF-8 NUL artifacts, strip BOM/ANSI, and resolve CRs
+  const repaired = repairUtf16AsUtf8(rawOutput);
+  const hadUtf16Repair = repaired !== rawOutput;
+  const cleaned = preCleanOutput(repaired);
   const filterCommand = getFilterCommand(command);
   // Unknown, chained, piped, redirected, or script commands only get generic
   // cleanup: their combined output cannot safely be attributed to one parser.
@@ -104,6 +107,15 @@ export function runFilterPipeline(
         filterName = "dedup";
       }
     }
+  }
+
+  // If UTF-16-as-UTF-8 repair stripped NUL artifacts (e.g. `wsl.exe`) and no
+  // downstream parser or dedup rewrote the output, still deliver the repaired
+  // text rather than falling back to the raw NUL-interleaved string.
+  // Keep lossy: false — stripping encoding-artifact NULs is repair, not truncation.
+  if (parsed === null && hadUtf16Repair) {
+    parsed = { text: cleaned, lossy: false };
+    filterName = "utf16-repair";
   }
 
   // If no parser matched or the output was unchanged, pass through
