@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerGitCommands } from "./git/index.js";
 import { registerOutputCompressor } from "./compressor/index.js";
-import { isScoutToolActive, registerScoutCommands, registerScoutTools } from "./scout/register.js";
+import { registerScoutCommands } from "./scout/register.js";
 import { registerSearchInterceptor } from "./scout/interceptor.js";
 import { registerWebSearch } from "./web/index.js";
 import { registerSubagent } from "./subagent/index.js";
@@ -17,9 +17,7 @@ export function registerTools(pi: ExtensionAPI): void {
   // 2. registerSearchInterceptor must run before registerOutputCompressor so Scout
   //    replaces intercepted search results and marks `details.scoutIntercepted` before
   //    the compressor inspects `tool_result`.
-  registerScoutTools(pi);
   registerSearchInterceptor(pi, {
-    isToolAvailable: isScoutToolActive,
     disposeOnShutdown: true,
   });
   registerScoutCommands(pi);

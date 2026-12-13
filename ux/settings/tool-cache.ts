@@ -1,6 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { isFeedbackToolActive } from "../../tools/feedback/index.js";
-import { isScoutActive } from "../../tools/scout/register.js";
 import { isSubagentActive } from "../../tools/subagent/index.js";
 import { isWebActive } from "../../tools/web/index.js";
 import type { EnhancedSettingKey } from "./types.js";
@@ -12,7 +11,6 @@ export const TOOL_CACHE_WARNING_COST_USD = 0.01;
 
 export const TOOL_CACHE_SETTINGS = {
   "feedback.askUser": { label: "Ask User Tools ('ask_user')", isActive: isFeedbackToolActive },
-  "scout.enabled": { label: "Scout Search Tools ('find', 'grep')", isActive: isScoutActive },
   "subagent.enabled": {
     label: "Subagent Tools ('subagent', 'subagent_status', 'subagent_list', 'subagent_cancel')",
     isActive: isSubagentActive,

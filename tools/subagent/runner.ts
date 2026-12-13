@@ -14,12 +14,7 @@ import { handleElicitationRequest } from "../antigravity/elicitation.js";
 import { runAntigravityTask } from "../antigravity/run.js";
 import { confirmToolPermission, isToolCallSettled } from "../antigravity/tool-components.js";
 import type { AntigravityEffort, ToolCallRecord } from "../antigravity/types.js";
-import {
-  createFindToolDefinition,
-  createGrepToolDefinition,
-} from "../scout/tools.js";
 import { registerSearchInterceptor } from "../scout/interceptor.js";
-import { isScoutToolActive } from "../scout/register.js";
 import { registerCompressorToolResult } from "../compressor/index.js";
 import {
   createWebFetchToolDefinition,
@@ -43,7 +38,7 @@ AUTONOMY & HEADLESS ENVIRONMENT:
 - If you encounter a fundamental blocker, missing permission, dangerous/destructive action (e.g. git reset --hard, database drops), or a major architectural fork that genuinely requires higher-level decision-making from the main agent, call the 'escalate' tool to cleanly hand off control with your partial findings and recommended options.
 
 TOOL USAGE:
-- Use dedicated search tools ('find', 'grep') and web tools ('web_search', 'web_fetch') whenever appropriate instead of running verbose shell commands.
+- Use web tools ('web_search', 'web_fetch') when external research is needed; standard shell search commands ('rg', 'grep', 'find', 'fd') are transparently accelerated by Scout.
 - Keep your final output informative but concise so it integrates cleanly back into the parent conversation.`;
 
 const ALL_SUBAGENT_TOOL_NAMES = [
@@ -51,8 +46,6 @@ const ALL_SUBAGENT_TOOL_NAMES = [
   "bash",
   "edit",
   "write",
-  "find",
-  "grep",
   "web_search",
   "web_fetch",
   "escalate",
@@ -280,8 +273,6 @@ export async function runSubagent(options: SubagentRunOptions): Promise<Subagent
 
   // Provide enhanced custom tool definitions to the isolated session
   const customTools = [
-    createFindToolDefinition("find"),
-    createGrepToolDefinition("grep"),
     createWebSearchToolDefinition(),
     createWebFetchToolDefinition(),
     createEscalateToolDefinition((payload) => {
@@ -308,9 +299,7 @@ export async function runSubagent(options: SubagentRunOptions): Promise<Subagent
       (pi) => {
         // Register Scout before Compressor so intercepted shell searches are
         // replaced and marked before output compression runs.
-        registerSearchInterceptor(pi, {
-          isToolAvailable: (tool) => selectedTools.includes(tool) && isScoutToolActive(tool),
-        });
+        registerSearchInterceptor(pi);
         registerCompressorToolResult(pi);
       },
     ],

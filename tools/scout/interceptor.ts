@@ -4,7 +4,7 @@ import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { executeShellCommand } from "./cli.js";
 import { disposeScoutIndex, executeParsedSearch } from "./engine.js";
 import { resolveTargetPath } from "./external.js";
-import { appendScoutFooter } from "./formatter.js";
+import { appendScoutFooter, formatCursorNoticeForShell, stripScoutCursorPrefix } from "./formatter.js";
 import { FrecencyTracker } from "./frecency.js";
 import {
   parseSearchCommand,
@@ -27,9 +27,7 @@ const PENDING_SEARCH_TTL_MS = 15 * 60 * 1000;
 export interface SearchInterceptorOptions {
   /** Override check for whether shell search interception is active. Defaults to `scout.interceptShell`. */
   isEnabled?: () => boolean;
-  /** Checks whether the matching Scout tool (`find`/`grep`) is active in the session for steering tips. Defaults to `false`. */
-  isToolAvailable?: (tool: "find" | "grep") => boolean;
-  /** Dispose the shared index and flush frecency on `session_shutdown` when running without `registerScoutTools`. */
+  /** Dispose the shared index and flush frecency on `session_shutdown`. */
   disposeOnShutdown?: boolean;
 }
 
@@ -56,7 +54,6 @@ export function registerSearchInterceptor(
 ): void {
   const pendingShellSearches = new Map<string, PendingSearchExecution>();
   const isEnabled = options.isEnabled ?? (() => EnhancedSettingsStore.getInstance().get("scout.interceptShell"));
-  const isToolAvailable = options.isToolAvailable ?? (() => false);
 
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName !== "bash" && event.toolName !== "powershell") {
@@ -114,9 +111,13 @@ export function registerSearchInterceptor(
     if (!pending) return;
     pendingShellSearches.delete(event.toolCallId);
 
+    // Restore the original command (mutated to `:` / `$null` in `tool_call`)
+    // so downstream hooks such as the output compressor see the real command on fallback.
+    if (typeof event.input === "object" && event.input !== null) {
+      (event.input as { command?: string }).command = pending.rawCommand;
+    }
+
     const cwd = ctx?.cwd || process.cwd();
-    const suggestedTool = pending.command.type === "grep" ? "grep" : "find";
-    const toolActive = isToolAvailable(suggestedTool);
 
     const baseDetails =
       typeof event.details === "object" && event.details !== null
@@ -142,11 +143,15 @@ export function registerSearchInterceptor(
         ) {
           trailingNotes.push("scan cap reached; results are partial");
         }
-        if (toolActive) {
-          trailingNotes.push(`tip: use \`${suggestedTool}\` tool directly`);
-        }
+        const formattedOutput = pending.command.countTotalOnly
+          ? res.output.trim()
+          : appendScoutFooter(
+              formatCursorNoticeForShell(res.output, pending.rawCommand, true),
+              ["scout"],
+              trailingNotes
+            );
         return {
-          content: [{ type: "text", text: appendScoutFooter(res.output, ["scout"], trailingNotes) }],
+          content: [{ type: "text", text: formattedOutput }],
           details: {
             ...baseDetails,
             ...(typeof res.details === "object" && res.details !== null ? res.details : {}),
@@ -160,7 +165,8 @@ export function registerSearchInterceptor(
     }
 
     try {
-      const { rawOutput, exitCode } = await executeShellCommand(pending.rawCommand, cwd, "ignore");
+      const fallbackCommand = stripScoutCursorPrefix(pending.rawCommand) || pending.rawCommand;
+      const { rawOutput, exitCode } = await executeShellCommand(fallbackCommand, cwd, "ignore");
       const trimmed = rawOutput.trimEnd();
       return {
         content: [

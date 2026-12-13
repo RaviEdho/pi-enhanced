@@ -1,7 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getPlanModeDirective, IMPLEMENT_MODE_DIRECTIVE } from "./prompt.js";
 import { isFeedbackToolActive } from "../../tools/feedback/index.js";
-import { isScoutActive } from "../../tools/scout/register.js";
 import { isWebActive } from "../../tools/web/index.js";
 import { isSafeBashCommand } from "./safe-bash.js";
 import type { PlanModeState } from "./types.js";
@@ -295,7 +294,6 @@ export class PlanModeManager {
     if (this.enabled) {
       return getPlanModeDirective({
         askUserEnabled: isFeedbackToolActive(),
-        scoutEnabled: isScoutActive(),
         webEnabled: isWebActive(),
       });
     }

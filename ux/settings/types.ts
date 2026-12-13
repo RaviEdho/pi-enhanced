@@ -33,8 +33,6 @@ export function isThinkingSetting(key: EnhancedSettingKey): key is keyof typeof 
 }
 
 export interface EnhancedSettings {
-  /** In-memory code search engine exposing find and grep tools. */
-  "scout.enabled": boolean;
   /** Transparently intercept shell grep/find/rg commands via the Scout engine. */
   "scout.interceptShell": boolean;
   /** Apply Git's ignore rules in workspace searches (fixed exclusions still apply). */
@@ -186,14 +184,6 @@ export interface SettingDefinition<K extends EnhancedSettingKey = EnhancedSettin
 
 export const SETTING_DEFINITIONS: { [K in EnhancedSettingKey]: SettingDefinition<K> } = {
   // ── Agent Tools ──
-  "scout.enabled": {
-    key: "scout.enabled",
-    label: "Scout Search Tools",
-    category: "Agent Tools",
-    description: "In-memory search tools (find, grep). Toggling mid-session can invalidate the prompt cache",
-    defaultValue: true,
-    options: ["enabled", "disabled"],
-  },
   "scout.interceptShell": {
     key: "scout.interceptShell",
     label: "Scout Shell Interceptor",
@@ -418,7 +408,6 @@ export const SETTING_DEFINITIONS: { [K in EnhancedSettingKey]: SettingDefinition
 };
 
 export const DEFAULT_ENHANCED_SETTINGS: EnhancedSettings = {
-  "scout.enabled": SETTING_DEFINITIONS["scout.enabled"].defaultValue,
   "scout.interceptShell": SETTING_DEFINITIONS["scout.interceptShell"].defaultValue,
   "scout.respectGitIgnore": SETTING_DEFINITIONS["scout.respectGitIgnore"].defaultValue,
   "scout.includeHidden": SETTING_DEFINITIONS["scout.includeHidden"].defaultValue,

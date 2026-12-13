@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { queryScoutDaemon, resolveScoutSocketPath, type ScoutDaemonRequest, type ScoutDaemonResponse } from "./daemon-client.mjs";
 import { disposeScoutIndex, executeParsedSearch, loadFileIndexer } from "./engine.js";
 import { resolveTargetPath } from "./external.js";
-import { appendScoutFooter } from "./formatter.js";
+import { appendScoutFooter, formatCursorNoticeForShell } from "./formatter.js";
 import { FrecencyTracker } from "./frecency.js";
 import { parseSearchCommand } from "./search-command.js";
 
@@ -31,19 +31,6 @@ function resolveIdleTimeoutMs(): number {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 100) return DEFAULT_IDLE_MS;
   return Math.floor(parsed);
-}
-
-function formatCursorNoticeForShell(output: string, command: string, warm: boolean): string {
-  if (!warm) {
-    return output
-      .replace(/\s*\.\s*use cursor="[^"]+" for next page/g, "")
-      .replace(/\n*\[use cursor="[^"]+" for next page\]\s*$/g, "")
-      .trimEnd();
-  }
-  const baseCommand = command.replace(/^(?:SCOUT_CURSOR=(?:"[^"]*"|'[^']*'|\S+)\s+)+/, "");
-  return output.replace(/use cursor="([^"]+)" for next page/g, (_m, cursor: string) => {
-    return `next page: SCOUT_CURSOR=${cursor} ${baseCommand}`;
-  });
 }
 
 export function formatScoutCliOutput(

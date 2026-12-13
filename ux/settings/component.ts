@@ -20,7 +20,6 @@ import { FETCH_PROVIDER_LABELS } from "../../tools/web/fetch/types.js";
 import { SEARCH_PROVIDER_LABELS } from "../../tools/web/types.js";
 import { refreshProviderCatalogs } from "../../providers/refresh.js";
 import { isFeedbackToolActive } from "../../tools/feedback/index.js";
-import { isScoutActive } from "../../tools/scout/register.js";
 import { isSubagentActive } from "../../tools/subagent/index.js";
 import { isWebActive } from "../../tools/web/index.js";
 import { DialogFrame, renderDialogActions } from "../dialog.js";
@@ -173,7 +172,6 @@ export class EnhancedSettingsComponent implements Component {
     this.ctx = ctx;
     this.store = EnhancedSettingsStore.getInstance();
     this.compactionDisabledByExternal = ctx?.model?.provider === AGY_USAGE_PROVIDER_ID;
-    const scoutActive = isScoutActive();
     const feedbackActive = isFeedbackToolActive();
     const subagentActive = isSubagentActive();
     const webActive = isWebActive();
@@ -199,8 +197,6 @@ export class EnhancedSettingsComponent implements Component {
       // Reflect session-persisted tool states so settings view matches active session reality
       if (def.key === "feedback.askUser") {
         currentRaw = feedbackActive;
-      } else if (def.key === "scout.enabled") {
-        currentRaw = scoutActive;
       } else if (def.key === "subagent.enabled") {
         currentRaw = subagentActive;
       } else if (def.key === "web.enabled") {

@@ -1,6 +1,5 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { isFeedbackToolActive } from "../../tools/feedback/index.js";
-import { isScoutActive } from "../../tools/scout/register.js";
 import { isSubagentActive } from "../../tools/subagent/index.js";
 import { isWebActive } from "../../tools/web/index.js";
 import { refreshProviderCatalogs } from "../../providers/refresh.js";
@@ -68,7 +67,6 @@ export async function handleSettingsEnhancedCommand(
   if (action === "list") {
     const activeSettings = store.getAll();
     activeSettings["feedback.askUser"] = isFeedbackToolActive();
-    activeSettings["scout.enabled"] = isScoutActive();
     activeSettings["subagent.enabled"] = isSubagentActive();
     activeSettings["web.enabled"] = isWebActive();
     const output = formatEnhancedSettings(activeSettings, store.getFilePath(), { disabledKeys });
@@ -98,12 +96,6 @@ export async function handleSettingsEnhancedCommand(
     let note = "";
     if (key === "feedback.askUser") {
       const active = isFeedbackToolActive();
-      if (active !== val) {
-        val = active as any;
-        note = " (session active)";
-      }
-    } else if (key === "scout.enabled") {
-      const active = isScoutActive();
       if (active !== val) {
         val = active as any;
         note = " (session active)";
@@ -279,7 +271,6 @@ export async function handleSettingsEnhancedCommand(
   // Non-TUI mode fallback: print settings overview
   const activeSettings = store.getAll();
   activeSettings["feedback.askUser"] = isFeedbackToolActive();
-  activeSettings["scout.enabled"] = isScoutActive();
   activeSettings["subagent.enabled"] = isSubagentActive();
   activeSettings["web.enabled"] = isWebActive();
   const output = formatEnhancedSettings(activeSettings, store.getFilePath(), { disabledKeys });

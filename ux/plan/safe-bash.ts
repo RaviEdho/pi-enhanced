@@ -30,17 +30,18 @@ const DESTRUCTIVE_PATTERNS: RegExp[] = [
 // Patterns for known safe read-only commands
 const SAFE_PATTERNS: RegExp[] = [
   // Navigation & directory inspection
-  /^\s*(pwd|dirs)\b/,
+  /^\s*(pwd|dirs|cd)\b/,
   /^\s*(ls|tree|dir)\b/,
   // File viewing & inspection
   /^\s*(cat|head|tail|less|more|bat|nl|wc|stat|file|diff|cmp|du|df)\b/,
   // Content & code search
-  /^\s*(grep|egrep|fgrep|rg|ag|ack|find|fd)\b/,
+  /^\s*(grep|egrep|fgrep|rg|ripgrep|ag|ack|find|fd|fdfind)\b/,
+  /^\s*(Get-ChildItem|gci|Select-String|sls)\b/i,
   // Text filtering (read-only stdout stream)
   /^\s*(echo|printf|sort|uniq|cut|tr|column|paste|jq|yq|awk)\b/,
   /^\s*sed\s+-n\b/,
   // Git read-only inspection
-  /^\s*git\s+(status|log|diff|show|branch|remote|config\s+--get|ls-files|ls-remote|rev-parse|describe|tag(\s+-l|\s+--list)?|check-ignore|check-ref-format|cat-file|shortlog|blame)/i,
+  /^\s*git\s+(status|log|diff|show|branch|remote|config\s+--get|grep|ls-files|ls-remote|rev-parse|describe|tag(\s+-l|\s+--list)?|check-ignore|check-ref-format|cat-file|shortlog|blame)/i,
   // Package inspection
   /^\s*npm\s+(list|ls|view|info|outdated|audit|prefix|root|explain|why)/i,
   /^\s*yarn\s+(list|info|why|audit)/i,
@@ -58,6 +59,73 @@ const SAFE_PATTERNS: RegExp[] = [
   /^\s*curl\s/i,
   /^\s*wget\s+-O\s*-/i,
 ];
+
+/**
+ * Split a shell command on chaining/pipe operators (`&&`, `||`, `;`, `|`)
+ * only when outside single or double quotes.
+ */
+function splitCommandSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = "";
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    const next = command[i + 1];
+
+    if (inSingle) {
+      current += ch;
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+
+    if (ch === "\\" && next !== undefined) {
+      current += ch + next;
+      i++;
+      continue;
+    }
+
+    if (inDouble) {
+      current += ch;
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+
+    if (ch === "'") {
+      inSingle = true;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '"') {
+      inDouble = true;
+      current += ch;
+      continue;
+    }
+
+    if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+      const trimmed = current.trim();
+      if (trimmed) segments.push(trimmed);
+      current = "";
+      i++;
+      continue;
+    }
+
+    if (ch === "|" || ch === ";") {
+      const trimmed = current.trim();
+      if (trimmed) segments.push(trimmed);
+      current = "";
+      continue;
+    }
+
+    current += ch;
+  }
+
+  const tail = current.trim();
+  if (tail) segments.push(tail);
+  return segments;
+}
 
 /**
  * Checks whether a shell command is safe to execute in Plan Mode.
@@ -83,15 +151,13 @@ export function isSafeBashCommand(command: string): { safe: boolean; reason?: st
     }
   }
 
-  // Split on chaining operators (&&, ||, ;, |) to inspect individual pipeline stages
-  // Note: we preserve quotes in simple splitting by matching outside quotes
-  const segments = trimmed
-    .split(/\s*(?:&&|\|\||;|\|)\s*/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
+  // Split on chaining operators (&&, ||, ;, |) outside quotes to inspect individual pipeline stages
+  const segments = splitCommandSegments(trimmed);
 
   for (const segment of segments) {
-    const isSafe = SAFE_PATTERNS.some((pattern) => pattern.test(segment));
+    // Allow Scout pagination cursor prefix (e.g. `SCOUT_CURSOR=s_abc123 rg ...`)
+    const normalizedSegment = segment.replace(/^(?:SCOUT_CURSOR=[A-Za-z0-9_-]+\s+)+/, "");
+    const isSafe = SAFE_PATTERNS.some((pattern) => pattern.test(normalizedSegment));
     if (!isSafe) {
       return {
         safe: false,

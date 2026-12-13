@@ -254,6 +254,31 @@ export function formatGrepCountsOutput(
 }
 
 const TRAILING_FOOTER_RE = /\n\n\[([^\n\]]+)\]\s*$/;
+const SCOUT_CURSOR_PREFIX_RE = /^(?:SCOUT_CURSOR=(?:"[^"]*"|'[^']*'|\S+)\s+)+/;
+
+/**
+ * Strip leading `SCOUT_CURSOR=...` environment assignments from a shell command.
+ */
+export function stripScoutCursorPrefix(command: string): string {
+  return command.replace(SCOUT_CURSOR_PREFIX_RE, "");
+}
+
+/**
+ * Rewrite tool-style `use cursor="..." for next page` notices into runnable
+ * `next page: SCOUT_CURSOR=<id> <command>` shell hints (or strip them when cold).
+ */
+export function formatCursorNoticeForShell(output: string, command: string, warm: boolean): string {
+  if (!warm) {
+    return output
+      .replace(/\s*\.\s*use cursor="[^"]+" for next page/g, "")
+      .replace(/\n*\[use cursor="[^"]+" for next page\]\s*$/g, "")
+      .trimEnd();
+  }
+  const baseCommand = stripScoutCursorPrefix(command);
+  return output.replace(/use cursor="([^"]+)" for next page/g, (_m, cursor: string) => {
+    return `next page: SCOUT_CURSOR=${cursor} ${baseCommand}`;
+  });
+}
 
 /**
  * Append subtle scout metadata tags to the trailing `[...]` footer,
