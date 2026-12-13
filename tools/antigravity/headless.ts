@@ -10,6 +10,7 @@
 
 import { spawn } from "node:child_process";
 import { resolveAgyCommand } from "./detect.js";
+import { normalizeToolOutput } from "./normalize.js";
 import type {
   AntigravityProgress,
   AntigravityTaskOptions,
@@ -187,10 +188,21 @@ export async function runTaskHeadless(options: AntigravityTaskOptions): Promise<
               progress.text += step.text_delta;
               emit();
             } else if (step.step_type === "tool" && step.tool_info) {
+              const name = step.tool_info.name ?? step.tool_name ?? "tool";
+              const params = step.tool_info.parameters;
+              const normalized =
+                step.tool_info.output !== undefined
+                  ? normalizeToolOutput({ name, args: params, rawOutput: step.tool_info.output })
+                  : undefined;
               progress.tools.push({
-                name: step.tool_info.name ?? step.tool_name ?? "tool",
+                name,
                 title: step.tool_info.name ?? step.tool_name ?? "",
-                output: step.tool_info.output,
+                args: params,
+                status: step.state,
+                output: normalized?.output,
+                exitCode: normalized?.exitCode,
+                truncated: normalized?.truncated,
+                fullOutputPath: normalized?.fullOutputPath,
               });
               emit();
             }

@@ -18,7 +18,7 @@ import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { AcpClient, AcpError, type AcpSpawnOptions } from "./acp-client.js";
 import { resolveAgyCommand } from "./detect.js";
 import { summarizeElicitationResponse } from "./elicitation.js";
-import { normalizeCommandOutput, normalizeSearchWebOutput } from "./normalize.js";
+import { normalizeToolOutput } from "./normalize.js";
 import { parseSteps } from "./steps-widget.js";
 import type {
   AgyExecutionMode,
@@ -94,11 +94,70 @@ function consumeSpooledToolOutput(
   }
 }
 
-function readTranscriptSearchOutput(
+interface TranscriptToolCall {
+  name?: unknown;
+  args?: unknown;
+}
+
+interface TranscriptStep {
+  step_index?: unknown;
+  type?: unknown;
+  status?: unknown;
+  content?: unknown;
+  tool_calls?: TranscriptToolCall[];
+}
+
+const DECORATOR_ARG_KEYS = new Set(["toolsummary", "toolaction"]);
+
+function stripDecoratorArgs(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (DECORATOR_ARG_KEYS.has(key.toLowerCase())) continue;
+    if (value !== undefined) cleaned[key] = value;
+  }
+  return cleaned;
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableJson(item)).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function argsMatch(a: unknown, b: unknown): boolean {
+  const left = stripDecoratorArgs(a);
+  const right = stripDecoratorArgs(b);
+  if (!left || !right) return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length === 0 || rightKeys.length === 0) return false;
+  return stableJson(left) === stableJson(right);
+}
+
+/**
+ * Best-effort fallback for settled Antigravity tools whose ACP `tool_call_update`
+ * omits both `rawOutput` and `content` (observed on `search_web`, `manage_task`,
+ * `manage_subagents`, and other `kind: "other"` tools).
+ *
+ * `transcript_full.jsonl` logs each `PLANNER_RESPONSE.tool_calls[]` batch
+ * followed 1-to-1 by its `GENERIC` tool result steps. We only scan steps from
+ * the current turn (after the latest `USER_INPUT`) and track consumed step
+ * indices so repeated calls in one turn never collide.
+ */
+function readTranscriptToolOutput(
   sessionId: string | undefined,
-  query: string | undefined,
+  toolName: string,
+  args: Record<string, unknown> | undefined,
   consumedSteps: Set<number>
-): string | undefined {
+): { output: string; isError: boolean } | undefined {
   if (!sessionId) return undefined;
   const transcriptPath = join(
     homedir(),
@@ -115,34 +174,108 @@ function readTranscriptSearchOutput(
     const raw = readFileSync(transcriptPath, "utf8").trim();
     if (!raw) return undefined;
     const lines = raw.split("\n");
-    const expectedPrefix = query ? `The search for "${query}" returned the following summary:` : undefined;
-    let fallbackContent: { stepIndex: number; content: string } | undefined;
-
-    for (let i = lines.length - 1; i >= 0; i--) {
+    const steps: Array<{ index: number; step: TranscriptStep }> = [];
+    for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i]?.trim();
       if (!line) continue;
-      let step: { step_index?: unknown; type?: unknown; content?: unknown };
       try {
-        step = JSON.parse(line) as { step_index?: unknown; type?: unknown; content?: unknown };
+        const step = JSON.parse(line) as TranscriptStep;
+        const stepIndex = typeof step.step_index === "number" ? step.step_index : i;
+        steps.push({ index: stepIndex, step });
       } catch {
         continue;
       }
-      if (step.type === "USER_INPUT") break;
-      if (step.type !== "GENERIC" || typeof step.content !== "string") continue;
-      const stepIndex = typeof step.step_index === "number" ? step.step_index : i;
-      if (consumedSteps.has(stepIndex)) continue;
-      const body = step.content.replace(/^(?:Created At|Completed At):[^\n]*\n+/gim, "").trim();
-      if (!/^The search for .* returned the following summary:/i.test(body)) continue;
-      if (expectedPrefix && body.startsWith(expectedPrefix)) {
-        consumedSteps.add(stepIndex);
-        return step.content;
-      }
-      fallbackContent ??= { stepIndex, content: step.content };
     }
 
-    if (!expectedPrefix && fallbackContent) {
-      consumedSteps.add(fallbackContent.stepIndex);
-      return fallbackContent.content;
+    let turnStart = 0;
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      if (steps[i]!.step.type === "USER_INPUT") {
+        turnStart = i + 1;
+        break;
+      }
+    }
+    const turnSteps = steps.slice(turnStart);
+
+    interface PairedResult {
+      callName: string;
+      callArgs: unknown;
+      stepIndex: number;
+      content: string;
+      isError: boolean;
+    }
+
+    const pairs: PairedResult[] = [];
+    for (let i = 0; i < turnSteps.length; i += 1) {
+      const current = turnSteps[i]!.step;
+      if (current.type !== "PLANNER_RESPONSE" || !Array.isArray(current.tool_calls) || current.tool_calls.length === 0) {
+        continue;
+      }
+      const genericSteps: Array<{ index: number; step: TranscriptStep }> = [];
+      for (let j = i + 1; j < turnSteps.length; j += 1) {
+        const candidate = turnSteps[j]!;
+        if (candidate.step.type === "PLANNER_RESPONSE" || candidate.step.type === "USER_INPUT") break;
+        if (candidate.step.type === "GENERIC" && typeof candidate.step.content === "string") {
+          genericSteps.push(candidate);
+        }
+      }
+      const count = Math.min(current.tool_calls.length, genericSteps.length);
+      for (let k = 0; k < count; k += 1) {
+        const call = current.tool_calls[k];
+        const result = genericSteps[k]!;
+        if (typeof call?.name !== "string" || !call.name) continue;
+        const status = typeof result.step.status === "string" ? result.step.status.trim().toLowerCase() : "";
+        pairs.push({
+          callName: call.name,
+          callArgs: call.args,
+          stepIndex: result.index,
+          content: result.step.content as string,
+          isError: status === "error" || status === "failed",
+        });
+      }
+    }
+
+    // 1. Exact tool name + args match in call order.
+    const exactMatch = pairs.find(
+      (pair) => !consumedSteps.has(pair.stepIndex) && pair.callName === toolName && argsMatch(pair.callArgs, args)
+    );
+    if (exactMatch) {
+      consumedSteps.add(exactMatch.stepIndex);
+      return { output: exactMatch.content, isError: exactMatch.isError };
+    }
+
+    // 2. Fallback to tool name match in call order (e.g. when a hook overwrote args).
+    const nameMatch = pairs.find((pair) => !consumedSteps.has(pair.stepIndex) && pair.callName === toolName);
+    if (nameMatch) {
+      consumedSteps.add(nameMatch.stepIndex);
+      return { output: nameMatch.content, isError: nameMatch.isError };
+    }
+
+    // 3. Legacy search_web content-prefix fallback when planner tool_calls are absent.
+    if (toolName === "search_web") {
+      const query =
+        typeof args?.query === "string"
+          ? args.query
+          : typeof args?.Query === "string"
+            ? args.Query
+            : undefined;
+      const expectedPrefix = query ? `The search for "${query}" returned the following summary:` : undefined;
+      let fallbackContent: { stepIndex: number; content: string } | undefined;
+      for (let i = turnSteps.length - 1; i >= 0; i -= 1) {
+        const candidate = turnSteps[i]!;
+        if (candidate.step.type !== "GENERIC" || typeof candidate.step.content !== "string") continue;
+        if (consumedSteps.has(candidate.index)) continue;
+        const body = candidate.step.content.replace(/^(?:Created At|Completed At):[^\n]*\n+/gim, "").trim();
+        if (!/^The search for .* returned the following summary:/i.test(body)) continue;
+        if (expectedPrefix && body.startsWith(expectedPrefix)) {
+          consumedSteps.add(candidate.index);
+          return { output: candidate.step.content, isError: false };
+        }
+        fallbackContent ??= { stepIndex: candidate.index, content: candidate.step.content };
+      }
+      if (!expectedPrefix && fallbackContent) {
+        consumedSteps.add(fallbackContent.stepIndex);
+        return { output: fallbackContent.content, isError: false };
+      }
     }
   } catch {
     // Best-effort fallback only.
@@ -157,8 +290,72 @@ function readTranscriptSearchOutput(
  */
 function textContent(content: SessionUpdate["content"]): string {
   if (!content) return "";
-  if (Array.isArray(content)) return content.map((part) => part?.text ?? "").join("");
-  return content.text ?? "";
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (!part || part.type === "diff") return "";
+        if (typeof part.text === "string") return part.text;
+        if (part.type === "content" && typeof part.content?.text === "string") return part.content.text;
+        return "";
+      })
+      .join("");
+  }
+  if (content.type === "diff") return "";
+  if (typeof content.text === "string") return content.text;
+  if (content.type === "content" && typeof content.content?.text === "string") return content.content.text;
+  return "";
+}
+
+/**
+ * Extract tool output text and exit code from all ACP `tool_call_update` shapes:
+ * - plain string `rawOutput` (observed on `read_file`)
+ * - structured `rawOutput` object (`output` / `result` / `content` / `text` or JSON fallback)
+ * - non-diff text/content blocks in `update.content` (`{ type: "content", content: { type: "text", text } }`)
+ */
+export function extractAcpToolOutput(update: SessionUpdate): { output?: string; exitCode?: number } {
+  const raw = update.rawOutput;
+  let exitCode: number | undefined;
+  let rawText: string | undefined;
+
+  if (typeof raw === "string") {
+    rawText = raw;
+  } else if (raw && typeof raw === "object") {
+    if (typeof raw.exit_code === "number") exitCode = raw.exit_code;
+    else if (typeof raw.exitCode === "number") exitCode = raw.exitCode;
+
+    if (typeof raw.output === "string") rawText = raw.output;
+    else if (typeof raw.result === "string") rawText = raw.result;
+    else if (typeof raw.content === "string") rawText = raw.content;
+    else if (typeof raw.text === "string") rawText = raw.text;
+  }
+
+  if (rawText === undefined && update.content) {
+    const parts = Array.isArray(update.content) ? update.content : [update.content];
+    const texts: string[] = [];
+    for (const part of parts) {
+      if (!part || part.type === "diff") continue;
+      if (typeof part.text === "string" && part.text) texts.push(part.text);
+      else if (part.type === "content" && typeof part.content?.text === "string" && part.content.text) {
+        texts.push(part.content.text);
+      }
+    }
+    if (texts.length > 0) {
+      rawText = texts.join("\n");
+    }
+  }
+
+  if (rawText === undefined && raw && typeof raw === "object") {
+    const payloadKeys = Object.keys(raw).filter((key) => key !== "exit_code" && key !== "exitCode");
+    if (payloadKeys.length > 0) {
+      try {
+        rawText = JSON.stringify(raw, null, 2);
+      } catch {
+        // ignore unserializable rawOutput
+      }
+    }
+  }
+
+  return { output: rawText, exitCode };
 }
 
 /** First `diff` part of a tool call, which carries the edited file's contents. */
@@ -679,62 +876,69 @@ export class Conversation {
           const entry = update.toolCallId ? toolIndex.get(update.toolCallId) : undefined;
           const toolName = update.name ?? entry?.name ?? "tool";
           const toolKind = update.kind ?? entry?.kind;
-          const isCommandTool = toolName === "run_command" || toolKind === "execute";
-          const isSearchTool = toolName === "search_web" || toolKind === "search";
-          const rawOutput = update.rawOutput?.output;
+          const mergedArgs = update.args ?? entry?.args;
+          const diff = diffPart(update.content) ?? update.diffContent?.find((part) => part.type === "diff");
+          const extracted = extractAcpToolOutput(update);
+          let rawOutput = extracted.output;
+          let recoveredError: string | undefined;
+
           const settledStatus =
             typeof update.status === "string" &&
             (update.status.toLowerCase().includes("complet") ||
               update.status === "failed" ||
               update.status === "cancelled");
+          const isFailedStatus = update.status === "failed";
+          const skipSuccessRecovery =
+            !isFailedStatus &&
+            (toolName === "update_steps" ||
+              (toolName === "ask_question" && Boolean(entry?.askUser)) ||
+              toolName === "write_file" ||
+              toolName === "edit_file" ||
+              diff !== undefined);
 
-          let spooledError: string | undefined;
-          let searchRawOutput = rawOutput;
-          if (isSearchTool && !searchRawOutput?.trim() && settledStatus) {
+          if (settledStatus && !rawOutput?.trim() && !update.error?.message && !entry?.output && !skipSuccessRecovery) {
             const spooled = consumeSpooledToolOutput(this.client.toolOutputDir, update.toolCallId);
             if (spooled) {
-              searchRawOutput = spooled.result;
-              spooledError = spooled.error;
-            } else if (!entry?.output) {
-              const args = update.args ?? entry?.args;
-              const queryArg =
-                typeof args?.query === "string"
-                  ? args.query
-                  : typeof args?.Query === "string"
-                    ? args.Query
-                    : undefined;
-              searchRawOutput = readTranscriptSearchOutput(
+              rawOutput = spooled.result;
+              recoveredError = spooled.error;
+            } else {
+              const fromTranscript = readTranscriptToolOutput(
                 this.sessionId,
-                queryArg,
+                toolName,
+                mergedArgs,
                 consumedTranscriptSteps
               );
+              if (fromTranscript) {
+                if (fromTranscript.isError && isFailedStatus) {
+                  recoveredError = normalizeToolOutput({
+                    name: toolName,
+                    kind: toolKind,
+                    args: mergedArgs,
+                    rawOutput: fromTranscript.output,
+                  }).output;
+                } else {
+                  rawOutput = fromTranscript.output;
+                }
+              }
             }
           }
 
-          // run_command returns an envelope, not raw stdout. `exit_code` is the
-          // snake_case field the agent actually sends.
-          // search_web omits rawOutput over ACP, so normalize the hook/transcript
-          // summary into Pi's web_search format when present.
-          const normalized = isCommandTool
-            ? normalizeCommandOutput(rawOutput)
-            : isSearchTool
-              ? {
-                  output: normalizeSearchWebOutput(
-                    searchRawOutput,
-                    typeof (update.args ?? entry?.args)?.query === "string"
-                      ? ((update.args ?? entry?.args)?.query as string)
-                      : undefined
-                  ),
-                }
-              : { output: rawOutput ?? "" };
-          const output = normalized.output;
-          const exitCode = update.rawOutput?.exit_code ?? update.rawOutput?.exitCode;
-          const diff = diffPart(update.content) ?? update.diffContent?.find((part) => part.type === "diff");
+          const normalized =
+            rawOutput !== undefined
+              ? normalizeToolOutput({
+                  name: toolName,
+                  kind: toolKind,
+                  args: mergedArgs,
+                  rawOutput,
+                })
+              : undefined;
+          const output = normalized?.output;
+          const exitCode = extracted.exitCode;
           if (
             output === undefined &&
             diff === undefined &&
             update.error === undefined &&
-            spooledError === undefined &&
+            recoveredError === undefined &&
             entry === undefined
           ) {
             return;
@@ -759,19 +963,21 @@ export class Conversation {
             progress.tools.push(target);
           }
           if (update.status) target.status = update.status;
+          if (update.args && !target.args) target.args = update.args;
+          if (update.title && !target.title) target.title = update.title;
           if (output !== undefined && (output !== "" || target.output === undefined)) {
             target.output = output;
           }
           if (typeof exitCode === "number") target.exitCode = exitCode;
-          else if ("exitCode" in normalized && typeof normalized.exitCode === "number") {
+          else if (normalized && typeof normalized.exitCode === "number") {
             target.exitCode = normalized.exitCode;
           }
-          if ("truncated" in normalized && normalized.truncated) {
+          if (normalized?.truncated) {
             target.truncated = true;
             target.fullOutputPath = normalized.fullOutputPath;
           }
           if (update.error?.message) target.error = update.error.message;
-          else if (spooledError) target.error = spooledError;
+          else if (recoveredError) target.error = recoveredError;
           if (diff) {
             target.diff = {
               path: diff.path,

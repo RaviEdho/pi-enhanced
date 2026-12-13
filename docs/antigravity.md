@@ -284,7 +284,10 @@ tools/antigravity/
   tool-components.ts  live mutable `ToolExecutionComponent` per tool call (mutated in place on `tool_call_update`);
                       headers mirror native Pi colours — tool name in bold `toolTitle`, primary
                       parameter in `accent` (including shell commands), extras in `toolOutput`, and
-                      line range in `warning`. A call that
+                      line range in `warning`, with compact one-line headers for orchestration tools
+                      (`manage_task`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`,
+                      `send_message`, `run_workflow`, `swarm`). `read_file` renders its line-range preamble
+                      in `muted` and syntax-highlights numbered code lines with dimmed line numbers. A call that
                       carries a whole new file body (`write_file`'s `Content`) previews it under the
                       call line exactly like Pi's `write` renderer, blank line and all, ending in
                       `... (N more lines, M total, <key> to expand)`; an `edit_file` call previews Pi's
@@ -296,12 +299,15 @@ tools/antigravity/
                       the file changed: `invalidate` repaints when the read lands, and a cached entry
                       keeps rendering the pre-edit hunks afterwards. The result then omits the change so
                       it is never shown twice. `agy`'s `toolSummary` / `toolAction` intent annotations
-                      are dropped: they describe the call for `agy`'s UI rather than parametrise the tool;
-                      collapsed previews reuse Pi's hint wording — shell-like output keeps the trailing
+                      and bulky prompt/script/brief/message bodies are dropped from one-line headers;
+                      collapsed previews reuse Pi's hint wording — shell-like output (`run_command` and
+                      `manage_task` `status`/`send_input`) keeps the trailing
                       5 lines under `... (N earlier lines, <key> to expand)`, everything else keeps the
                       leading 10 under `... (N more lines, <key> to expand)`. No custom middle
                       `lines omitted` marker, so collapsed and expanded views match native Pi exactly.
-  normalize.ts        strips `run_command`'s timestamp/exit/truncation envelope to raw output + full-output path
+  normalize.ts        shared envelope/timestamp/truncation stripping for all Antigravity tools, plus
+                      `run_command` / `manage_task` exit-code extraction, `read_file` preservation,
+                      and `search_web` formatting into Pi's `web_search` shape
   border-spinner.ts   embedded top-border working spinner during pipe turns, inheriting/clamping border colour
   loader.ts           widget loader fallback when the editor surface is unavailable
   live-ui.ts          captures live `TUI` for in-place component repaints

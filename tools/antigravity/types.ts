@@ -98,7 +98,16 @@ export interface SessionUpdate {
   kind?: string;
   title?: string;
   locations?: Array<{ path?: string }>;
-  rawOutput?: { output?: string; exit_code?: number; exitCode?: number } & Record<string, unknown>;
+  rawOutput?:
+    | string
+    | ({
+        output?: string;
+        result?: string;
+        content?: string;
+        text?: string;
+        exit_code?: number;
+        exitCode?: number;
+      } & Record<string, unknown>);
   /**
    * Diff parts for edit/write calls. ACP names this `content`; `diffContent` is
    * tolerated as a legacy alias so a harness that sends either is understood.
@@ -107,10 +116,11 @@ export interface SessionUpdate {
   error?: { type?: string; message?: string };
 }
 
-/** One `ContentBlock` / `ToolCallContent` entry, covering text and file diffs. */
+/** One `ContentBlock` / `ToolCallContent` entry, covering text, nested content, and file diffs. */
 export interface SessionContent {
   type?: string;
   text?: string;
+  content?: { type?: string; text?: string };
   path?: string;
   oldText?: string;
   newText?: string;

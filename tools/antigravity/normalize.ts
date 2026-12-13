@@ -27,7 +27,7 @@ import type { SearchSource } from "../web/types.js";
  * timing, and the exit code arrives separately as `exit_code`.
  */
 
-export interface NormalizedCommandOutput {
+export interface NormalizedToolOutput {
   output: string;
   exitCode?: number;
   timedOut?: boolean;
@@ -35,6 +35,8 @@ export interface NormalizedCommandOutput {
   truncated?: boolean;
   fullOutputPath?: string;
 }
+
+export type NormalizedCommandOutput = NormalizedToolOutput;
 
 const EXIT_CODE = /Command exited with code (-?\d+)\./i;
 const TIMED_OUT = /Command (timed out|was terminated)/i;
@@ -44,6 +46,15 @@ const PREVIEW_NOTICE = /Here is a preview with the middle of the output truncate
 const FULL_OUTPUT_PATH = /file:\/\/([^\s"')]+)/;
 /** Antigravity's own preview tail, e.g. `… +147 lines`. */
 const PREVIEW_TAIL = /^\s*…\s*\+\d+ lines?\s*$/im;
+
+function isEnvelopeFramingLine(line: string): boolean {
+  return (
+    /^(Created At|Completed At):/i.test(line) ||
+    TRUNCATION_NOTICE.test(line) ||
+    /You can find the full output/i.test(line) ||
+    PREVIEW_NOTICE.test(line)
+  );
+}
 
 /** Filesystem path from a `file://` URI, when one is present. */
 export function fullOutputPathFrom(raw: string): string | undefined {
@@ -56,6 +67,28 @@ export function fullOutputPathFrom(raw: string): string | undefined {
   } catch {
     return cleaned;
   }
+}
+
+/**
+ * Strip Antigravity's shared timestamp and truncation framing from any tool
+ * output while preserving the payload body and extracting `fullOutputPath`.
+ */
+export function normalizeGenericOutput(raw: string | undefined): NormalizedToolOutput {
+  if (!raw) return { output: "" };
+  const text = raw.replace(/\r\n?/g, "\n");
+  const truncated = TRUNCATION_NOTICE.test(text);
+  const fullOutputPath = truncated ? fullOutputPathFrom(text) : undefined;
+
+  let body = text
+    .split("\n")
+    .filter((line) => !isEnvelopeFramingLine(line))
+    .join("\n");
+
+  body = body.replace(/^\n+/, "");
+  body = body.replace(PREVIEW_TAIL, "");
+  body = body.replace(/\s+$/, "");
+
+  return { output: body, truncated, fullOutputPath };
 }
 
 /**
@@ -81,15 +114,7 @@ export function normalizeCommandOutput(raw: string | undefined): NormalizedComma
     // No output section: drop known framing lines and keep the remainder.
     body = text
       .split("\n")
-      .filter(
-        (line) =>
-          !/^(Created At|Completed At):/i.test(line) &&
-          !EXIT_CODE.test(line) &&
-          !TIMED_OUT.test(line) &&
-          !TRUNCATION_NOTICE.test(line) &&
-          !/You can find the full output/i.test(line) &&
-          !PREVIEW_NOTICE.test(line)
-      )
+      .filter((line) => !isEnvelopeFramingLine(line) && !EXIT_CODE.test(line) && !TIMED_OUT.test(line))
       .join("\n");
   }
 
@@ -98,6 +123,23 @@ export function normalizeCommandOutput(raw: string | undefined): NormalizedComma
   body = body.replace(/\s+$/, "");
 
   return { output: body, exitCode, timedOut, truncated, fullOutputPath };
+}
+
+/**
+ * Normalize `manage_task` output: task status/input results wrap command output
+ * like `run_command`, while `list`/`kill` return plain status text.
+ */
+export function normalizeManageTaskOutput(raw: string | undefined): NormalizedToolOutput {
+  if (!raw) return { output: "" };
+  if (OUTPUT_MARKER.test(raw) || EXIT_CODE.test(raw) || TIMED_OUT.test(raw)) {
+    return normalizeCommandOutput(raw);
+  }
+  return normalizeGenericOutput(raw);
+}
+
+/** Normalize `read_file` output, preserving line-range headers and indentation. */
+export function normalizeReadFileOutput(raw: string | undefined): NormalizedToolOutput {
+  return normalizeGenericOutput(raw);
 }
 
 const SEARCH_TIMESTAMPS = /^(?:Created At|Completed At):[^\n]*\n+/gim;
@@ -159,4 +201,45 @@ export function normalizeSearchWebOutput(raw: string | undefined, query?: string
   }
 
   return text;
+}
+
+function queryArgFrom(args: Record<string, unknown> | undefined): string | undefined {
+  if (!args) return undefined;
+  if (typeof args.query === "string") return args.query;
+  if (typeof args.Query === "string") return args.Query;
+  return undefined;
+}
+
+/**
+ * Normalize any Antigravity tool output according to tool name/kind, sharing
+ * timestamp and truncation-notice stripping across all tools.
+ */
+export function normalizeToolOutput(options: {
+  name?: string;
+  kind?: string;
+  args?: Record<string, unknown>;
+  rawOutput?: string;
+}): NormalizedToolOutput {
+  const name = (options.name ?? "").toLowerCase();
+  const kind = (options.kind ?? "").toLowerCase();
+  const raw = options.rawOutput;
+
+  if (name === "run_command" || kind === "execute") {
+    return normalizeCommandOutput(raw);
+  }
+  if (name === "search_web" || kind === "search") {
+    const base = normalizeGenericOutput(raw);
+    return {
+      output: normalizeSearchWebOutput(base.output, queryArgFrom(options.args)),
+      truncated: base.truncated,
+      fullOutputPath: base.fullOutputPath,
+    };
+  }
+  if (name === "manage_task") {
+    return normalizeManageTaskOutput(raw);
+  }
+  if (name === "read_file" || kind === "read") {
+    return normalizeReadFileOutput(raw);
+  }
+  return normalizeGenericOutput(raw);
 }

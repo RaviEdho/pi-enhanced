@@ -107,6 +107,14 @@ const HEADER_SKIP_KEYS = new Set([
   "blocking",
   "waitmsbeforeasync",
   "targetdirectories",
+  "prompt",
+  "systemprompt",
+  "description",
+  "script",
+  "brief",
+  "message",
+  "input",
+  "tasks",
   // `agy`'s own intent annotations: injected by a tool decorator and stripped
   // before the tool runs, so they describe the call rather than parametrise it.
   "toolsummary",
@@ -398,6 +406,25 @@ function cachedEditDiff(
 const EDIT_CONTEXT_LINES = 4;
 
 
+function formatCompactDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return `${seconds}s`;
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds % 3600 === 0) return `${seconds / 3600}h`;
+  if (seconds % 60 === 0) return `${seconds / 60}m`;
+  const mins = Math.floor(seconds / 60);
+  const rem = seconds % 60;
+  return `${mins}m${rem}s`;
+}
+
+function pickNumberArg(args: Record<string, unknown>, keys: readonly string[]): { key: string; value: number } | undefined {
+  for (const key of keys) {
+    const value = args[key];
+    const parsed = typeof value === "string" ? Number(value) : value;
+    if (typeof parsed === "number" && Number.isFinite(parsed)) return { key, value: parsed };
+  }
+  return undefined;
+}
+
 /**
  * Call header in Pi's native tool style: bold `toolTitle` name, the primary
  * argument in `accent` (shell commands like `run_command` are preserved in full
@@ -437,8 +464,7 @@ export function formatCallHeader(
   const urlArg = pickArg(args, URL_KEYS);
   const pathArg = pickArg(args, PATH_KEYS);
 
-  let consumedKey: string | undefined;
-  let consumedPathKey: string | undefined;
+  const consumedKeys: string[] = [];
   let inPathText = "";
   let primary: string | undefined;
   let primaryStyled: string | undefined;
@@ -446,7 +472,7 @@ export function formatCallHeader(
   let isCommandPrimary = false;
 
   if (kind === "execute" || call.name === "run_command") {
-    consumedKey = command?.key;
+    if (command?.key) consumedKeys.push(command.key);
     primary = command?.value ?? call.title;
     isCommandPrimary = true;
   } else if (call.name === "ask_question" && Array.isArray(args.questions) && args.questions.length > 0) {
@@ -465,23 +491,102 @@ export function formatCallHeader(
     } else {
       primary = call.title;
     }
+  } else if (call.name === "manage_task") {
+    const action = pickArg(args, ["Action", "action"]);
+    const taskId = pickArg(args, ["TaskId", "taskId", "task_id"]);
+    if (action?.key) consumedKeys.push(action.key);
+    if (taskId?.key) consumedKeys.push(taskId.key);
+    primary = [action?.value, taskId?.value].filter(Boolean).join(" ") || call.title;
+  } else if (call.name === "schedule") {
+    const cron = pickArg(args, ["CronExpression", "cronExpression"]);
+    const duration = pickNumberArg(args, ["DurationSeconds", "durationSeconds"]);
+    const promptArg = pickArg(args, ["Prompt", "prompt"]);
+    if (cron?.key) consumedKeys.push(cron.key);
+    if (duration?.key) consumedKeys.push(duration.key);
+    if (promptArg?.key) consumedKeys.push(promptArg.key);
+    primary = cron?.value ?? (duration ? `in ${formatCompactDuration(duration.value)}` : call.title);
+    if (promptArg) {
+      inPathText = theme.fg("toolOutput", ` · ${clip(promptArg.value, 60)}`);
+    }
+  } else if (call.name === "invoke_subagent") {
+    const role = pickArg(args, ["Role", "role"]);
+    const typeName = pickArg(args, ["TypeName", "typeName"]);
+    if (role?.key) consumedKeys.push(role.key);
+    if (typeName?.key) consumedKeys.push(typeName.key);
+    primary = role?.value ?? typeName?.value ?? call.title;
+    if (role && typeName && role.value.toLowerCase() !== typeName.value.toLowerCase()) {
+      inPathText = theme.fg("toolOutput", ` (${clip(typeName.value, 30)})`);
+    }
+  } else if (call.name === "define_subagent") {
+    const subName = pickArg(args, ["Name", "name"]);
+    if (subName?.key) consumedKeys.push(subName.key);
+    primary = subName?.value ?? call.title;
+  } else if (call.name === "manage_subagents") {
+    const action = pickArg(args, ["Action", "action"]);
+    if (action?.key) consumedKeys.push(action.key);
+    consumedKeys.push("ConversationIds", "conversationIds");
+    const rawIds = args.ConversationIds ?? args.conversationIds;
+    const ids = Array.isArray(rawIds)
+      ? rawIds.filter((v): v is string => typeof v === "string" && Boolean(v.trim()))
+      : [];
+    primary = action?.value
+      ? ids.length === 1
+        ? `${action.value} ${ids[0]}`
+        : ids.length > 1
+          ? `${action.value} (${ids.length})`
+          : action.value
+      : call.title;
+  } else if (call.name === "send_message") {
+    const recipient = pickArg(args, ["Recipient", "recipient"]);
+    const messageArg = pickArg(args, ["Message", "message"]);
+    if (recipient?.key) consumedKeys.push(recipient.key);
+    if (messageArg?.key) consumedKeys.push(messageArg.key);
+    primary = recipient ? `→ ${recipient.value}` : call.title;
+    if (messageArg) {
+      inPathText = theme.fg("toolOutput", ` · ${clip(messageArg.value, 60)}`);
+    }
+  } else if (call.name === "run_workflow") {
+    const description = pickArg(args, ["Description", "description"]);
+    const scriptPath = pickArg(args, ["ScriptPath", "scriptPath"]);
+    if (description?.key) consumedKeys.push(description.key);
+    if (scriptPath?.key) consumedKeys.push(scriptPath.key);
+    if (description) {
+      primary = description.value;
+      if (scriptPath) {
+        inPathText = theme.fg("toolOutput", ` (${shortenHome(scriptPath.value)})`);
+      }
+    } else if (scriptPath) {
+      primary = scriptPath.value;
+      isPathPrimary = true;
+    } else {
+      primary = call.title;
+    }
+  } else if (call.name === "swarm") {
+    const action = pickArg(args, ["action", "Action"]);
+    const workerName = pickArg(args, ["name", "Name"]);
+    const swarmTitle = pickArg(args, ["title", "Title"]);
+    if (action?.key) consumedKeys.push(action.key);
+    if (workerName?.key) consumedKeys.push(workerName.key);
+    if (swarmTitle?.key) consumedKeys.push(swarmTitle.key);
+    const target = workerName?.value ?? (action?.value === "title" ? swarmTitle?.value : undefined);
+    primary = [action?.value, target].filter(Boolean).join(" ") || call.title;
   } else if (query) {
-    consumedKey = query.key;
+    consumedKeys.push(query.key);
     primary = query.value;
     // Native `grep`/`find` put the scope after the pattern: `<pattern> in <path>`.
     if (pathArg) {
-      consumedPathKey = pathArg.key;
+      consumedKeys.push(pathArg.key);
       inPathText = theme.fg("toolOutput", ` in ${shortenHome(pathArg.value)}`);
     }
   } else if (urlArg) {
-    consumedKey = urlArg.key;
+    consumedKeys.push(urlArg.key);
     primary = urlArg.value;
   } else if (pathArg) {
-    consumedKey = pathArg.key;
+    consumedKeys.push(pathArg.key);
     primary = pathArg.value;
     isPathPrimary = true;
   } else if (command) {
-    consumedKey = command.key;
+    consumedKeys.push(command.key);
     primary = command.value;
     isCommandPrimary = true;
   } else {
@@ -505,13 +610,21 @@ export function formatCallHeader(
 
   // Extra scalar arguments, native style: ` (limit 20)` in toolOutput.
   const range = isPathPrimary ? styledLineRange(call, theme) : { text: "", keys: [] };
-  const consumed = new Set<string>([range.keys, consumedKey, consumedPathKey].flat().filter(Boolean) as string[]);
+  const consumed = new Set<string>([...range.keys, ...consumedKeys]);
   const extras: string[] = [];
   for (const [key, value] of Object.entries(args)) {
     if (consumed.has(key)) continue;
     if (HEADER_SKIP_KEYS.has(key.toLowerCase())) continue;
     // Rendered as the diff preview under the call line, not as `key=value`.
     if (isEditReplacementKey(key)) continue;
+    if (
+      call.name === "invoke_subagent" &&
+      (key.toLowerCase() === "model" || key.toLowerCase() === "workspace") &&
+      typeof value === "string" &&
+      value.trim().toLowerCase() === "inherit"
+    ) {
+      continue;
+    }
     if (key === "Cwd" || key === "cwd") {
       if (typeof value === "string" && value.trim() && value !== cwd) {
         extras.push(`${key} ${shortenHome(value)}`);
@@ -738,6 +851,86 @@ function formatCallDiff(
   return "";
 }
 
+const READ_HEADER_LINE = /^(?:Showing lines \d+-\d+ of \d+|Partial read \([^)]+\).*)$/i;
+const NUMBERED_CODE_LINE = /^(\d+):(?: (.*))?$/;
+
+function isHeadTailTool(call: ToolCallRecord): boolean {
+  if (call.kind === "execute" || call.name === "run_command") return true;
+  if (call.name === "manage_task") {
+    const action = pickArg(call.args ?? {}, ["Action", "action"])?.value.toLowerCase();
+    return action === "status" || action === "send_input";
+  }
+  return false;
+}
+
+/**
+ * Render `read_file` output in Pi's native `read` style: optional muted line-range
+ * preamble followed by syntax-highlighted code lines with dimmed line numbers,
+ * falling back to plain `toolOutput` for unknown languages or non-code output.
+ */
+function formatReadFilePreview(
+  rawOutput: string,
+  call: ToolCallRecord,
+  expanded: boolean,
+  theme: Theme,
+  keyTextFn?: (id: "app.tools.expand") => string
+): string {
+  const clean = sanitizeToolText(rawOutput);
+  if (!clean) return "";
+  const lines = clean.split("\n");
+  let headerLine: string | undefined;
+  if (lines.length > 0 && READ_HEADER_LINE.test(lines[0]!)) {
+    headerLine = lines.shift();
+  }
+
+  const parsed: Array<{ num: string; code: string }> = [];
+  let allNumbered = lines.length > 0;
+  for (const line of lines) {
+    const match = NUMBERED_CODE_LINE.exec(line);
+    if (!match?.[1]) {
+      allNumbered = false;
+      break;
+    }
+    parsed.push({ num: match[1], code: match[2] ?? "" });
+  }
+
+  const filePath = pickArg(call.args ?? {}, PATH_KEYS)?.value;
+  const lang = filePath ? getLanguageFromPath(filePath) : undefined;
+  let renderedBodyLines: string[] | undefined;
+
+  if (allNumbered && lang && hasGlobalTheme()) {
+    try {
+      const highlighted = highlightCode(parsed.map((item) => item.code).join("\n"), lang);
+      if (highlighted.length === parsed.length) {
+        renderedBodyLines = parsed.map(
+          (item, idx) => `${theme.fg("dim", `${item.num}: `)}${highlighted[idx]}`
+        );
+      }
+    } catch {
+      renderedBodyLines = undefined;
+    }
+  }
+
+  if (!renderedBodyLines) {
+    renderedBodyLines = allNumbered
+      ? parsed.map((item) => `${theme.fg("dim", `${item.num}: `)}${theme.fg("toolOutput", item.code)}`)
+      : lines.map((line) => theme.fg("toolOutput", line));
+  }
+
+  const out: string[] = [];
+  if (headerLine) out.push(theme.fg("muted", headerLine));
+
+  if (expanded || renderedBodyLines.length <= PREVIEW_LINES) {
+    out.push(...renderedBodyLines);
+    return out.join("\n");
+  }
+
+  const shown = renderedBodyLines.slice(0, PREVIEW_LINES);
+  out.push(...shown);
+  out.push(formatMoreLinesHint(theme, renderedBodyLines.length - shown.length, "more lines", keyTextFn));
+  return out.join("\n");
+}
+
 /**
  * Format a `ToolCallRecord`'s output, diff, error, and truncation notice using
  * base Pi's tool color tokens (`toolOutput`, `error`, `warning`, `muted`, `dim`,
@@ -781,6 +974,9 @@ export function formatToolRecordResult(
     outputClipped = true;
   }
 
+  const headTail = isHeadTailTool(call);
+  const isReadTool = call.name === "read_file" || call.kind === "read";
+
   if (call.diff?.oldText !== undefined && call.diff?.newText !== undefined) {
     const diffView = formatCallDiff(call.diff, expanded, theme, options.keyText);
     if (diffView) {
@@ -791,19 +987,21 @@ export function formatToolRecordResult(
           theme,
           color: "toolOutput",
           expanded,
-          headTail: call.kind === "execute",
+          headTail,
           keyText: options.keyText,
         })
       );
     }
   } else if (rawOutput) {
-    const styled = formatStyledPreview(rawOutput, {
-      theme,
-      color: "toolOutput",
-      expanded,
-      headTail: call.kind === "execute",
-      keyText: options.keyText,
-    });
+    const styled = isReadTool
+      ? formatReadFilePreview(rawOutput, call, expanded, theme, options.keyText)
+      : formatStyledPreview(rawOutput, {
+          theme,
+          color: "toolOutput",
+          expanded,
+          headTail,
+          keyText: options.keyText,
+        });
     sections.push(outputClipped ? `${styled}${theme.fg("muted", "…")}` : styled);
   } else if (call.diff?.newText !== undefined && !changeShownInHeader(call)) {
     // The change is already previewed under the call header (`write_file`'s
