@@ -52,7 +52,8 @@ export function registerCompressorToolResult(pi: ExtensionAPI): void {
       }
 
       const rawText = textBlocks.map((c) => c.text).join("\n");
-      const [{ runFilterPipeline, formatRecallHint }, { RecallStore }, { GainTracker }] = await loadCompressorModules();
+      const [{ runFilterPipeline, formatRecallHint, appendCompressorFooter }, { RecallStore }, { GainTracker }] =
+        await loadCompressorModules();
       const tracker = GainTracker.getInstance();
       const recallStore = RecallStore.getInstance();
       const result = runFilterPipeline(command, rawText, event.isError);
@@ -65,15 +66,15 @@ export function registerCompressorToolResult(pi: ExtensionAPI): void {
       // ONLY attach /recall hint to LLM context when the compression is LOSSY (content truncated/omitted).
       // For lossless operations, quietly cache in memory (if > 150B) so user can still manually inspect,
       // but never pollute the model prompt with recall noise.
-      let recallHint = "";
+      const trailingTags: string[] = [];
       if (result.lossy) {
         const recallId = recallStore.save(command, rawText, result.text, result.savedBytes);
-        recallHint = formatRecallHint(recallId);
+        trailingTags.push(formatRecallHint(recallId));
       } else if (result.savedBytes > 150) {
         recallStore.save(command, rawText, result.text, result.savedBytes);
       }
 
-      const delivered = result.text + recallHint;
+      const delivered = appendCompressorFooter(result.text, trailingTags);
       tracker.record(command, result.filterName, result.originalBytes, result.filteredBytes);
       // Keep non-text blocks (e.g. images) and inherited result metadata intact.
       let replaced = false;

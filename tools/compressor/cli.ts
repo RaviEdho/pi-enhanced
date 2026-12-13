@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { runFilterPipeline } from "./pipeline.js";
+import { appendCompressorFooter, runFilterPipeline } from "./pipeline.js";
 import { writeRecallTempFile } from "./recall.js";
 
 const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
@@ -95,18 +95,25 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
       return;
     }
 
-    let delivered = result.text;
+    let delivered = appendCompressorFooter(result.text);
     if (result.lossy) {
       const recallPath = writeRecallTempFile(rawOutput);
       if (recallPath) {
-        const hint = `\n[full output: ${recallPath}]`;
-        if (Buffer.byteLength(delivered + hint, "utf8") < result.originalBytes) {
-          delivered += hint;
+        const withRecall = appendCompressorFooter(result.text, [`full output: ${recallPath}`]);
+        if (
+          Buffer.byteLength(withRecall, "utf8") < result.originalBytes &&
+          Math.ceil(withRecall.length / 4) <= Math.ceil(rawOutput.length / 4)
+        ) {
+          delivered = withRecall;
         }
       }
     }
 
-    if (Buffer.byteLength(delivered, "utf8") >= result.originalBytes) {
+    if (
+      result.filterName !== "utf16-repair" &&
+      (Buffer.byteLength(delivered, "utf8") >= result.originalBytes ||
+        Math.ceil(delivered.length / 4) > Math.ceil(rawOutput.length / 4))
+    ) {
       writeAndExit(rawOutput, exitCode);
       return;
     }

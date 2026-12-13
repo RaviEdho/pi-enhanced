@@ -24,10 +24,24 @@ function normalizeParserResult(res: ParserResult): { text: string; lossy: boolea
 }
 
 export function formatRecallHint(id: string): string {
-  return `\n[full output: /recall ${id}]`;
+  return `full output: /recall ${id}`;
 }
 
-/** Runs output reduction; the delivered text including recall must never grow. */
+/**
+ * Append a trailing `[compressor]` metadata footer matching Scout's footer style,
+ * combining optional trailing tags (such as a recall hint) with ` · `.
+ */
+export function appendCompressorFooter(
+  output: string,
+  trailingTags: readonly string[] = []
+): string {
+  const parts = ["compressor", ...trailingTags.filter(Boolean)];
+  const trimmed = output.trimEnd();
+  if (!trimmed) return `[${parts.join(" · ")}]`;
+  return `${trimmed}\n\n[${parts.join(" · ")}]`;
+}
+
+/** Runs output reduction; the delivered text including footer and recall must never grow. */
 export function runFilterPipeline(
   command: string,
   rawOutput: string,
@@ -128,10 +142,19 @@ export function runFilterPipeline(
   // Conservatively expose recall for semantic rewrites, while trusting
   // declarative rules' own lossy tracking and keeping dedup lossless.
   parsed.lossy ||= filterName !== "dedup" && !isDeclarative && filteredText !== cleaned;
-  const delivered = filteredText + (parsed.lossy ? formatRecallHint("00000000") : "");
+  const delivered = appendCompressorFooter(
+    filteredText,
+    parsed.lossy ? [formatRecallHint("00000000")] : []
+  );
   const filteredBytes = Buffer.byteLength(filteredText, "utf8");
-  if (Buffer.byteLength(delivered, "utf8") >= originalBytes ||
-      Math.ceil(delivered.length / 4) > Math.ceil(rawOutput.length / 4)) return null;
+  const allowUtf16RepairGrowth = filterName === "utf16-repair" && filteredBytes < originalBytes;
+  if (
+    !allowUtf16RepairGrowth &&
+    (Buffer.byteLength(delivered, "utf8") >= originalBytes ||
+      Math.ceil(delivered.length / 4) > Math.ceil(rawOutput.length / 4))
+  ) {
+    return null;
+  }
   const savedBytes = originalBytes - filteredBytes;
 
   return {
