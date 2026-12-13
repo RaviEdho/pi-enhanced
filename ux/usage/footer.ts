@@ -29,7 +29,7 @@ import { EnhancedSettingsStore } from "../settings/store.js";
 import { makeProgressBar } from "./format.js";
 import { FooterStatsCache, type FooterStats } from "./stats.js";
 import { formatGitStatus, GitStatusMonitor, type GitStatus } from "./git-status.js";
-import { balanceDisplayValue, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.js";
+import { balanceDisplayValue, bucketDisplayFraction, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.js";
 import type { ProviderUsageReport, QuotaBucket } from "./types.js";
 import {
   EXTERNAL_TURN_SETTLED,
@@ -430,19 +430,25 @@ function renderFooterLine2(
   let account = usage?.account ?? "";
   let details = usage?.details ?? [];
   let message = usage?.message ?? "";
+  const quotaBarMode = EnhancedSettingsStore.getInstance().get("usage.quotaBarMode");
   let primaryTimer = primary ? quotaTimer(primary, now) : "";
   const primaryLabel = primary ? bucketWindowLabel(primary) : "";
-  const primaryPercent = primary ? `${Math.round(primary.usedFraction * 100)}%` : "";
+  const primaryFraction = primary ? bucketDisplayFraction(primary, quotaBarMode) : 0;
+  const primaryPercent = primary ? `${Math.round(primaryFraction * 100)}%` : "";
   const elapsed = primary ? bucketTimeElapsed(primary, now) : undefined;
-  let bar = primary ? makeProgressBar(primary.usedFraction, 10, elapsed) : "";
+  let bar = primary ? makeProgressBar(primaryFraction, 10, elapsed, false, false, quotaBarMode) : "";
   let compact = false;
   const gap = 2;
 
-  const secondary = (usage?.secondary ?? []).map((bucket) => ({
-    text: `${bucketWindowLabel(bucket)}: ${Math.round(bucket.usedFraction * 100)}%`,
-    timer: quotaTimer(bucket, now),
-    color: bucket.usedFraction >= 0.95 ? "error" as const : bucket.usedFraction >= 0.8 ? "warning" as const : undefined,
-  }));
+  const secondary = (usage?.secondary ?? []).map((bucket) => {
+    const fraction = bucketDisplayFraction(bucket, quotaBarMode);
+    const used = quotaBarMode === "remaining" ? 1 - fraction : fraction;
+    return {
+      text: `${bucketWindowLabel(bucket)}: ${Math.round(fraction * 100)}%`,
+      timer: quotaTimer(bucket, now),
+      color: used >= 0.95 ? "error" as const : used >= 0.8 ? "warning" as const : undefined,
+    };
+  });
   const renderRight = () => {
     const parts = primary ? [compact ? `${primaryLabel}${bar}${primaryPercent}`
       : `${primaryLabel} [${bar}] ${primaryPercent}${primaryTimer}`] : [];
@@ -477,11 +483,11 @@ function renderFooterLine2(
     if (!fits()) {
       // First shrink the standard widget, then use an unbracketed widget on tiny
       // terminals. Keep the full label and percentage even on the compact bar.
-      for (let size = 9; size >= 4 && !fits(); size--) bar = makeProgressBar(primary.usedFraction, size, elapsed);
+      for (let size = 9; size >= 4 && !fits(); size--) bar = makeProgressBar(primaryFraction, size, elapsed, false, false, quotaBarMode);
       if (!fits()) {
         compact = true;
         for (let size = 4; size >= 1; size--) {
-          bar = makeProgressBar(primary.usedFraction, size, elapsed);
+          bar = makeProgressBar(primaryFraction, size, elapsed, false, false, quotaBarMode);
           if (fits()) break;
         }
       }
@@ -669,7 +675,12 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
     });
 
     unsubscribeSettings = EnhancedSettingsStore.getInstance().onChange((_settings, changedKey) => {
-      if (!changedKey || changedKey === "usage.showFooter" || changedKey === "usage.contextFormat") {
+      if (
+        !changedKey ||
+        changedKey === "usage.showFooter" ||
+        changedKey === "usage.contextFormat" ||
+        changedKey === "usage.quotaBarMode"
+      ) {
         activeTui?.requestRender();
       }
     });

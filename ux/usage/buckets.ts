@@ -1,3 +1,4 @@
+import type { QuotaBarMode } from "../settings/types.js";
 import type { QuotaBucket } from "./types.js";
 import { normalizeWindowToken, quotaWindowSeconds, QUOTA_WINDOW } from "./windows.js";
 import { computeTimeElapsedFraction } from "./timing.js";
@@ -16,6 +17,21 @@ export function balanceDisplayValue(bucket: QuotaBucket): string | undefined {
     if (amount) return amount[1];
   }
   return description;
+}
+
+export function bucketRemainingFraction(bucket: QuotaBucket): number {
+  const raw = Number.isFinite(bucket.remainingFraction)
+    ? bucket.remainingFraction
+    : 1 - bucket.usedFraction;
+  return Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0;
+}
+
+export function bucketDisplayFraction(bucket: QuotaBucket, mode: QuotaBarMode = "remaining"): number {
+  if (mode === "remaining") return bucketRemainingFraction(bucket);
+  const raw = Number.isFinite(bucket.usedFraction)
+    ? bucket.usedFraction
+    : 1 - bucketRemainingFraction(bucket);
+  return Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0;
 }
 
 export function bucketDurationForOrdering(bucket: QuotaBucket): number {

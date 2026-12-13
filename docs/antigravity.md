@@ -529,7 +529,7 @@ the semantics are identical to what `retrieveUserQuotaSummary` returned.
 | `buckets[].name` | `displayName` | pass through |
 | `buckets[].description` | `description` | pass through |
 | `buckets[].window` | `window` | `normalizeWindowToken` already maps `"weekly"` → `QUOTA_WINDOW.weekly`; no change |
-| `buckets[].remaining_fraction` | `remainingFraction` | **remaining**, not used: `used = 1 - remaining` before display |
+| `buckets[].remaining_fraction` | `remainingFraction` | **remaining**, not used; also derives `usedFraction = 1 - remaining` |
 | `buckets[].reset_time` | `resetTime` | ISO-8601 UTC; feeds the countdown as today |
 
 ### Cost and latency

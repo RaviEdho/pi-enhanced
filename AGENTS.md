@@ -138,14 +138,14 @@ Audit checklist:
 ### Footer
 
 - Keep the active account's quota compact and right-aligned on line two, after session statistics. Preserve the native two-line layout and truncate gracefully on narrow terminals.
-- Longest window: `<window> [<10-character bar>] <used%> (<reset countdown>)`. Use `█` consumed, `░` unused, and `┃` elapsed time when known. Percentages are **used**, not remaining.
-- Use compact labels (`5h`, `1d`, `wk`, `mo`). Append shorter nonzero-usage windows in descending order as ` · <window>: <used%> (<reset countdown>)`; highlight secondary windows at 80% and 95% used.
+- Longest window: `<window> [<10-character bar>] <pct%> (<reset countdown>)`. Controlled by `usage.quotaBarMode` (`remaining` default: 100% → 0% draining bar with `█` remaining, `░` consumed, and `┃` remaining-window time; `used`: 0% → 100% filling bar with `█` consumed, `░` unused, and `┃` elapsed time).
+- Use compact labels (`5h`, `1d`, `wk`, `mo`). Append shorter nonzero-usage windows in descending order as ` · <window>: <pct%> (<reset countdown>)`, matching `usage.quotaBarMode`; highlight secondary windows at ≥80%/≥95% used (≤20%/≤5% remaining).
 - Use verified compact countdowns (`2d14h`, `3h05m`, `12m`). Hide known-zero balances; show loading, cooldown, or unavailable states when appropriate.
 
 ### `/usage`
 
 - Group by provider → account → bucket. Show the active session model/account when available; mark the active account `●` and `[in use]`, others `○`. Lowercase displayed tiers without altering stored identities.
-- Use descriptive labels (`5-Hour`, `Daily`, `Weekly`, `Monthly`) while retaining meaningful provider-specific names. Bars **fill with used** percentage to one decimal, matching the footer; `┃` requires known elapsed-window timing.
+- Use descriptive labels (`5-Hour`, `Daily`, `Weekly`, `Monthly`) while retaining meaningful provider-specific names. Bars and one-decimal percentages follow `usage.quotaBarMode` (`remaining` 100% → 0% by default, or `used` 0% → 100%), matching the footer; `┃` requires known elapsed-window timing.
 - Show verified countdowns or `ready` where appropriate, known-zero balances as named values, and errors/unavailable reasons within the affected account section.
 - Adapt to terminal dimensions; keep each provider's accounts together in multi-column layouts.
 

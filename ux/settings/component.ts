@@ -844,7 +844,7 @@ export class EnhancedSettingsComponent implements Component {
         const item = this.allItems.find((i) => i.id === key);
         if (item) item.currentValue = value.join(" > ");
       }
-    } else if (key === "subagent.defaultMode" || key === "usage.contextFormat") {
+    } else if (key === "subagent.defaultMode" || key === "usage.contextFormat" || key === "usage.quotaBarMode") {
       this.store.set(key, newValue as any);
     } else {
       this.applyBooleanSetting(key, enabled);

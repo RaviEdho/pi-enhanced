@@ -1,6 +1,8 @@
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { EnhancedSettingsStore } from "../settings/store.js";
+import type { QuotaBarMode } from "../settings/types.js";
 import type { ProviderUsageReport, SessionUsageInfo } from "./types.js";
-import { balanceDisplayValue, bucketDurationForOrdering, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.js";
+import { balanceDisplayValue, bucketDisplayFraction, bucketDurationForOrdering, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.js";
 export { computeTimeElapsedFraction } from "./timing.js";
 
 /**
@@ -71,24 +73,31 @@ export function formatRelativeTime(isoString?: string, now = Date.now()): string
 
 /**
  * Creates a block progress bar like ████████░░░░┃░░░░░░░░░░░░░
- * with a vertical bar ┃ indicating current time/reset cycle progress.
+ * with a vertical bar ┃ indicating reset-cycle pace progress.
+ *
+ * In `"remaining"` mode (default), `fraction` is remaining quota (100% → 0%) and
+ * `┃` tracks remaining time (`1 - timeElapsedFraction`).
+ * In `"used"` mode, `fraction` is used quota (0% → 100%) and `┃` tracks elapsed time.
  *
  * Fully supports Pi's native semantic theme or unstyled plain text.
  */
 export function makeProgressBar(
-  usedFraction: number,
+  fraction: number,
   width = 25,
   timeElapsedFraction?: number,
   themeOrColorize: boolean | UsageTheme = false,
-  allowHalfBlock = false
+  allowHalfBlock = false,
+  mode: QuotaBarMode = "remaining"
 ): string {
   const safeWidth = Math.max(1, width);
-  const clampedUsed = Math.max(0, Math.min(1, usedFraction));
+  const clampedFraction = Math.max(0, Math.min(1, fraction));
+  const clampedUsed = mode === "remaining" ? 1 - clampedFraction : clampedFraction;
 
   let markerIndex: number | undefined;
   if (timeElapsedFraction !== undefined && !Number.isNaN(timeElapsedFraction)) {
     const clampedTime = Math.max(0, Math.min(1, timeElapsedFraction));
-    markerIndex = Math.min(safeWidth - 1, Math.max(0, Math.floor(clampedTime * safeWidth)));
+    const markerFraction = mode === "remaining" ? 1 - clampedTime : clampedTime;
+    markerIndex = Math.min(safeWidth - 1, Math.max(0, Math.floor(markerFraction * safeWidth)));
   }
 
   let theme: UsageTheme | undefined;
@@ -101,21 +110,17 @@ export function makeProgressBar(
   const fillChar = "█";
   const emptyChar = "░";
   const markerChar = "┃";
+  const colorToken = clampedUsed >= 0.95 ? "error" : clampedUsed >= 0.8 ? "warning" : "success";
 
   // Standard integer blocks without half-block subdividing (e.g. monochrome footer)
   if (!theme || !allowHalfBlock) {
-    const usedSlots = Math.round(clampedUsed * safeWidth);
+    const filledSlots = Math.round(clampedFraction * safeWidth);
     let bar = "";
     for (let i = 0; i < safeWidth; i++) {
       if (markerIndex !== undefined && i === markerIndex) {
         bar += theme ? theme.fg("accent", markerChar) : markerChar;
-      } else if (i < usedSlots) {
-        bar += theme
-          ? theme.fg(
-              clampedUsed >= 0.95 ? "error" : clampedUsed >= 0.8 ? "warning" : "success",
-              fillChar
-            )
-          : fillChar;
+      } else if (i < filledSlots) {
+        bar += theme ? theme.fg(colorToken, fillChar) : fillChar;
       } else {
         bar += theme ? theme.fg("dim", emptyChar) : emptyChar;
       }
@@ -124,11 +129,9 @@ export function makeProgressBar(
   }
 
   // Half-block resolution (reserved for /usage with theme)
-  const totalHalfSlots = Math.round(clampedUsed * safeWidth * 2);
+  const totalHalfSlots = Math.round(clampedFraction * safeWidth * 2);
   const fullSlots = Math.floor(totalHalfSlots / 2);
   const hasHalf = totalHalfSlots % 2 === 1;
-
-  const colorToken = clampedUsed >= 0.95 ? "error" : clampedUsed >= 0.8 ? "warning" : "success";
 
   let bar = "";
   for (let i = 0; i < safeWidth; i++) {
@@ -154,6 +157,7 @@ export interface FormatUsageOptions {
   /** Body rows available before providers flow into the next column. */
   availableHeight?: number;
   theme?: UsageTheme;
+  quotaBarMode?: QuotaBarMode;
 }
 
 function formatAccountBadge(
@@ -207,7 +211,8 @@ function formatBucketEntry(
   bucket: import("./types.js").QuotaBucket | undefined,
   barWidth: number,
   now: number,
-  theme: UsageTheme
+  theme: UsageTheme,
+  quotaBarMode: QuotaBarMode
 ): { bar: string; metric: string; full: string; visibleLen: number } {
   if (!bucket) {
     return { bar: "", metric: "", full: "", visibleLen: 0 };
@@ -230,16 +235,18 @@ function formatBucketEntry(
     return { bar: "", metric, full: metric, visibleLen: visibleWidth(metric) };
   }
 
+  const displayFraction = bucketDisplayFraction(bucket, quotaBarMode);
   const timeElapsed = bucketTimeElapsed(bucket, now);
-  const bar = makeProgressBar(bucket.usedFraction, barWidth, timeElapsed, theme, true);
+  const bar = makeProgressBar(displayFraction, barWidth, timeElapsed, theme, true, quotaBarMode);
 
-  // Report used percentage so the number agrees with the fill-up bar.
-  const usedPct = Math.min(100, Math.max(0, bucket.usedFraction * 100));
-  const pctStr = `${usedPct.toFixed(1)}%`.padStart(6);
+  // Report the percentage matching the configured bar direction (remaining or used).
+  const displayPct = displayFraction * 100;
+  const pctStr = `${displayPct.toFixed(1)}%`.padStart(6);
+  const usedFraction = quotaBarMode === "remaining" ? 1 - displayFraction : displayFraction;
   const pctColored =
-    bucket.usedFraction >= 0.95
+    usedFraction >= 0.95
       ? error(pctStr)
-      : bucket.usedFraction >= 0.8
+      : usedFraction >= 0.8
         ? warning(pctStr)
         : dim(pctStr);
 
@@ -286,7 +293,8 @@ function buildProviderLines(
   reports: ProviderUsageReport[],
   width: number,
   now: number,
-  theme: UsageTheme
+  theme: UsageTheme,
+  quotaBarMode: QuotaBarMode
 ): string[] {
   const lines: string[] = [];
   const dim = (text: string) => theme.dim ? theme.dim(text) : theme.fg("dim", text);
@@ -332,7 +340,7 @@ function buildProviderLines(
         for (const bucket of sortedBuckets) {
           const label = truncateToWidth(bucket.displayName, labelWidth, "…");
           const padding = " ".repeat(Math.max(0, labelWidth - visibleWidth(label)));
-          const entry = formatBucketEntry(report, bucket, barWidth, now, theme);
+          const entry = formatBucketEntry(report, bucket, barWidth, now, theme, quotaBarMode);
           append(`      ${label}${padding}  ${entry.full}`);
         }
       }
@@ -351,6 +359,8 @@ export function buildUsageLines(
   const now = options?.now ?? Date.now();
   const theme: UsageTheme =
     options?.theme ?? createDefaultCliTheme(options?.colorize !== false);
+  const quotaBarMode: QuotaBarMode =
+    options?.quotaBarMode ?? EnhancedSettingsStore.getInstance().get("usage.quotaBarMode");
   const availableWidth = Math.max(1, Math.floor(
     options?.availableWidth ??
     (typeof process !== "undefined" && process.stdout?.columns ? process.stdout.columns : 120)
@@ -395,12 +405,12 @@ export function buildUsageLines(
     let fits = true;
 
     for (const accounts of byProvider.values()) {
-      let block = buildProviderLines(accounts, widths[target], now, theme);
+      let block = buildProviderLines(accounts, widths[target], now, theme, quotaBarMode);
       const occupied = columns[target].length;
       if (occupied > 0 && occupied + 1 + block.length > heightBudget) {
         if (target < count - 1) {
           target++;
-          block = buildProviderLines(accounts, widths[target], now, theme);
+          block = buildProviderLines(accounts, widths[target], now, theme, quotaBarMode);
         } else {
           // No horizontal room remains: retain overflow for vertical scrolling.
           fits = false;

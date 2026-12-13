@@ -8,6 +8,7 @@ import {
 
 export type SubagentExecutionMode = "background" | "sync";
 export type ContextUsageFormat = "pi" | "pi-enhanced" | "off";
+export type QuotaBarMode = "remaining" | "used";
 /**
  * Stored compaction threshold. `"default"` means Pi's native compaction
  * limit (its `compaction.reserveTokens` settings, or Pi's built-in
@@ -72,6 +73,8 @@ export interface EnhancedSettings {
 
   /** Display live quota consumption and time progress bars in status footer. */
   "usage.showFooter": boolean;
+  /** Direction of quota progress bars and percentages in /usage and the footer (remaining 100% -> 0%, or used 0% -> 100%). */
+  "usage.quotaBarMode": QuotaBarMode;
   /** Format of context window usage in status footer (default, alternate, or off). */
   "usage.contextFormat": ContextUsageFormat;
   /** Append turn summary telemetry (duration, tokens, speed) after settled turns. */
@@ -339,6 +342,14 @@ export const SETTING_DEFINITIONS: { [K in EnhancedSettingKey]: SettingDefinition
     defaultValue: true,
     options: ["enabled", "disabled"],
   },
+  "usage.quotaBarMode": {
+    key: "usage.quotaBarMode",
+    label: "Quota Progress Bar",
+    category: "UX & Telemetry",
+    description: "Direction of quota bars and percentages in /usage and the status footer: remaining (100% → 0%) or used (0% → 100%)",
+    defaultValue: "remaining",
+    options: ["remaining", "used"],
+  },
   "usage.contextFormat": {
     key: "usage.contextFormat",
     label: "Footer Context Usage",
@@ -427,6 +438,7 @@ export const DEFAULT_ENHANCED_SETTINGS: EnhancedSettings = {
   "git.thinkingLevel": SETTING_DEFINITIONS["git.thinkingLevel"].defaultValue,
   "compaction.thresholdPercent": SETTING_DEFINITIONS["compaction.thresholdPercent"].defaultValue,
   "usage.showFooter": SETTING_DEFINITIONS["usage.showFooter"].defaultValue,
+  "usage.quotaBarMode": SETTING_DEFINITIONS["usage.quotaBarMode"].defaultValue,
   "usage.contextFormat": SETTING_DEFINITIONS["usage.contextFormat"].defaultValue,
   "timer.showSummary": SETTING_DEFINITIONS["timer.showSummary"].defaultValue,
   "timer.showWorkingTelemetry": SETTING_DEFINITIONS["timer.showWorkingTelemetry"].defaultValue,
