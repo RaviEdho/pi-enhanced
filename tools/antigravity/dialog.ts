@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { DialogFrame } from "../../ux/dialog.js";
 import { AGY_PROVIDER_ID, type AgyModelEntry } from "./catalog.js";
+import type { TuiFlowSession } from "./lifecycle.js";
 import type { PluginStatus } from "./plugin-sync.js";
 import type { AgyDetection } from "./types.js";
 
@@ -385,13 +386,22 @@ export class AntigravityDialog implements Component {
 }
 
 /**
- * Show the Antigravity status and action dialog, falling back to Pi's native
- * selector outside TUI mode.
+ * Show the Antigravity status and action dialog, mounting inside an active
+ * `TuiFlowSession` when provided so menu actions never close and reopen the
+ * TUI dialog, and falling back to Pi's native selector outside TUI mode.
  */
 export async function showAntigravityDialog(
   ctx: ExtensionCommandContext,
-  state: AntigravityDialogState
+  state: AntigravityDialogState,
+  flow?: TuiFlowSession
 ): Promise<AntigravityDialogAction | undefined> {
+  if (flow) {
+    return flow.showView<AntigravityDialogAction | undefined>(
+      (done) => new AntigravityDialog(flow.tui, flow.theme, state, done, flow.keybindings),
+      undefined
+    );
+  }
+
   if (ctx.mode === "tui" && typeof ctx.ui.custom === "function") {
     try {
       return await ctx.ui.custom<AntigravityDialogAction | undefined>((tui, theme, keybindings, done) =>

@@ -42,6 +42,7 @@ import {
   parseLoginOutput,
   parseProgressLine,
   type AgyConfirmContent,
+  type AgyFlowView,
   type AgyProgressDialogOptions,
 } from "./lifecycle-ui.js";
 import { closePipeProcess } from "./pipe.js";
@@ -105,7 +106,7 @@ export function shouldPreferNoBrowser(
   return false;
 }
 
-function canUseCustomTui(ctx: ExtensionContext): boolean {
+export function canUseCustomTui(ctx: ExtensionContext): boolean {
   return ctx.hasUI && ctx.mode === "tui" && typeof ctx.ui.custom === "function";
 }
 
@@ -298,7 +299,7 @@ function runCaptured(
   });
 }
 
-interface ProgressHooks {
+export interface ProgressHooks {
   setStep: (message: string) => void;
   addCompleted: (message: string) => void;
   signal: AbortSignal;
@@ -312,16 +313,17 @@ interface TuiFlowLoginOptions {
 /**
  * Multi-step TUI dialog session backed by a single `ctx.ui.custom` `AgyFlowHost`.
  *
- * Every stage (consent -> install -> verify -> sign-in method -> login ->
- * post-auth model discovery) swaps views inside the same mounted component,
- * keeping the user continuously in the TUI dialog without ever closing back to
- * the editor between steps.
+ * Every stage (menu -> confirm -> progress -> selector -> login -> post-auth
+ * discovery -> menu) swaps views inside the same mounted component, keeping
+ * the user continuously in the TUI dialog without ever closing back to the
+ * editor between steps.
  */
-interface TuiFlowSession {
+export interface TuiFlowSession {
   readonly tui: TUI;
   readonly theme: Theme;
   readonly keybindings: KeybindingsManager;
   readonly aborted: boolean;
+  showView<R>(createView: (done: (value: R) => void) => AgyFlowView, cancelValue: R): Promise<R>;
   confirm(content: AgyConfirmContent): Promise<boolean>;
   select(
     title: string,
@@ -342,7 +344,7 @@ interface TuiFlowSession {
   ): Promise<LoginProcessResult>;
 }
 
-interface TuiFlowOptions {
+export interface TuiFlowOptions {
   signal?: AbortSignal;
   blocked?: NonNullable<Parameters<ExtensionContext["ui"]["custom"]>[1]>["blocked"];
 }
@@ -364,7 +366,7 @@ function withUpdatedAuth(detection: AgyDetection, auth: AgyAuthStatus): AgyDetec
 /**
  * Run a multi-step interactive lifecycle flow inside one persistent TUI dialog.
  */
-async function runInTuiFlow<T>(
+export async function runInTuiFlow<T>(
   ctx: ExtensionContext,
   runner: (flow: TuiFlowSession) => Promise<T>,
   options: TuiFlowOptions = {}
@@ -394,12 +396,9 @@ async function runInTuiFlow<T>(
         }
       });
 
-      const runSelectorStep = <R>(
-        title: string,
-        choices: string[],
-        mapChoice: (choice: string) => R,
-        cancelValue: R,
-        description?: string
+      const showView = <R>(
+        createView: (resolveView: (value: R) => void) => AgyFlowView,
+        cancelValue: R
       ): Promise<R> => {
         if (flowAborted) {
           return Promise.resolve(cancelValue);
@@ -414,17 +413,30 @@ async function runInTuiFlow<T>(
           };
           const cancel = () => finish(cancelValue);
           activeAbort = cancel;
-          const selector = createAgySelectorView(
-            tui,
-            title,
-            choices,
-            (choice) => finish(mapChoice(choice)),
-            cancel,
-            { description, keybindings }
-          );
-          host.setView(selector);
+          const view = createView(finish);
+          host.setView(view);
         });
       };
+
+      const runSelectorStep = <R>(
+        title: string,
+        choices: string[],
+        mapChoice: (choice: string) => R,
+        cancelValue: R,
+        description?: string
+      ): Promise<R> =>
+        showView(
+          (finish) =>
+            createAgySelectorView(
+              tui,
+              title,
+              choices,
+              (choice) => finish(mapChoice(choice)),
+              () => finish(cancelValue),
+              { description, keybindings }
+            ),
+          cancelValue
+        );
 
       const flow: TuiFlowSession = {
         tui,
@@ -433,6 +445,7 @@ async function runInTuiFlow<T>(
         get aborted() {
           return flowAborted;
         },
+        showView,
         confirm(content) {
           const description = content.renderBody
             ? content.renderBody(theme)
@@ -729,6 +742,8 @@ export interface InstallOptions {
   customDir?: string;
   /** Optional pre-computed detection result to avoid duplicate `detectAgy()` calls. */
   initialDetection?: AgyDetection;
+  /** Optional existing TUI flow session so install stays inside the caller's dialog. */
+  flow?: TuiFlowSession;
   /** Optional external abort signal (e.g. from `/login`). */
   signal?: AbortSignal;
 }
@@ -1018,6 +1033,11 @@ export async function installAgyCli(
     };
   }
 
+  if (options.flow) {
+    const outcome = await runInstallCore(ctx, options, existing, options.flow);
+    return outcome.result;
+  }
+
   if (canUseCustomTui(ctx)) {
     const outcome = await runInTuiFlow(
       ctx,
@@ -1034,8 +1054,137 @@ export async function installAgyCli(
   return outcome.result;
 }
 
+export interface UpdateOptions {
+  /** Optional pre-computed detection result to avoid duplicate `detectAgy()` calls. */
+  initialDetection?: AgyDetection;
+  /** Optional post-update step (e.g. model discovery) run inside the same progress dialog. */
+  afterUpdate?: PostAuthStep;
+  /** Optional existing TUI flow session so update stays inside the caller's dialog. */
+  flow?: TuiFlowSession;
+  /** Optional external abort signal. */
+  signal?: AbortSignal;
+}
+
+async function runUpdateCore(
+  ctx: ExtensionContext,
+  options: UpdateOptions,
+  flow?: TuiFlowSession
+): Promise<LifecycleResult> {
+  const before =
+    options.initialDetection ??
+    (flow
+      ? await flow.runProgress("Update Antigravity CLI", "Checking Antigravity CLI...", async () => detectAgy())
+      : await detectAgy());
+  if (flow?.aborted || options.signal?.aborted) {
+    return {
+      ok: false,
+      cancelled: true,
+      level: "info",
+      message: "Antigravity: update cancelled.",
+    };
+  }
+  if (!before.ok) {
+    return {
+      ok: false,
+      detection: before,
+      level: "warning",
+      message: "Antigravity CLI ('agy') is not installed. Run /antigravity install (or /antigravity setup) first.",
+    };
+  }
+
+  // Close any idle ACP process before updating the binary on disk.
+  closePipeProcess();
+
+  const command = before.command || resolveAgyCommand();
+
+  type UpdateTaskResult =
+    | { status: "ok"; detection: AgyDetection; versionDetail: string }
+    | { status: "cancelled"; changed: boolean; detection?: AgyDetection }
+    | { status: "error"; exit: ChildExitResult };
+
+  const runUpdateTask = async (hooks: ProgressHooks): Promise<UpdateTaskResult> => {
+    const exit = await spawnPipedCommand(command, ["update"], {
+      cwd: ctx.cwd,
+      signal: hooks.signal,
+      onStdoutLine: (line) => {
+        const parsed = parseProgressLine(line);
+        if (parsed.kind === "done") hooks.addCompleted(parsed.text);
+        else if (parsed.kind === "step") hooks.setStep(parsed.text);
+      },
+      // Never capture or display raw `agy` stderr.
+      captureStderr: false,
+    });
+
+    if (exit.cancelled || hooks.signal.aborted) {
+      return { status: "cancelled", changed: false };
+    }
+    if (exit.code !== 0) {
+      return { status: "error", exit };
+    }
+
+    hooks.setStep("Verifying update...");
+    const after = await detectAgy();
+    if (hooks.signal.aborted) {
+      return { status: "cancelled", changed: true, detection: after.ok ? after : undefined };
+    }
+
+    const versionDetail =
+      before.version && after.version && before.version !== after.version
+        ? `updated ${before.version} -> ${after.version}`
+        : after.version
+          ? `up to date (${after.version})`
+          : "update complete";
+
+    if (options.afterUpdate) {
+      hooks.addCompleted(`agy ${versionDetail}`);
+      hooks.setStep(options.afterUpdate.message);
+      try {
+        await options.afterUpdate.run(hooks.signal);
+      } catch {
+        // Post-update tasks (e.g. model discovery) must not fail a completed update.
+      }
+    }
+
+    return { status: "ok", detection: after, versionDetail };
+  };
+
+  const outcome = flow
+    ? await flow.runProgress("Update Antigravity CLI", "Checking for updates...", runUpdateTask)
+    : await runWithProgress(ctx, "Update Antigravity CLI", "Checking for updates...", runUpdateTask);
+
+  if (outcome.status === "cancelled") {
+    return {
+      ok: false,
+      cancelled: true,
+      changed: outcome.changed,
+      detection: outcome.detection ?? before,
+      level: "info",
+      message: "Antigravity: update cancelled.",
+    };
+  }
+  if (outcome.status === "error") {
+    return {
+      ok: false,
+      detection: before,
+      level: "error",
+      message: `Antigravity: ${formatExitFailure("`agy update`", outcome.exit)}`,
+    };
+  }
+
+  return {
+    ok: true,
+    changed: true,
+    detection: outcome.detection,
+    level: "info",
+    message: `Antigravity: \`agy\` ${outcome.versionDetail}.`,
+  };
+}
+
 /** Update the installed `agy` CLI using its built-in `agy update` command inside Pi's TUI. */
-export async function updateAgyCli(ctx: ExtensionContext): Promise<LifecycleResult> {
+export async function updateAgyCli(
+  ctx: ExtensionContext,
+  options: UpdateOptions = {}
+): Promise<LifecycleResult> {
   if (isGatewayChildProcess()) {
     return {
       ok: false,
@@ -1051,67 +1200,15 @@ export async function updateAgyCli(ctx: ExtensionContext): Promise<LifecycleResu
     };
   }
 
-  const before = await detectAgy();
-  if (!before.ok) {
-    return {
-      ok: false,
-      level: "warning",
-      message: "Antigravity CLI ('agy') is not installed. Run /antigravity install (or /antigravity setup) first.",
-    };
+  if (options.flow) {
+    return runUpdateCore(ctx, options, options.flow);
   }
-
-  // Close any idle ACP process before updating the binary on disk.
-  closePipeProcess();
-
-  const command = resolveAgyCommand();
-  const exit = await runWithProgress<ChildExitResult>(
-    ctx,
-    "Update Antigravity CLI",
-    "Checking for updates...",
-    (hooks) =>
-      spawnPipedCommand(command, ["update"], {
-        cwd: ctx.cwd,
-        signal: hooks.signal,
-        onStdoutLine: (line) => {
-          const parsed = parseProgressLine(line);
-          if (parsed.kind === "done") hooks.addCompleted(parsed.text);
-          else if (parsed.kind === "step") hooks.setStep(parsed.text);
-        },
-        // Never capture or display raw `agy` stderr.
-        captureStderr: false,
-      })
-  );
-
-  if (exit.cancelled) {
-    return {
-      ok: false,
-      cancelled: true,
-      level: "info",
-      message: "Antigravity: update cancelled.",
-    };
+  if (canUseCustomTui(ctx)) {
+    return runInTuiFlow(ctx, (flow) => runUpdateCore(ctx, options, flow), {
+      signal: options.signal,
+    });
   }
-  if (exit.code !== 0) {
-    return {
-      ok: false,
-      level: "error",
-      message: `Antigravity: ${formatExitFailure("`agy update`", exit)}`,
-    };
-  }
-
-  const after = await detectAgy();
-  const versionDetail =
-    before.version && after.version && before.version !== after.version
-      ? `updated ${before.version} -> ${after.version}`
-      : after.version
-        ? `up to date (${after.version})`
-        : "update complete";
-
-  return {
-    ok: true,
-    changed: true,
-    level: "info",
-    message: `Antigravity: \`agy\` ${versionDetail}.`,
-  };
+  return runUpdateCore(ctx, options, undefined);
 }
 
 /**
@@ -1272,6 +1369,8 @@ export interface LoginOptions {
   afterAuth?: PostAuthStep;
   /** Optional pre-computed detection result to avoid duplicate `detectAgy()` calls. */
   initialDetection?: AgyDetection;
+  /** Optional existing TUI flow session so login stays inside the caller's dialog. */
+  flow?: TuiFlowSession;
   /** Optional external abort signal (e.g. from `/login`). */
   signal?: AbortSignal;
 }
@@ -1437,6 +1536,10 @@ export async function loginAgyCli(
     };
   }
 
+  if (options.flow) {
+    return runLoginCore(ctx, options, detection, options.flow);
+  }
+
   if (canUseCustomTui(ctx)) {
     return runInTuiFlow(
       ctx,
@@ -1510,53 +1613,48 @@ export interface LogoutOptions {
   skipConfirm?: boolean;
   /** Optional pre-computed detection result to avoid duplicate `detectAgy()` calls. */
   initialDetection?: AgyDetection;
+  /** Optional existing TUI flow session so sign-out stays inside the caller's dialog. */
+  flow?: TuiFlowSession;
   /** Optional external abort signal (e.g. from `/logout`). */
   signal?: AbortSignal;
 }
 
-/** Sign out via `agy logout` and clear cached credentials owned by `agy`. */
-export async function logoutAgyCli(
+async function runLogoutCore(
   ctx: ExtensionContext,
-  options: LogoutOptions = {}
+  options: LogoutOptions,
+  flow?: TuiFlowSession
 ): Promise<LifecycleResult> {
-  if (isGatewayChildProcess()) {
-    return {
-      ok: false,
-      level: "error",
-      message: "Antigravity is disabled in Discord/WhatsApp gateway sessions.",
-    };
-  }
-
-  if (options.signal?.aborted) {
-    return {
-      ok: false,
-      cancelled: true,
-      level: "info",
-      message: "Antigravity: sign-out cancelled.",
-    };
-  }
-
-  const detection =
-    options.initialDetection ??
-    (await new Promise<AgyDetection | undefined>((resolve) => {
-      if (options.signal?.aborted) {
+  const detectWithSignal = (signal?: AbortSignal): Promise<AgyDetection | undefined> =>
+    new Promise<AgyDetection | undefined>((resolve) => {
+      if (signal?.aborted) {
         resolve(undefined);
         return;
       }
       const onAbort = () => resolve(undefined);
-      options.signal?.addEventListener("abort", onAbort, { once: true });
+      signal?.addEventListener("abort", onAbort, { once: true });
       detectAgy().then(
         (value) => {
-          options.signal?.removeEventListener("abort", onAbort);
+          signal?.removeEventListener("abort", onAbort);
           resolve(value);
         },
         () => {
-          options.signal?.removeEventListener("abort", onAbort);
+          signal?.removeEventListener("abort", onAbort);
           resolve(undefined);
         }
       );
-    }));
-  if (options.signal?.aborted || !detection) {
+    });
+
+  const detection =
+    options.initialDetection ??
+    (flow
+      ? await flow.runProgress("Sign out of Antigravity", "Checking Antigravity CLI...", (hooks) => {
+          const combined =
+            options.signal ? AbortSignal.any([hooks.signal, options.signal]) : hooks.signal;
+          return detectWithSignal(combined);
+        })
+      : await detectWithSignal(options.signal));
+
+  if (options.signal?.aborted || flow?.aborted || !detection) {
     return {
       ok: false,
       cancelled: true,
@@ -1574,10 +1672,13 @@ export async function logoutAgyCli(
   }
 
   if (ctx.hasUI && !options.skipConfirm) {
-    const confirmed = await confirmAgyPrompt(ctx, {
+    const confirmContent: AgyConfirmContent = {
       title: "Sign out of Antigravity",
       plainBody: "Run `agy logout` to sign out and clear saved Antigravity CLI credentials?",
-    });
+    };
+    const confirmed = flow
+      ? await flow.confirm(confirmContent)
+      : await confirmAgyPrompt(ctx, confirmContent);
     if (!confirmed) {
       return {
         ok: false,
@@ -1589,7 +1690,7 @@ export async function logoutAgyCli(
     }
   }
 
-  if (options.signal?.aborted) {
+  if (options.signal?.aborted || flow?.aborted) {
     return {
       ok: false,
       cancelled: true,
@@ -1602,8 +1703,33 @@ export async function logoutAgyCli(
   closePipeProcess();
 
   const command = detection.command || resolveAgyCommand();
-  const result = await runCaptured(command, ["logout"], LOGOUT_TIMEOUT_MS, options.signal);
-  if (result.cancelled) {
+
+  const executeLogout = async (signal?: AbortSignal) => {
+    const combinedSignal =
+      signal && options.signal
+        ? AbortSignal.any([signal, options.signal])
+        : (signal ?? options.signal);
+    const result = await runCaptured(command, ["logout"], LOGOUT_TIMEOUT_MS, combinedSignal);
+    if (result.cancelled || combinedSignal?.aborted) {
+      return { cancelled: true as const };
+    }
+    if (result.code !== 0 && !result.spawnError) {
+      const postAuth = await checkAgyAuthStatus(command, combinedSignal);
+      if (combinedSignal?.aborted) {
+        return { cancelled: true as const };
+      }
+      return { cancelled: false as const, result, postAuth };
+    }
+    return { cancelled: false as const, result, postAuth: undefined };
+  };
+
+  const execOutcome = flow
+    ? await flow.runProgress("Sign out of Antigravity", "Signing out of Antigravity...", (hooks) =>
+        executeLogout(hooks.signal)
+      )
+    : await executeLogout(options.signal);
+
+  if (execOutcome.cancelled) {
     return {
       ok: false,
       cancelled: true,
@@ -1612,6 +1738,8 @@ export async function logoutAgyCli(
       message: "Antigravity: sign-out cancelled.",
     };
   }
+
+  const { result, postAuth } = execOutcome;
   if (result.code !== 0) {
     if (result.spawnError) {
       return {
@@ -1623,20 +1751,9 @@ export async function logoutAgyCli(
     }
 
     const failure = classifyLogoutFailure(result.stdout, result.stderr);
-    const postAuth = await checkAgyAuthStatus(command, options.signal);
-    if (options.signal?.aborted) {
-      return {
-        ok: false,
-        cancelled: true,
-        detection,
-        level: "info",
-        message: "Antigravity: sign-out cancelled.",
-      };
-    }
-
-    const updatedDetection = postAuth.supported ? withUpdatedAuth(detection, postAuth) : detection;
+    const updatedDetection = postAuth?.supported ? withUpdatedAuth(detection, postAuth) : detection;
     const wasSignedIn = Boolean(detection.auth?.supported && detection.auth.signedIn);
-    const confirmedSignedOut = postAuth.supported && !postAuth.signedIn;
+    const confirmedSignedOut = Boolean(postAuth?.supported && !postAuth.signedIn);
 
     // On headless Linux without a Secret Service daemon (`org.freedesktop.secrets`),
     // `agy logout` deletes the file-backed credentials and still exits with code 1
@@ -1682,6 +1799,40 @@ export async function logoutAgyCli(
   };
 }
 
+/** Sign out via `agy logout` and clear cached credentials owned by `agy`. */
+export async function logoutAgyCli(
+  ctx: ExtensionContext,
+  options: LogoutOptions = {}
+): Promise<LifecycleResult> {
+  if (isGatewayChildProcess()) {
+    return {
+      ok: false,
+      level: "error",
+      message: "Antigravity is disabled in Discord/WhatsApp gateway sessions.",
+    };
+  }
+
+  if (options.signal?.aborted) {
+    return {
+      ok: false,
+      cancelled: true,
+      level: "info",
+      message: "Antigravity: sign-out cancelled.",
+    };
+  }
+
+  if (options.flow) {
+    return runLogoutCore(ctx, options, options.flow);
+  }
+  if (!options.skipConfirm && canUseCustomTui(ctx)) {
+    return runInTuiFlow(ctx, (flow) => runLogoutCore(ctx, options, flow), {
+      signal: options.signal,
+      blocked: { kind: "permission", message: "Sign out of Antigravity" },
+    });
+  }
+  return runLogoutCore(ctx, options, undefined);
+}
+
 export interface SetupOptions {
   acceptTerms?: boolean;
   noBrowser?: boolean;
@@ -1690,6 +1841,8 @@ export interface SetupOptions {
   afterAuth?: PostAuthStep;
   /** Optional pre-computed detection result to avoid duplicate `detectAgy()` calls. */
   initialDetection?: AgyDetection;
+  /** Optional existing TUI flow session so setup stays inside the caller's dialog. */
+  flow?: TuiFlowSession;
   /** Optional external abort signal (e.g. from `/login`). */
   signal?: AbortSignal;
 }
@@ -1868,6 +2021,10 @@ export async function setupAgyCli(
       message: `Antigravity setup ready: \`agy\`${versionTag}${formattedAuthSummary}.`,
     };
   };
+
+  if (options.flow) {
+    return runSetupBody(options.flow);
+  }
 
   if (canUseCustomTui(ctx)) {
     return runInTuiFlow(ctx, (flow) => runSetupBody(flow), {

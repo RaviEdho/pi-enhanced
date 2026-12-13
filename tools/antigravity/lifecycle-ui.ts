@@ -175,6 +175,10 @@ export class AgyFlowHost extends Container implements Component, Focusable {
     }
   }
 
+  get capturesViewportInput(): boolean {
+    return this.currentView?.capturesViewportInput === true;
+  }
+
   constructor(
     private readonly tui: TUI,
     private readonly onDispose?: () => void

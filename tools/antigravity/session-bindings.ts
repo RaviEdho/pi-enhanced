@@ -393,8 +393,11 @@ export function isForkedSession(ctx: ExtensionContext): boolean {
 }
 
 /** Sessions `agy` remembers for the current workspace, newest first. */
-export async function listAgySessions(cwd: string): Promise<AgySessionSummary[]> {
+export async function listAgySessions(cwd: string, signal?: AbortSignal): Promise<AgySessionSummary[]> {
+  if (signal?.aborted) return [];
   const client = AcpClient.spawn();
+  const onAbort = () => client.close();
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     await client.request(
       "initialize",
@@ -404,6 +407,7 @@ export async function listAgySessions(cwd: string): Promise<AgySessionSummary[]>
       },
       LIST_TIMEOUT_MS
     );
+    if (signal?.aborted) return [];
     // Antigravity 1.5.24 ignores paging and `cwd` filters and returns every
     // session it knows (order not guaranteed), so filter and sort here.
     const result = await client.request<{ sessions?: Array<Partial<AgySessionSummary>> }>(
@@ -411,6 +415,7 @@ export async function listAgySessions(cwd: string): Promise<AgySessionSummary[]>
       { cwd },
       LIST_TIMEOUT_MS
     );
+    if (signal?.aborted) return [];
     const sessions = (result?.sessions ?? []).filter(
       (session): session is AgySessionSummary =>
         typeof session?.sessionId === "string" && looksLikeSessionId(session.sessionId)
@@ -422,6 +427,7 @@ export async function listAgySessions(cwd: string): Promise<AgySessionSummary[]>
   } catch {
     return [];
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     client.close();
   }
 }

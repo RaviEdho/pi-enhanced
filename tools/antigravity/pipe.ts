@@ -567,6 +567,8 @@ interface RunPipeTurnOptions {
   spinnerMessage?: string;
   /** Whether to install the turn spinner/editor wrapper (disable inside modal overlays). */
   showSpinner?: boolean;
+  /** Optional external abort signal (e.g. cancelling compaction from a dialog). */
+  signal?: AbortSignal;
 }
 
 interface PipeWorkingController {
@@ -861,6 +863,15 @@ async function runPipeTurn(
     controller.abort();
   };
 
+  const onExternalAbort = () => abortTurn();
+  if (options.signal) {
+    if (options.signal.aborted) {
+      abortTurn();
+    } else {
+      options.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
   if (ctx.hasUI && showSpinner) {
     // Preferred: spinner embedded in the editor's top border (Pi's own slot),
     // reached through the documented editor factory.
@@ -902,6 +913,9 @@ async function runPipeTurn(
     }
 
     const { conversation, error } = await ensureConversation(pi, ctx.model, ctx);
+    if (aborted || controller.signal.aborted) {
+      return { aborted: true, error: "Cancelled." };
+    }
     if (!conversation) {
       turnError = error ?? "Could not start Antigravity conversation.";
       reportTurn(pi, { prompt, text: "", durationMs: Date.now() - startedAt, error: turnError }, ctx);
@@ -1127,6 +1141,7 @@ async function runPipeTurn(
     rehydrateExternalStats(ctx);
     if (ctx.hasUI) repaint();
   } finally {
+    options.signal?.removeEventListener("abort", onExternalAbort);
     workingStatus.dispose();
     state.running = false;
     state.controller = undefined;
@@ -1310,7 +1325,7 @@ function latestPipeContextTokens(ctx: ExtensionContext): number | undefined {
   return undefined;
 }
 
-function hasCompactableHistory(ctx: ExtensionContext): boolean {
+export function hasCompactableHistory(ctx: ExtensionContext): boolean {
   if (state.conversation || resumeTarget(ctx) || forkSource(ctx)) return true;
   const branch = ctx.sessionManager?.getBranch?.() ?? [];
   return branch.some((entry) => {
@@ -1323,6 +1338,7 @@ function hasCompactableHistory(ctx: ExtensionContext): boolean {
 export interface RunPipeCompactOptions {
   quietSpinner?: boolean;
   silentStatus?: boolean;
+  signal?: AbortSignal;
 }
 
 /**
@@ -1334,7 +1350,7 @@ export async function runPipeCompact(
   ctx: ExtensionContext,
   instructions?: string,
   options: RunPipeCompactOptions = {}
-): Promise<{ ok: boolean; message?: string; error?: string }> {
+): Promise<{ ok: boolean; cancelled?: boolean; message?: string; error?: string }> {
   if (!state.armed && !isAgyModel(ctx.model)) {
     const error = "Antigravity: select an Antigravity model in /model first.";
     if (!options.silentStatus) notifyWarning(ctx, error);
@@ -1359,9 +1375,10 @@ export async function runPipeCompact(
     compaction: { tokensBefore, instructions: trimmedInstructions },
     spinnerMessage: "Compacting context...",
     showSpinner: !options.quietSpinner,
+    signal: options.signal,
   });
   if (outcome.aborted) {
-    return { ok: false, error: "Compaction cancelled." };
+    return { ok: false, cancelled: true, error: "Compaction cancelled." };
   }
   if (outcome.error) {
     return { ok: false, error: outcome.error };

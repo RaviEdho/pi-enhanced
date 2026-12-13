@@ -32,11 +32,14 @@ import {
 } from "./dialog.js";
 import { registerPipeRenderer } from "./entry-renderer.js";
 import {
+  canUseCustomTui,
   installAgyCli,
   loginAgyCli,
   logoutAgyCli,
+  runInTuiFlow,
   setupAgyCli,
   updateAgyCli,
+  type TuiFlowSession,
 } from "./lifecycle.js";
 import { createAgyLoginHook } from "./login-hook.js";
 import {
@@ -49,6 +52,7 @@ import {
 import {
   attachSession,
   detachSession,
+  hasCompactableHistory,
   isPipeArmed,
   isPipeRunning,
   pendingSessionFork,
@@ -85,7 +89,8 @@ function notify(ctx: ExtensionContext, message: string, type: "info" | "warning"
 async function runResume(
   pi: ExtensionAPI,
   args: string | undefined,
-  ctx: ExtensionCommandContext
+  ctx: ExtensionCommandContext,
+  flow?: TuiFlowSession
 ): Promise<AntigravityDialogNotice | undefined> {
   const requested = args?.trim();
 
@@ -117,7 +122,19 @@ async function runResume(
     };
   }
 
-  const sessions = await listAgySessions(ctx.cwd);
+  let listCancelled = false;
+  const sessions = flow
+    ? await flow.runProgress(
+        "Resume Antigravity Session",
+        "Loading Antigravity sessions...",
+        async (hooks) => {
+          const found = await listAgySessions(ctx.cwd, hooks.signal);
+          listCancelled = hooks.signal.aborted;
+          return found;
+        }
+      )
+    : await listAgySessions(ctx.cwd);
+  if (listCancelled || flow?.aborted) return undefined;
   if (sessions.length === 0) {
     return {
       text: "Antigravity: no sessions reported for this workspace, so there is nothing to resume.",
@@ -142,7 +159,9 @@ async function runResume(
 
   const bound = pendingSessionResume();
   const labels = sessions.map((session) => formatAgySession(session, { currentCwd: ctx.cwd, boundSessionId: bound }));
-  const selected = await ctx.ui.select("Resume an Antigravity session", labels);
+  const selected = flow
+    ? await flow.select("Resume an Antigravity session", labels)
+    : await ctx.ui.select("Resume an Antigravity session", labels);
   if (selected === undefined) return undefined;
 
   const index = labels.indexOf(selected);
@@ -661,9 +680,16 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           notify(ctx, "Antigravity: Usage: /antigravity update", "warning");
           return;
         }
-        const result = await updateAgyCli(ctx);
+        let models: AgyModelEntry[] = [];
+        const result = await updateAgyCli(ctx, {
+          afterUpdate: {
+            message: "Discovering Antigravity models...",
+            run: async (signal) => {
+              models = await syncDiscoveredModels(ctx.cwd, signal);
+            },
+          },
+        });
         if (result.ok) {
-          const models = await syncDiscoveredModels(ctx.cwd);
           const modelNote = models.length > 0 ? ` (${models.length} models ready)` : "";
           notify(ctx, `${result.message}${modelNote}`, result.level ?? "info");
           return;
@@ -846,45 +872,60 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         notify(ctx, report.join("\n"), detection.ok ? "info" : "warning");
       };
 
+      interface DialogLoopOutcome {
+        postCloseAction?: "fork";
+        notifyAfter?: { text: string; level: "info" | "warning" | "error" };
+      }
+
       const runDialogLoop = async (
         initialNotice?: AntigravityDialogNotice,
-        initialDetection?: AgyDetection
-      ): Promise<void> => {
+        initialDetection?: AgyDetection,
+        flow?: TuiFlowSession
+      ): Promise<DialogLoopOutcome | void> => {
         let notice: AntigravityDialogNotice | undefined = initialNotice;
         let selectedAction: AntigravityDialogAction | undefined;
         let pendingDetection: AgyDetection | undefined = initialDetection;
 
-        while (true) {
-          const detection = pendingDetection ?? (await detectAgy());
+        while (!flow?.aborted) {
+          const detection =
+            pendingDetection ??
+            (flow
+              ? await flow.runProgress("Antigravity", "Checking Antigravity status...", () => detectAgy())
+              : await detectAgy());
           pendingDetection = undefined;
+          if (flow?.aborted) return;
           if (!detection.ok) {
-            notify(
-              ctx,
-              notice?.text ?? "Antigravity CLI ('agy') was not found. Run /antigravity to install it.",
-              "warning"
-            );
-            return;
+            return {
+              notifyAfter: {
+                text: notice?.text ?? "Antigravity CLI ('agy') was not found. Run /antigravity to install it.",
+                level: "warning",
+              },
+            };
           }
 
           const pluginStatus = getAgyPluginStatus("global", ctx.cwd, readPluginFeatures(settingsStore));
           const binding = activeBinding(ctx);
           const nextResume = pendingSessionResume();
           const nextFork = pendingSessionFork();
-          const actionChoice = await showAntigravityDialog(ctx, {
-            detection,
-            models: loadCachedModels() ?? [],
-            pluginStatus,
-            pipeArmed: isPipeArmed(),
-            planMode: PlanModeManager.getInstance().isEnabled(),
-            boundSessionId: nextResume,
-            boundModel: binding?.model,
-            pendingForkSessionId: nextFork,
-            forkedSession: isForkedSession(ctx),
-            notice,
-            selectedAction,
-          });
+          const actionChoice = await showAntigravityDialog(
+            ctx,
+            {
+              detection,
+              models: loadCachedModels() ?? [],
+              pluginStatus,
+              pipeArmed: isPipeArmed(),
+              planMode: PlanModeManager.getInstance().isEnabled(),
+              boundSessionId: nextResume,
+              boundModel: binding?.model,
+              pendingForkSessionId: nextFork,
+              forkedSession: isForkedSession(ctx),
+              notice,
+              selectedAction,
+            },
+            flow
+          );
 
-          if (!actionChoice) return;
+          if (!actionChoice || flow?.aborted) return;
 
           notice = undefined;
           selectedAction = actionChoice;
@@ -903,6 +944,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             let pluginSynced = false;
             const result = await loginAgyCli(ctx, {
               initialDetection: detection,
+              flow,
               afterAuth: createPostLoginStep(ctx.cwd, (completed) => {
                 models = completed.models;
                 pluginSynced = completed.pluginSynced;
@@ -913,7 +955,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
               if (!pluginSynced) {
                 pluginSynced = syncPluginAfterLogin();
               }
-              pendingDetection = result.detection;
+              pendingDetection = result.detection ?? detection;
               const modelHint =
                 models.length > 0
                   ? ` ${models.length} models ready — pick one in /model.`
@@ -922,7 +964,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
               notice = { text: `${result.message}${modelHint}${pluginHint}`, level: "success" };
             } else {
               loginHook.refreshAuthStatus(true);
-              pendingDetection = result.detection;
+              pendingDetection = result.detection ?? detection;
               notice = {
                 text: result.message,
                 level: result.cancelled ? "info" : (result.level ?? "warning"),
@@ -932,32 +974,70 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           }
 
           if (actionChoice === "refresh") {
-            const models = await refreshModels(ctx.cwd);
-            registered = registerModelCatalog(pi, models, registered);
-            notice =
-              models.length > 0
-                ? {
-                    text: `${models.length} models refreshed — pick one in /model to route chat through Antigravity.`,
-                    level: "success",
+            pendingDetection = detection;
+            let cancelled = false;
+            const discovered = flow
+              ? await flow.runProgress(
+                  "Refresh Antigravity Models",
+                  "Discovering Antigravity models...",
+                  async (hooks) => {
+                    const result = await discoverAndCacheModels(ctx.cwd, hooks.signal);
+                    cancelled = hooks.signal.aborted;
+                    return result;
                   }
-                : {
-                    text: "No models discovered. Sign in or check `agy` status, then try again.",
-                    level: "warning",
-                  };
+                )
+              : await discoverAndCacheModels(ctx.cwd);
+            if (cancelled) {
+              notice = { text: "Model refresh cancelled.", level: "info" };
+              continue;
+            }
+            if (discovered && discovered.length > 0) {
+              lastDiscoveredAt = Date.now();
+              registered = registerModelCatalog(pi, discovered, registered);
+              loginHook.setSignedIn(true);
+              notice = {
+                text: `${discovered.length} models refreshed — pick one in /model to route chat through Antigravity.`,
+                level: "success",
+              };
+            } else {
+              const cached = loadCachedModels() ?? [];
+              registered = registerModelCatalog(pi, cached, registered);
+              notice =
+                cached.length > 0
+                  ? {
+                      text: `Could not refresh models; keeping ${cached.length} cached models.`,
+                      level: "warning",
+                    }
+                  : {
+                      text: "No models discovered. Sign in or check `agy` status, then try again.",
+                      level: "warning",
+                    };
+            }
             continue;
           }
 
           if (actionChoice === "resume") {
-            notice = await runResume(pi, undefined, ctx);
+            pendingDetection = detection;
+            notice = await runResume(pi, undefined, ctx, flow);
             continue;
           }
 
           if (actionChoice === "fork") {
-            await handleFork(ctx);
-            return;
+            const leafId = ctx.sessionManager.getLeafId();
+            const hasBinding = Boolean(activeBinding(ctx) || pendingSessionResume() || pendingSessionFork());
+            if (!leafId || !hasBinding) {
+              pendingDetection = detection;
+              notice = {
+                text: "No Antigravity session to fork yet. Send a turn first or select Resume session.",
+                level: "warning",
+              };
+              continue;
+            }
+            return { postCloseAction: "fork" };
           }
 
           if (actionChoice === "detach") {
+            pendingDetection = detection;
             const wasResume = pendingSessionResume();
             const wasFork = pendingSessionFork();
             detachSession(pi);
@@ -974,8 +1054,45 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           }
 
           if (actionChoice === "compact") {
-            await runPipeCompact(pi, ctx, undefined);
-            return;
+            pendingDetection = detection;
+            if (isPipeRunning()) {
+              notice = {
+                text: "Antigravity is already running a turn. Wait for it to finish or cancel it first.",
+                level: "warning",
+              };
+              continue;
+            }
+            if (!hasCompactableHistory(ctx)) {
+              notice = {
+                text: "Nothing to compact (no Antigravity conversation history yet).",
+                level: "warning",
+              };
+              continue;
+            }
+            const compactResult = flow
+              ? await flow.runProgress(
+                  "Compact Antigravity Session",
+                  "Compacting context...",
+                  (hooks) =>
+                    runPipeCompact(pi, ctx, undefined, {
+                      quietSpinner: true,
+                      silentStatus: true,
+                      signal: hooks.signal,
+                    })
+                )
+              : await runPipeCompact(pi, ctx, undefined, {
+                  quietSpinner: true,
+                  silentStatus: true,
+                });
+            if (compactResult.ok) {
+              notice = { text: compactResult.message ?? "Compaction complete.", level: "success" };
+            } else {
+              notice = {
+                text: compactResult.error ?? "Compaction failed.",
+                level: compactResult.cancelled ? "info" : "warning",
+              };
+            }
+            continue;
           }
 
           if (actionChoice === "plugin-install" || actionChoice === "plugin-reinstall") {
@@ -1005,19 +1122,33 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
           if (actionChoice === "update") {
             if (isPipeRunning()) {
+              pendingDetection = detection;
               notice = {
                 text: "Antigravity is already running a turn. Wait for it to finish or cancel it first.",
                 level: "warning",
               };
               continue;
             }
-            const result = await updateAgyCli(ctx);
+            let models: AgyModelEntry[] = [];
+            const result = await updateAgyCli(ctx, {
+              initialDetection: detection,
+              flow,
+              afterUpdate: {
+                message: "Discovering Antigravity models...",
+                run: async (signal) => {
+                  models = await syncDiscoveredModels(ctx.cwd, signal);
+                },
+              },
+            });
+            pendingDetection = result.detection ?? detection;
             if (result.ok) {
-              const models = await syncDiscoveredModels(ctx.cwd);
               const modelNote = models.length > 0 ? ` (${models.length} models ready)` : "";
               notice = { text: `${result.message}${modelNote}`, level: "success" };
             } else {
-              notice = { text: result.message, level: result.level ?? "error" };
+              notice = {
+                text: result.message,
+                level: result.cancelled ? "info" : (result.level ?? "error"),
+              };
             }
             continue;
           }
@@ -1032,10 +1163,10 @@ export function registerAntigravity(pi: ExtensionAPI): void {
               pendingDetection = detection;
               continue;
             }
-            const result = await logoutAgyCli(ctx, { initialDetection: detection });
+            const result = await logoutAgyCli(ctx, { initialDetection: detection, flow });
             if (result.ok) {
               const { pluginRemoved } = clearAfterLogout();
-              pendingDetection = result.detection;
+              pendingDetection = result.detection ?? detection;
               const pluginHint = pluginRemoved ? " Removed pi-enhanced Compressor/Scout plugin." : "";
               notice = { text: `${result.message}${pluginHint}`, level: "info" };
             } else {
@@ -1046,7 +1177,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
                   loginHook.refreshAuthStatus(true);
                 }
               }
-              pendingDetection = result.detection;
+              pendingDetection = result.detection ?? detection;
               notice = {
                 text: result.message,
                 level: result.cancelled ? "info" : (result.level ?? "warning"),
@@ -1077,51 +1208,74 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       }
 
       const initialDetection = await detectAgy();
-      if (!initialDetection.ok) {
-        if (rejectIfPipeBusy(ctx)) return;
-        let models: AgyModelEntry[] = [];
-        let pluginSynced = false;
-        const setupResult = await setupAgyCli(ctx, {
-          initialDetection,
-          afterAuth: createPostLoginStep(ctx.cwd, (completed) => {
-            models = completed.models;
-            pluginSynced = completed.pluginSynced;
-          }),
-        });
-        const afterSetup =
-          setupResult.detection ?? (setupResult.changed ? await detectAgy() : initialDetection);
-        if (!afterSetup.ok) {
-          loginHook.setSignedIn(false);
-          notify(ctx, setupResult.message, setupResult.level ?? "warning");
-          return;
-        }
-        if (setupResult.ok) {
-          loginHook.setSignedIn(true);
-          if (!pluginSynced) {
-            pluginSynced = syncPluginAfterLogin();
-          }
-          const modelHint =
-            models.length > 0
-              ? ` ${models.length} models ready — pick one in /model.`
-              : " Select Refresh models once ready.";
-          const pluginHint = pluginSynced ? " Compressor/Scout plugin synced." : "";
-          await runDialogLoop(
-            { text: `${setupResult.message}${modelHint}${pluginHint}`, level: "success" },
-            afterSetup
-          );
-          return;
-        }
-        await runDialogLoop(
-          {
-            text: setupResult.message,
-            level: setupResult.cancelled ? "info" : (setupResult.level ?? "warning"),
-          },
-          afterSetup
-        );
-        return;
-      }
+      if (!initialDetection.ok && rejectIfPipeBusy(ctx)) return;
 
-      await runDialogLoop(undefined, initialDetection);
+      const runInteractiveHub = async (flow?: TuiFlowSession): Promise<DialogLoopOutcome | void> => {
+        if (!initialDetection.ok) {
+          let models: AgyModelEntry[] = [];
+          let pluginSynced = false;
+          const setupResult = await setupAgyCli(ctx, {
+            initialDetection,
+            flow,
+            afterAuth: createPostLoginStep(ctx.cwd, (completed) => {
+              models = completed.models;
+              pluginSynced = completed.pluginSynced;
+            }),
+          });
+          const afterSetup =
+            setupResult.detection ??
+            (setupResult.changed
+              ? flow
+                ? await flow.runProgress("Antigravity", "Checking Antigravity status...", () => detectAgy())
+                : await detectAgy()
+              : initialDetection);
+          if (!afterSetup.ok) {
+            loginHook.setSignedIn(false);
+            return {
+              notifyAfter: {
+                text: setupResult.message,
+                level: setupResult.level ?? "warning",
+              },
+            };
+          }
+          if (setupResult.ok) {
+            loginHook.setSignedIn(true);
+            if (!pluginSynced) {
+              pluginSynced = syncPluginAfterLogin();
+            }
+            const modelHint =
+              models.length > 0
+                ? ` ${models.length} models ready — pick one in /model.`
+                : " Select Refresh models once ready.";
+            const pluginHint = pluginSynced ? " Compressor/Scout plugin synced." : "";
+            return runDialogLoop(
+              { text: `${setupResult.message}${modelHint}${pluginHint}`, level: "success" },
+              afterSetup,
+              flow
+            );
+          }
+          return runDialogLoop(
+            {
+              text: setupResult.message,
+              level: setupResult.cancelled ? "info" : (setupResult.level ?? "warning"),
+            },
+            afterSetup,
+            flow
+          );
+        }
+
+        return runDialogLoop(undefined, initialDetection, flow);
+      };
+
+      const outcome = canUseCustomTui(ctx)
+        ? await runInTuiFlow(ctx, (flow) => runInteractiveHub(flow))
+        : await runInteractiveHub(undefined);
+
+      if (outcome?.notifyAfter) {
+        notify(ctx, outcome.notifyAfter.text, outcome.notifyAfter.level);
+      } else if (outcome?.postCloseAction === "fork") {
+        await handleFork(ctx);
+      }
     },
   });
 }
