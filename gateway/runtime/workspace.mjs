@@ -63,12 +63,10 @@ export function forkConversationForWorkspace(sourceFile, targetCwd, directory) {
   return { file, id };
 }
 
-/** Keep workspace/model/thinking, but no conversation, when rotating a gateway session. */
-export function createFreshConversation(sourceFile, sourceDirectory, targetDirectory, cwd) {
-  const source = validateConversationFile(sourceFile, sourceDirectory);
-  if (statSync(source).size > 64 * 1024 * 1024) throw new Error("Conversation is too large to inspect");
-  validateWorkspaceDirectory(cwd);
-  const records = readFileSync(source, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
+/** Read the active leaf's model and thinking level from a validated session file. */
+export function readConversationSelection(sourceFile) {
+  if (statSync(sourceFile).size > 64 * 1024 * 1024) throw new Error("Conversation is too large to inspect");
+  const records = readFileSync(sourceFile, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
   if (records[0]?.type !== "session") throw new Error("Conversation header is invalid");
   const entries = records.slice(1).filter((entry) => typeof entry.id === "string");
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
@@ -78,10 +76,22 @@ export function createFreshConversation(sourceFile, sourceDirectory, targetDirec
   const visited = new Set();
   while (entry && !visited.has(entry.id)) {
     visited.add(entry.id);
-    if (!model && entry.type === "model_change") model = { provider: entry.provider, modelId: entry.modelId };
-    if (!thinking && entry.type === "thinking_level_change") thinking = { thinkingLevel: entry.thinkingLevel };
+    if (!model && entry.type === "model_change" && entry.provider && entry.modelId) {
+      model = { provider: entry.provider, modelId: entry.modelId };
+    }
+    if (!thinking && entry.type === "thinking_level_change" && entry.thinkingLevel) {
+      thinking = { thinkingLevel: entry.thinkingLevel };
+    }
     entry = byId.get(entry.parentId);
   }
+  return { model, thinking };
+}
+
+/** Keep workspace/model/thinking, but no conversation, when rotating a gateway session. */
+export function createFreshConversation(sourceFile, sourceDirectory, targetDirectory, cwd) {
+  const source = validateConversationFile(sourceFile, sourceDirectory);
+  validateWorkspaceDirectory(cwd);
+  const { model, thinking } = readConversationSelection(source);
   const id = randomUUID();
   const timestamp = new Date().toISOString();
   const file = join(targetDirectory, `${timestamp.replace(/[:.]/g, "-")}_${id}.jsonl`);

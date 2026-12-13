@@ -1,15 +1,15 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { log, safeErrorName } from "./logging.mjs";
 import { THREAD_TITLE_DIAGNOSTIC_KEY, parseThreadTitleDiagnostic } from "./thread-title-diagnostics.mjs";
 import { createHistoryIpc } from "./history.mjs";
 import { formatModelFailure, modelFailure, modelIdentity, modelLabel, sameModel, summarizeModelFailure } from "./model-failures.mjs";
 import {
-  clearWorkspaceRequest, forkConversationForWorkspace, loadWorkspace, loadWorkspaceRequest, saveWorkspace,
-  validateForkSource, validateWorkspaceDirectory,
+  clearWorkspaceRequest, forkConversationForWorkspace, loadWorkspace, loadWorkspaceRequest,
+  readConversationSelection, saveWorkspace, validateForkSource, validateWorkspaceDirectory,
 } from "./workspace.mjs";
 
 /** One Pi child process and its newline-delimited RPC transport. */
@@ -104,7 +104,17 @@ export class PiRpcSession {
       this.seedFile = undefined;
       this.replacingChild = true;
       try {
-        await this.startChild({ cwd, forkFrom: validateForkSource(source) });
+        const forkFrom = validateForkSource(source);
+        const state = await this.startChild({ cwd, forkFrom });
+        // Pi only restores selections from sessions that already contain messages.
+        // Forking a fresh rollover still has none, so restore them explicitly.
+        if (state?.messageCount === 0) {
+          const selection = this.resolveZeroMessageForkSelection(forkFrom);
+          if (selection) {
+            this.rolloverSelection = selection;
+            await this.restoreSelection(selection, state, "session fork");
+          }
+        }
         this.rememberWorkspace();
         log("Forked a shared Discord conversation into a new session");
       } catch (error) {
@@ -307,6 +317,30 @@ export class PiRpcSession {
       if (!switched) try { unlinkSync(forked.file); } catch { /* already removed */ }
       throw error;
     }
+  }
+
+  resolveZeroMessageForkSelection(forkFrom) {
+    let sourceSelection;
+    try {
+      const { model, thinking } = readConversationSelection(forkFrom);
+      sourceSelection = {
+        model: model && { provider: model.provider, id: model.modelId },
+        thinkingLevel: thinking?.thinkingLevel,
+      };
+    } catch {
+      // Fall back to workspace metadata or configured gateway defaults below.
+    }
+    let workspaceSelection;
+    try {
+      workspaceSelection = loadWorkspace(dirname(forkFrom))?.rolloverSelection;
+    } catch {
+      // Best-effort metadata lookup only.
+    }
+    const model = sourceSelection?.model ?? workspaceSelection?.model ?? this.config.model;
+    const thinkingLevel = sourceSelection?.thinkingLevel ?? workspaceSelection?.thinkingLevel ?? this.config.thinkingLevel;
+    return model || thinkingLevel
+      ? { ...(model ? { model } : {}), ...(thinkingLevel ? { thinkingLevel } : {}) }
+      : undefined;
   }
 
   /** Session replacement may restore the CLI defaults; keep the prior selection. */
