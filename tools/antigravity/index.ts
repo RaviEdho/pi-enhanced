@@ -38,6 +38,7 @@ import {
   setupAgyCli,
   updateAgyCli,
 } from "./lifecycle.js";
+import { createAgyLoginHook } from "./login-hook.js";
 import {
   getAgyPluginStatus,
   installAgyPlugin,
@@ -387,7 +388,38 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
   let registered: AgyModelEntry[] = [];
   let currentCwd = process.cwd();
+  let lastDiscoveredAt = 0;
   let restoreRefreshHook: (() => void) | undefined;
+
+  const syncDiscoveredModels = async (
+    cwd: string,
+    signal?: AbortSignal
+  ): Promise<AgyModelEntry[]> => {
+    const discovered = await discoverAndCacheModels(cwd, signal);
+    if (discovered && !signal?.aborted) {
+      lastDiscoveredAt = Date.now();
+      registered = registerModelCatalog(pi, discovered, registered);
+      loginHook.setSignedIn(true);
+      return discovered;
+    }
+    return registered;
+  };
+
+  const createModelDiscoveryStep = (
+    cwd: string,
+    onDiscovered: (models: AgyModelEntry[]) => void
+  ) => ({
+    message: "Discovering Antigravity models...",
+    run: async (signal: AbortSignal) => {
+      loginHook.setSignedIn(true);
+      onDiscovered(await syncDiscoveredModels(cwd, signal));
+    },
+  });
+
+  const loginHook = createAgyLoginHook({
+    hasModels: () => registered.length > 0,
+    onLoginSuccess: (ctx, signal) => syncDiscoveredModels(ctx.cwd, signal),
+  });
 
   const installModelRefreshHook = (ctx: ExtensionContext) => {
     if (restoreRefreshHook) return;
@@ -412,8 +444,9 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         (options.allowNetwork ?? runtime.modelNetworkEnabled ?? true) &&
         process.env.PI_OFFLINE === undefined;
       const includesAgy = !options.providers || options.providers.includes(AGY_PROVIDER_ID);
+      const recentlyDiscovered = Date.now() - lastDiscoveredAt < 5_000;
 
-      if (!allowNetwork || !includesAgy || options.signal?.aborted) {
+      if (!allowNetwork || !includesAgy || recentlyDiscovered || options.signal?.aborted) {
         return nativeRefresh.call(runtime, options);
       }
 
@@ -424,8 +457,12 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         discoverAndCacheModels(currentCwd, options.signal).catch(() => undefined),
       ]);
 
-      if (discovered && !options.signal?.aborted && !catalogsEqual(registered, discovered)) {
-        registered = registerModelCatalog(pi, discovered, registered);
+      if (discovered && !options.signal?.aborted) {
+        lastDiscoveredAt = Date.now();
+        loginHook.setSignedIn(true);
+        if (!catalogsEqual(registered, discovered)) {
+          registered = registerModelCatalog(pi, discovered, registered);
+        }
       }
       return result;
     };
@@ -442,6 +479,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     currentCwd = ctx.cwd;
     syncIfEnabled();
     installModelRefreshHook(ctx);
+    loginHook.attach(ctx);
   });
 
   const unsubscribeSettings = settingsStore.onChange((settings, changedKey) => {
@@ -468,6 +506,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     unsubscribeSettings();
     restoreRefreshHook?.();
     restoreRefreshHook = undefined;
+    loginHook.restore();
   });
 
   // Register cached models immediately so /model is populated at startup.
@@ -478,15 +517,6 @@ export function registerAntigravity(pi: ExtensionAPI): void {
   } catch {
     // A catalog failure must not break extension loading.
   }
-
-  const syncDiscoveredModels = async (cwd: string): Promise<AgyModelEntry[]> => {
-    const discovered = await discoverAndCacheModels(cwd);
-    if (discovered) {
-      registered = registerModelCatalog(pi, discovered, registered);
-      return discovered;
-    }
-    return registered;
-  };
 
   pi.registerCommand("antigravity", {
     description:
@@ -523,16 +553,21 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           notify(ctx, `Antigravity: ${flags.error} Usage: /antigravity setup [--no-browser] [--dir <path>]`, "warning");
           return;
         }
+        let models: AgyModelEntry[] = [];
         const result = await setupAgyCli(ctx, {
           acceptTerms: flags.acceptTerms,
           noBrowser: flags.noBrowser,
           customDir: flags.customDir,
+          afterAuth: createModelDiscoveryStep(ctx.cwd, (discovered) => {
+            models = discovered;
+          }),
         });
         if (!result.ok) {
+          loginHook.refreshAuthStatus(true);
           notify(ctx, result.message, result.level ?? "warning");
           return;
         }
-        const models = await syncDiscoveredModels(ctx.cwd);
+        loginHook.setSignedIn(true);
         const modelHint =
           models.length > 0
             ? ` ${models.length} models ready — pick one in /model to chat through Antigravity.`
@@ -554,6 +589,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         });
         if (result.ok && result.changed) {
           const detected = await detectAgy();
+          loginHook.setSignedIn(detected.ok && (!detected.auth?.supported || detected.auth.signedIn));
           if (detected.ok && (!detected.auth?.supported || detected.auth.signedIn)) {
             await syncDiscoveredModels(ctx.cwd);
           }
@@ -586,9 +622,15 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           notify(ctx, `Antigravity: ${flags.error} Usage: /antigravity login [--no-browser]`, "warning");
           return;
         }
-        const result = await loginAgyCli(ctx, { noBrowser: flags.noBrowser });
+        let models: AgyModelEntry[] = [];
+        const result = await loginAgyCli(ctx, {
+          noBrowser: flags.noBrowser,
+          afterAuth: createModelDiscoveryStep(ctx.cwd, (discovered) => {
+            models = discovered;
+          }),
+        });
         if (result.ok) {
-          const models = await syncDiscoveredModels(ctx.cwd);
+          loginHook.setSignedIn(true);
           const modelHint =
             models.length > 0
               ? ` ${models.length} models ready — pick one in /model.`
@@ -596,6 +638,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           notify(ctx, `${result.message}${modelHint}`, result.level ?? "info");
           return;
         }
+        loginHook.refreshAuthStatus(true);
         notify(ctx, result.message, result.level ?? "warning");
         return;
       }
@@ -608,6 +651,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         }
         const result = await logoutAgyCli(ctx);
         if (result.ok) {
+          loginHook.setSignedIn(false);
           clearCachedModels();
           registered = registerModelCatalog(pi, [], registered);
         }
@@ -780,15 +824,21 @@ export function registerAntigravity(pi: ExtensionAPI): void {
               };
               continue;
             }
-            const result = await loginAgyCli(ctx);
+            let models: AgyModelEntry[] = [];
+            const result = await loginAgyCli(ctx, {
+              afterAuth: createModelDiscoveryStep(ctx.cwd, (discovered) => {
+                models = discovered;
+              }),
+            });
             if (result.ok) {
-              const models = await syncDiscoveredModels(ctx.cwd);
+              loginHook.setSignedIn(true);
               const modelHint =
                 models.length > 0
                   ? ` ${models.length} models ready — pick one in /model.`
                   : " Select Refresh models to load models.";
               notice = { text: `${result.message}${modelHint}`, level: "success" };
             } else {
+              loginHook.refreshAuthStatus(true);
               notice = {
                 text: result.message,
                 level: result.cancelled ? "info" : (result.level ?? "warning"),
@@ -899,6 +949,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             }
             const result = await logoutAgyCli(ctx);
             if (result.ok) {
+              loginHook.setSignedIn(false);
               clearCachedModels();
               registered = registerModelCatalog(pi, [], registered);
               notice = { text: result.message, level: "info" };
@@ -935,14 +986,20 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       const initialDetection = await detectAgy();
       if (!initialDetection.ok) {
         if (rejectIfPipeBusy(ctx)) return;
-        const setupResult = await setupAgyCli(ctx);
+        let models: AgyModelEntry[] = [];
+        const setupResult = await setupAgyCli(ctx, {
+          afterAuth: createModelDiscoveryStep(ctx.cwd, (discovered) => {
+            models = discovered;
+          }),
+        });
         const afterSetup = await detectAgy();
         if (!afterSetup.ok) {
+          loginHook.setSignedIn(false);
           notify(ctx, setupResult.message, setupResult.level ?? "warning");
           return;
         }
         if (setupResult.ok) {
-          const models = await syncDiscoveredModels(ctx.cwd);
+          loginHook.setSignedIn(true);
           const modelHint =
             models.length > 0
               ? ` ${models.length} models ready — pick one in /model.`

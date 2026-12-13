@@ -11,13 +11,17 @@
  *  - Never reads, copies, stores, or refreshes `~/.gemini/antigravity-cli/`
  *    credentials, and never implements OAuth or multi-account pooling.
  *  - Remains disabled inside Discord/WhatsApp multi-user gateway child processes.
+ *
+ * All interactive TUI flows (`install`, `update`, `login`) run their official
+ * subprocesses over piped stdio inside Pi's native TUI dialogs so Pi never
+ * suspends the terminal (`tui.stop()`) or flashes an external shell.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isGatewayChildProcess } from "./catalog.js";
 import {
   checkAgyAuthStatus,
@@ -26,7 +30,18 @@ import {
   isAgyOnPath,
   resolveAgyCommand,
 } from "./detect.js";
+import {
+  AgyLoginDialog,
+  AgyProgressDialog,
+  confirmAgyPrompt,
+  extractInstallerError,
+  formatInstallPromptBody,
+  parseLoginOutput,
+  parseProgressLine,
+  type AgyProgressDialogOptions,
+} from "./lifecycle-ui.js";
 import { closePipeProcess } from "./pipe.js";
+import type { AgyAuthStatus } from "./types.js";
 
 export const AGY_TERMS_URL = "https://antigravity.google/terms/";
 export const AGY_INSTALL_SH_URL = "https://antigravity.google/cli/install.sh";
@@ -34,20 +49,42 @@ export const AGY_INSTALL_PS1_URL = "https://antigravity.google/cli/install.ps1";
 
 const FETCH_TIMEOUT_MS = 30_000;
 const LOGOUT_TIMEOUT_MS = 15_000;
+const MAX_CAPTURED_BYTES = 32_768;
+const KILL_GRACE_MS = 1_500;
+const LIFECYCLE_STATUS_KEY = "antigravity-lifecycle";
 
 export interface LifecycleResult {
   ok: boolean;
   cancelled?: boolean;
   /** Whether CLI state or authentication may have changed (triggers model refresh). */
   changed?: boolean;
+  /** Verified auth status summary from `agy login --status`, when available. */
+  authSummary?: string;
   message: string;
   level?: "info" | "warning" | "error";
+}
+
+export interface PostAuthStep {
+  /** Progress label shown inside the login/setup dialog while the step runs. */
+  message: string;
+  /** Optional progress sink used on non-TUI hosts (e.g. `/login` `interaction.notify`). */
+  onNonTuiProgress?: (message: string) => void;
+  /** Async post-auth task (e.g. discovering virtual models). */
+  run: (signal: AbortSignal) => Promise<void>;
 }
 
 interface ChildExitResult {
   code: number | null;
   signal: NodeJS.Signals | null;
   spawnError?: string;
+  cancelled?: boolean;
+  stderr?: string;
+}
+
+interface LoginProcessResult extends ChildExitResult {
+  submittedCode?: boolean;
+  authStatus?: AgyAuthStatus;
+  afterAuthRan?: boolean;
 }
 
 /** Whether the current environment looks remote or headless (browser launch unlikely to work). */
@@ -62,6 +99,43 @@ export function shouldPreferNoBrowser(
   return false;
 }
 
+function canUseCustomTui(ctx: ExtensionContext): boolean {
+  return ctx.hasUI && ctx.mode === "tui" && typeof ctx.ui.custom === "function";
+}
+
+function appendBounded(current: string, chunk: string, limit = MAX_CAPTURED_BYTES): string {
+  if (current.length >= limit) return current;
+  const remaining = limit - current.length;
+  return chunk.length <= remaining ? current + chunk : current + chunk.slice(0, remaining);
+}
+
+/** Gracefully stop a child process, escalating to SIGKILL if it does not exit promptly. */
+function terminateChild(
+  child: ChildProcess,
+  preferredSignal: NodeJS.Signals = process.platform === "win32" ? "SIGTERM" : "SIGINT"
+): void {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    if (process.platform === "win32") {
+      child.kill();
+    } else {
+      child.kill(preferredSignal);
+    }
+  } catch {
+    return;
+  }
+  const timer = setTimeout(() => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // ignore
+    }
+  }, KILL_GRACE_MS);
+  timer.unref?.();
+  child.once("close", () => clearTimeout(timer));
+}
+
 function spawnInherited(command: string, args: string[], cwd?: string): Promise<ChildExitResult> {
   return new Promise((resolve) => {
     let settled = false;
@@ -74,6 +148,78 @@ function spawnInherited(command: string, args: string[], cwd?: string): Promise<
       cwd,
       stdio: "inherit",
     });
+    child.on("error", (error) => {
+      const code = (error as NodeJS.ErrnoException).code;
+      finish({ code: null, signal: null, spawnError: code || error.message });
+    });
+    child.on("close", (code, signal) => finish({ code, signal }));
+  });
+}
+
+function spawnPipedCommand(
+  command: string,
+  args: string[],
+  options: {
+    cwd?: string;
+    signal?: AbortSignal;
+    onStdoutLine?: (line: string) => void;
+    captureStderr?: boolean;
+  } = {}
+): Promise<ChildExitResult> {
+  return new Promise((resolve) => {
+    if (options.signal?.aborted) {
+      resolve({ code: null, signal: null, cancelled: true });
+      return;
+    }
+
+    let settled = false;
+    let cancelled = false;
+    let stdoutLineBuf = "";
+    let stderr = "";
+
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const onAbort = () => {
+      cancelled = true;
+      terminateChild(child, "SIGTERM");
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
+    const finish = (result: ChildExitResult) => {
+      if (settled) return;
+      settled = true;
+      options.signal?.removeEventListener("abort", onAbort);
+      if (stdoutLineBuf.trim()) {
+        options.onStdoutLine?.(stdoutLineBuf);
+        stdoutLineBuf = "";
+      }
+      resolve({
+        ...result,
+        cancelled: result.cancelled || cancelled,
+        stderr: options.captureStderr ? stderr : undefined,
+      });
+    };
+
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdoutLineBuf += chunk;
+      const parts = stdoutLineBuf.split(/\r?\n/);
+      stdoutLineBuf = parts.pop() ?? "";
+      for (const line of parts) {
+        options.onStdoutLine?.(line);
+      }
+    });
+
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => {
+      if (options.captureStderr) {
+        stderr = appendBounded(stderr, chunk);
+      }
+    });
+
     child.on("error", (error) => {
       const code = (error as NodeJS.ErrnoException).code;
       finish({ code: null, signal: null, spawnError: code || error.message });
@@ -123,36 +269,83 @@ function runCaptured(
   });
 }
 
+interface ProgressHooks {
+  setStep: (message: string) => void;
+  addCompleted: (message: string) => void;
+  signal: AbortSignal;
+}
+
 /**
- * Hand the terminal cleanly to an interactive child process (`agy` or its
- * official installer) and restore Pi's TUI unconditionally when it exits.
- *
- * Matches Pi's own external-editor pattern (`tui.stop()` -> async `spawn` ->
- * `tui.start()` + `tui.requestRender(true)`).
+ * Run a background install/update task inside Pi's bordered progress dialog
+ * without ever suspending the TUI, with status-bar / headless fallbacks.
  */
-async function runInteractiveCommand(
-  ctx: ExtensionCommandContext,
-  command: string,
-  args: string[],
-  banner?: string
-): Promise<ChildExitResult> {
-  if (ctx.hasUI) {
-    return ctx.ui.custom<ChildExitResult>(async (tui, _theme, _kb, done) => {
-      tui.stop();
-      let result: ChildExitResult;
-      try {
-        if (banner) process.stdout.write(`\n${banner}\n\n`);
-        result = await spawnInherited(command, args, ctx.cwd);
-      } finally {
-        tui.start();
-        tui.requestRender(true);
+async function runWithProgress<T>(
+  ctx: ExtensionContext,
+  title: string,
+  initialMessage: string,
+  task: (hooks: ProgressHooks) => Promise<T>,
+  dialogOptions?: AgyProgressDialogOptions
+): Promise<T> {
+  if (canUseCustomTui(ctx)) {
+    const outcome = await ctx.ui.custom<{ ok: true; value: T } | { ok: false; error: unknown }>(
+      (tui, theme, keybindings, done) => {
+        const controller = new AbortController();
+        let finished = false;
+        const dialog = new AgyProgressDialog(
+          tui,
+          theme,
+          title,
+          initialMessage,
+          () => controller.abort(),
+          keybindings,
+          () => {
+            if (!finished) controller.abort();
+          },
+          dialogOptions
+        );
+
+        void task({
+          setStep: (message) => dialog.setStep(message),
+          addCompleted: (message) => dialog.addCompleted(message),
+          signal: controller.signal,
+        }).then(
+          (value) => {
+            finished = true;
+            done({ ok: true, value });
+          },
+          (error) => {
+            finished = true;
+            controller.abort();
+            done({ ok: false, error });
+          }
+        );
+
+        return dialog;
       }
-      done(result);
-      return { render: () => [], invalidate: () => {} };
-    });
+    );
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
   }
-  if (banner) console.log(banner);
-  return spawnInherited(command, args, ctx.cwd);
+
+  const controller = new AbortController();
+  if (ctx.hasUI) {
+    ctx.ui.setStatus(LIFECYCLE_STATUS_KEY, initialMessage);
+  }
+  try {
+    return await task({
+      setStep: (message) => {
+        if (ctx.hasUI) ctx.ui.setStatus(LIFECYCLE_STATUS_KEY, message);
+      },
+      addCompleted: (message) => {
+        if (ctx.hasUI) ctx.ui.setStatus(LIFECYCLE_STATUS_KEY, message);
+      },
+      signal: controller.signal,
+    });
+  } finally {
+    if (ctx.hasUI) {
+      ctx.ui.setStatus(LIFECYCLE_STATUS_KEY, undefined);
+    }
+  }
 }
 
 function formatExitFailure(label: string, exit: ChildExitResult): string {
@@ -161,11 +354,17 @@ function formatExitFailure(label: string, exit: ChildExitResult): string {
   return `${label} exited with code ${exit.code ?? "unknown"}.`;
 }
 
-async function fetchOfficialInstallerScript(url: string): Promise<{ script?: string; error?: string }> {
+async function fetchOfficialInstallerScript(
+  url: string,
+  signal?: AbortSignal
+): Promise<{ script?: string; error?: string; cancelled?: boolean }> {
   try {
+    const fetchSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)])
+      : AbortSignal.timeout(FETCH_TIMEOUT_MS);
     const response = await fetch(url, {
       redirect: "follow",
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      signal: fetchSignal,
     });
     if (!response.ok) {
       return { error: `Failed to download official installer (HTTP ${response.status}).` };
@@ -176,6 +375,9 @@ async function fetchOfficialInstallerScript(url: string): Promise<{ script?: str
     }
     return { script };
   } catch (error) {
+    if (signal?.aborted) {
+      return { cancelled: true };
+    }
     const detail = error instanceof Error ? error.message : String(error);
     return { error: `Failed to download official installer: ${detail}` };
   }
@@ -195,9 +397,10 @@ export interface InstallOptions {
 /**
  * Download and install the official, unmodified `agy` CLI using Google's
  * official bootstrapper script, after explicit user confirmation of the Terms.
+ * Runs piped inside Pi's TUI progress dialog (no terminal handoff).
  */
 export async function installAgyCli(
-  ctx: ExtensionCommandContext,
+  ctx: ExtensionContext,
   options: InstallOptions = {}
 ): Promise<LifecycleResult> {
   if (isGatewayChildProcess()) {
@@ -241,11 +444,11 @@ export async function installAgyCli(
 
   // Mandatory consent gate: downloading/installing binds the user to the Agreement.
   if (ctx.hasUI) {
-    const confirmed = await ctx.ui.confirm(
-      "Install Google Antigravity CLI",
-      `Download and run Google's official installer (${installerUrl}) to install \`agy\` at ${targetHint}.\n\n` +
-        `By downloading and installing the Antigravity CLI, you agree to the Google Antigravity Additional Terms of Service:\n${AGY_TERMS_URL}`
-    );
+    const confirmed = await confirmAgyPrompt(ctx, {
+      title: "Install Google Antigravity CLI",
+      plainBody: formatInstallPromptBody(installerUrl, targetHint, AGY_TERMS_URL),
+      renderBody: (theme) => formatInstallPromptBody(installerUrl, targetHint, AGY_TERMS_URL, theme),
+    });
     if (!confirmed) {
       return {
         ok: false,
@@ -264,50 +467,100 @@ export async function installAgyCli(
     };
   }
 
-  const downloaded = await fetchOfficialInstallerScript(installerUrl);
-  if (!downloaded.script) {
+  const installOutcome = await runWithProgress<
+    | { status: "ok" }
+    | { status: "cancelled" }
+    | { status: "error"; message: string }
+  >(ctx, "Install Google Antigravity CLI", "Downloading official installer...", async (hooks) => {
+    const downloaded = await fetchOfficialInstallerScript(installerUrl, hooks.signal);
+    if (downloaded.cancelled || hooks.signal.aborted) {
+      return { status: "cancelled" };
+    }
+    if (!downloaded.script) {
+      return { status: "error", message: `Antigravity: ${downloaded.error}` };
+    }
+
+    hooks.addCompleted("Downloaded official installer");
+    hooks.setStep("Starting official installer...");
+
+    const tempDir = mkdtempSync(join(tmpdir(), "pi-agy-install-"));
+    const scriptName = platform === "win32" ? "install.ps1" : "install.sh";
+    const scriptPath = join(tempDir, scriptName);
+
+    try {
+      writeFileSync(scriptPath, downloaded.script, { encoding: "utf-8", mode: 0o700 });
+
+      const onStdoutLine = (line: string) => {
+        const parsed = parseProgressLine(line);
+        if (parsed.kind === "done") hooks.addCompleted(parsed.text);
+        else if (parsed.kind === "step") hooks.setStep(parsed.text);
+      };
+
+      let exit: ChildExitResult;
+      if (platform === "win32") {
+        const psArgs = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath];
+        if (options.customDir) psArgs.push("-dir", options.customDir);
+        exit = await spawnPipedCommand("powershell.exe", psArgs, {
+          cwd: ctx.cwd,
+          signal: hooks.signal,
+          onStdoutLine,
+          captureStderr: true,
+        });
+        if (exit.spawnError === "ENOENT" && !hooks.signal.aborted) {
+          exit = await spawnPipedCommand("pwsh", psArgs, {
+            cwd: ctx.cwd,
+            signal: hooks.signal,
+            onStdoutLine,
+            captureStderr: true,
+          });
+        }
+      } else {
+        const shArgs = [scriptPath];
+        if (options.customDir) shArgs.push("--dir", options.customDir);
+        exit = await spawnPipedCommand("bash", shArgs, {
+          cwd: ctx.cwd,
+          signal: hooks.signal,
+          onStdoutLine,
+          captureStderr: true,
+        });
+      }
+
+      if (exit.cancelled || hooks.signal.aborted) {
+        return { status: "cancelled" };
+      }
+      if (exit.code !== 0) {
+        const detail = exit.stderr ? extractInstallerError(exit.stderr) : undefined;
+        return {
+          status: "error",
+          message: detail
+            ? `Antigravity: official installer failed — ${detail}`
+            : `Antigravity: ${formatExitFailure("official installer", exit)}`,
+        };
+      }
+      return { status: "ok" };
+    } finally {
+      try {
+        rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort temp cleanup.
+      }
+    }
+  });
+
+  if (installOutcome.status === "cancelled") {
+    return {
+      ok: false,
+      cancelled: true,
+      level: "info",
+      message: "Antigravity: installation cancelled.",
+    };
+  }
+  if (installOutcome.status === "error") {
     return {
       ok: false,
       level: "error",
-      message: `Antigravity: ${downloaded.error}`,
+      message: installOutcome.message,
     };
-  }
-
-  const tempDir = mkdtempSync(join(tmpdir(), "pi-agy-install-"));
-  const scriptName = platform === "win32" ? "install.ps1" : "install.sh";
-  const scriptPath = join(tempDir, scriptName);
-
-  try {
-    writeFileSync(scriptPath, downloaded.script, { encoding: "utf-8", mode: 0o700 });
-
-    const banner = `Installing Google Antigravity CLI via ${installerUrl}...`;
-    let exit: ChildExitResult;
-    if (platform === "win32") {
-      const psArgs = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath];
-      if (options.customDir) psArgs.push("-dir", options.customDir);
-      exit = await runInteractiveCommand(ctx, "powershell.exe", psArgs, banner);
-      if (exit.spawnError === "ENOENT") {
-        exit = await runInteractiveCommand(ctx, "pwsh", psArgs, banner);
-      }
-    } else {
-      const shArgs = [scriptPath];
-      if (options.customDir) shArgs.push("--dir", options.customDir);
-      exit = await runInteractiveCommand(ctx, "bash", shArgs, banner);
-    }
-
-    if (exit.code !== 0) {
-      return {
-        ok: false,
-        level: "error",
-        message: `Antigravity: ${formatExitFailure("official installer", exit)}`,
-      };
-    }
-  } finally {
-    try {
-      rmSync(tempDir, { recursive: true, force: true });
-    } catch {
-      // Best-effort temp cleanup.
-    }
   }
 
   const after = await detectAgy();
@@ -339,8 +592,8 @@ export async function installAgyCli(
   };
 }
 
-/** Update the installed `agy` CLI using its built-in `agy update` command. */
-export async function updateAgyCli(ctx: ExtensionCommandContext): Promise<LifecycleResult> {
+/** Update the installed `agy` CLI using its built-in `agy update` command inside Pi's TUI. */
+export async function updateAgyCli(ctx: ExtensionContext): Promise<LifecycleResult> {
   if (isGatewayChildProcess()) {
     return {
       ok: false,
@@ -369,7 +622,32 @@ export async function updateAgyCli(ctx: ExtensionCommandContext): Promise<Lifecy
   closePipeProcess();
 
   const command = resolveAgyCommand();
-  const exit = await runInteractiveCommand(ctx, command, ["update"], `Running \`${command} update\`...`);
+  const exit = await runWithProgress<ChildExitResult>(
+    ctx,
+    "Update Antigravity CLI",
+    "Checking for updates...",
+    (hooks) =>
+      spawnPipedCommand(command, ["update"], {
+        cwd: ctx.cwd,
+        signal: hooks.signal,
+        onStdoutLine: (line) => {
+          const parsed = parseProgressLine(line);
+          if (parsed.kind === "done") hooks.addCompleted(parsed.text);
+          else if (parsed.kind === "step") hooks.setStep(parsed.text);
+        },
+        // Never capture or display raw `agy` stderr.
+        captureStderr: false,
+      })
+  );
+
+  if (exit.cancelled) {
+    return {
+      ok: false,
+      cancelled: true,
+      level: "info",
+      message: "Antigravity: update cancelled.",
+    };
+  }
   if (exit.code !== 0) {
     return {
       ok: false,
@@ -394,17 +672,303 @@ export async function updateAgyCli(ctx: ExtensionCommandContext): Promise<Lifecy
   };
 }
 
-export interface LoginOptions {
-  /** Explicitly pass `--no-browser` to `agy login`. */
-  noBrowser?: boolean;
+/**
+ * Run a post-authentication setup step (e.g. model discovery) inside a bordered
+ * TUI dialog when `runTuiLogin` did not already run it, or via non-TUI progress
+ * fallback outside TUI mode. Never fails the completed sign-in.
+ */
+async function runPostAuthStep(
+  ctx: ExtensionContext,
+  step: PostAuthStep,
+  title = "Login to Google Antigravity"
+): Promise<void> {
+  if (canUseCustomTui(ctx)) {
+    await runWithProgress(
+      ctx,
+      title,
+      step.message,
+      async (hooks) => {
+        hooks.addCompleted("Signed in to Antigravity");
+        try {
+          await step.run(hooks.signal);
+        } catch {
+          // Post-auth tasks (e.g. model discovery) must not fail a completed sign-in.
+        }
+      },
+      { cancelLabel: "to skip", cancellingMessage: "Finishing sign-in..." }
+    );
+    return;
+  }
+
+  const controller = new AbortController();
+  if (step.onNonTuiProgress) {
+    step.onNonTuiProgress(step.message);
+  } else if (ctx.hasUI) {
+    ctx.ui.setStatus(LIFECYCLE_STATUS_KEY, step.message);
+  }
+  try {
+    await step.run(controller.signal);
+  } catch {
+    // Post-auth tasks (e.g. model discovery) must not fail a completed sign-in.
+  } finally {
+    if (!step.onNonTuiProgress && ctx.hasUI) {
+      ctx.ui.setStatus(LIFECYCLE_STATUS_KEY, undefined);
+    }
+  }
 }
 
 /**
- * Authenticate the official `agy` CLI by handing the terminal to `agy login`.
- * Pi never reads, stores, or inspects Antigravity OAuth tokens.
+ * Run `agy login` (or `agy login --no-browser`) over piped stdio inside Pi's
+ * native Codex-style `AgyLoginDialog`, without ever leaving Pi's TUI.
+ */
+async function runTuiLogin(
+  ctx: ExtensionContext,
+  command: string,
+  loginArgs: string[],
+  expectManual: boolean,
+  afterAuth?: PostAuthStep
+): Promise<LoginProcessResult> {
+  return ctx.ui.custom<LoginProcessResult>((tui, theme, keybindings, done) => {
+    let settled = false;
+    let cancelled = false;
+    let submittedCode = false;
+    let phase: "login" | "verifying" | "post-auth" = "login";
+    let postAuthController: AbortController | undefined;
+    let stdoutBuf = "";
+
+    const child = spawn(command, loginArgs, {
+      cwd: ctx.cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const finish = (result: LoginProcessResult) => {
+      if (settled) return;
+      settled = true;
+      done({
+        ...result,
+        cancelled: result.cancelled || cancelled,
+        submittedCode,
+      });
+    };
+
+    const dialog = new AgyLoginDialog(
+      tui,
+      theme,
+      (code) => {
+        if (settled || cancelled || phase !== "login") return;
+        submittedCode = true;
+        try {
+          child.stdin?.write(`${code}\n`);
+          child.stdin?.end();
+        } catch {
+          // Process may have exited already; close handler will settle.
+        }
+      },
+      () => {
+        if (settled) return;
+        if (phase === "post-auth") {
+          postAuthController?.abort();
+          return;
+        }
+        cancelled = true;
+        if (phase === "login") {
+          terminateChild(child, "SIGINT");
+        } else {
+          // User cancelled during post-exit status verification; settle immediately.
+          finish({ code: null, signal: null, cancelled: true });
+        }
+      },
+      keybindings,
+      () => {
+        if (!settled) {
+          if (phase === "post-auth") {
+            postAuthController?.abort();
+          } else {
+            cancelled = true;
+            if (phase === "login") {
+              terminateChild(child, "SIGINT");
+            }
+          }
+        }
+      }
+    );
+
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      if (settled || cancelled || phase !== "login") return;
+      stdoutBuf = appendBounded(stdoutBuf, chunk);
+      const signals = parseLoginOutput(stdoutBuf);
+      if (signals.requestsCode || (expectManual && signals.url)) {
+        dialog.showManualPrompt(signals.url, signals.manualFallbackNote);
+      } else if (signals.url) {
+        dialog.showBrowserWaiting(signals.url);
+      }
+    });
+
+    // Drain stderr without retaining or logging it (may contain identity material).
+    child.stderr?.resume();
+
+    child.stdin?.on("error", () => {
+      // Ignore EPIPE if child closed stdin early.
+    });
+
+    child.on("error", (error) => {
+      const code = (error as NodeJS.ErrnoException).code;
+      finish({ code: null, signal: null, spawnError: code || error.message });
+    });
+
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      if (cancelled || code !== 0) {
+        finish({ code, signal });
+        return;
+      }
+
+      // Keep the login dialog open across auth verification and post-auth setup
+      // (such as model discovery) so there is no editor flash or footer status.
+      phase = "verifying";
+      dialog.showSubmitting("Completing Antigravity sign-in...");
+
+      void (async () => {
+        const authStatus = await checkAgyAuthStatus(command);
+        if (settled || cancelled) return;
+        if (authStatus.supported && !authStatus.signedIn) {
+          finish({ code, signal, authStatus, afterAuthRan: false });
+          return;
+        }
+
+        if (!afterAuth) {
+          finish({ code, signal, authStatus, afterAuthRan: false });
+          return;
+        }
+
+        phase = "post-auth";
+        postAuthController = new AbortController();
+        dialog.showPostAuth(afterAuth.message);
+        try {
+          await afterAuth.run(postAuthController.signal);
+        } catch {
+          // Post-auth tasks (e.g. model discovery) must not fail a completed sign-in.
+        }
+        finish({ code, signal, authStatus, afterAuthRan: true });
+      })();
+    });
+
+    return dialog;
+  });
+}
+
+/**
+ * Fallback piped login for non-TUI UI hosts (e.g., RPC hosts without `ctx.ui.custom`).
+ */
+async function runGenericUiLogin(
+  ctx: ExtensionContext,
+  command: string,
+  loginArgs: string[],
+  expectManual: boolean
+): Promise<LoginProcessResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let cancelled = false;
+    let submittedCode = false;
+    let promptStarted = false;
+    let notifiedUrl = false;
+    let stdoutBuf = "";
+
+    const child = spawn(command, loginArgs, {
+      cwd: ctx.cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const finish = (result: LoginProcessResult) => {
+      if (settled) return;
+      settled = true;
+      ctx.ui.setStatus(LIFECYCLE_STATUS_KEY, undefined);
+      resolve({
+        ...result,
+        cancelled: result.cancelled || cancelled,
+        submittedCode,
+      });
+    };
+
+    ctx.ui.setStatus(LIFECYCLE_STATUS_KEY, "Starting Antigravity sign-in...");
+
+    const triggerManualInput = (url?: string) => {
+      if (promptStarted || settled) return;
+      promptStarted = true;
+      const promptTitle = url
+        ? `Open ${url} in a browser, then paste the authorization code (or full callback URL):`
+        : "Paste the Antigravity authorization code (or full callback URL):";
+      void ctx.ui
+        .input(promptTitle, "Authorization code or callback URL")
+        .then((value) => {
+          if (settled) return;
+          const trimmed = value?.trim();
+          if (!trimmed) {
+            cancelled = true;
+            terminateChild(child, "SIGINT");
+            return;
+          }
+          submittedCode = true;
+          ctx.ui.setStatus(LIFECYCLE_STATUS_KEY, "Completing Antigravity sign-in...");
+          try {
+            child.stdin?.write(`${trimmed}\n`);
+            child.stdin?.end();
+          } catch {
+            // ignore
+          }
+        })
+        .catch(() => {
+          if (!settled) {
+            cancelled = true;
+            terminateChild(child, "SIGINT");
+          }
+        });
+    };
+
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      if (settled || cancelled) return;
+      stdoutBuf = appendBounded(stdoutBuf, chunk);
+      const signals = parseLoginOutput(stdoutBuf);
+      if (signals.requestsCode || (expectManual && signals.url)) {
+        triggerManualInput(signals.url);
+      } else if (signals.url && !notifiedUrl) {
+        notifiedUrl = true;
+        ctx.ui.notify(
+          `Complete Antigravity sign-in in your browser:\n${signals.url}`,
+          "info"
+        );
+        ctx.ui.setStatus(LIFECYCLE_STATUS_KEY, "Waiting for Antigravity browser sign-in...");
+      }
+    });
+
+    child.stderr?.resume();
+    child.stdin?.on("error", () => {
+      // ignore EPIPE
+    });
+    child.on("error", (error) => {
+      const code = (error as NodeJS.ErrnoException).code;
+      finish({ code: null, signal: null, spawnError: code || error.message });
+    });
+    child.on("close", (code, signal) => finish({ code, signal }));
+  });
+}
+
+export interface LoginOptions {
+  /** Explicitly pass `--no-browser` to `agy login`. */
+  noBrowser?: boolean;
+  /** Optional post-authentication step run inside the login dialog before it closes. */
+  afterAuth?: PostAuthStep;
+}
+
+/**
+ * Authenticate the official `agy` CLI by driving `agy login` over piped stdio
+ * inside Pi's native login dialog (no terminal handoff). Pi never reads,
+ * stores, or inspects Antigravity OAuth tokens.
  */
 export async function loginAgyCli(
-  ctx: ExtensionCommandContext,
+  ctx: ExtensionContext,
   options: LoginOptions = {}
 ): Promise<LifecycleResult> {
   if (isGatewayChildProcess()) {
@@ -460,18 +1024,38 @@ export async function loginAgyCli(
 
   const command = resolveAgyCommand();
   const loginArgs = useNoBrowser ? ["login", "--no-browser"] : ["login"];
-  const banner = `Running \`${command} ${loginArgs.join(" ")}\` (Pi will resume when sign-in completes)...`;
-  const exit = await runInteractiveCommand(ctx, command, loginArgs, banner);
 
-  if (exit.code !== 0) {
+  let exit: LoginProcessResult;
+  if (canUseCustomTui(ctx)) {
+    exit = await runTuiLogin(ctx, command, loginArgs, useNoBrowser, options.afterAuth);
+  } else if (ctx.hasUI) {
+    exit = await runGenericUiLogin(ctx, command, loginArgs, useNoBrowser);
+  } else {
+    exit = await spawnInherited(command, loginArgs, ctx.cwd);
+  }
+
+  if (exit.cancelled) {
     return {
       ok: false,
-      level: "error",
-      message: `Antigravity: ${formatExitFailure("`agy login`", exit)}`,
+      cancelled: true,
+      level: "info",
+      message: "Antigravity: sign-in cancelled.",
     };
   }
 
-  const status = await checkAgyAuthStatus(command);
+  if (exit.code !== 0) {
+    const message =
+      exit.submittedCode && exit.code !== null
+        ? `Antigravity: \`agy login\` could not complete sign-in (exited with code ${exit.code}). Check the authorization code and try again.`
+        : `Antigravity: ${formatExitFailure("`agy login`", exit)}`;
+    return {
+      ok: false,
+      level: "error",
+      message,
+    };
+  }
+
+  const status = exit.authStatus ?? (await checkAgyAuthStatus(command));
   if (status.supported && !status.signedIn) {
     return {
       ok: false,
@@ -480,9 +1064,14 @@ export async function loginAgyCli(
     };
   }
 
+  if (options.afterAuth && !exit.afterAuthRan) {
+    await runPostAuthStep(ctx, options.afterAuth);
+  }
+
   return {
     ok: true,
     changed: true,
+    authSummary: status.summary,
     level: "info",
     message: status.summary
       ? `Antigravity: ${status.summary}`
@@ -491,7 +1080,7 @@ export async function loginAgyCli(
 }
 
 /** Sign out via `agy logout` and clear cached credentials owned by `agy`. */
-export async function logoutAgyCli(ctx: ExtensionCommandContext): Promise<LifecycleResult> {
+export async function logoutAgyCli(ctx: ExtensionContext): Promise<LifecycleResult> {
   if (isGatewayChildProcess()) {
     return {
       ok: false,
@@ -510,10 +1099,10 @@ export async function logoutAgyCli(ctx: ExtensionCommandContext): Promise<Lifecy
   }
 
   if (ctx.hasUI) {
-    const confirmed = await ctx.ui.confirm(
-      "Sign out of Antigravity",
-      "Run `agy logout` to sign out and clear saved Antigravity CLI credentials?"
-    );
+    const confirmed = await confirmAgyPrompt(ctx, {
+      title: "Sign out of Antigravity",
+      plainBody: "Run `agy logout` to sign out and clear saved Antigravity CLI credentials?",
+    });
     if (!confirmed) {
       return {
         ok: false,
@@ -551,6 +1140,8 @@ export interface SetupOptions {
   acceptTerms?: boolean;
   noBrowser?: boolean;
   customDir?: string;
+  /** Optional post-authentication step run inside the login/setup dialog before it closes. */
+  afterAuth?: PostAuthStep;
 }
 
 /**
@@ -558,7 +1149,7 @@ export interface SetupOptions {
  * unauthenticated, and return ready so the caller refreshes virtual models.
  */
 export async function setupAgyCli(
-  ctx: ExtensionCommandContext,
+  ctx: ExtensionContext,
   options: SetupOptions = {}
 ): Promise<LifecycleResult> {
   if (isGatewayChildProcess()) {
@@ -570,6 +1161,8 @@ export async function setupAgyCli(
   }
 
   let changed = false;
+  let afterAuthRan = false;
+  let authSummary: string | undefined;
   let detection = await detectAgy();
 
   if (!detection.ok) {
@@ -591,31 +1184,46 @@ export async function setupAgyCli(
   }
 
   const auth = detection.auth ?? (await checkAgyAuthStatus(detection.command));
+  authSummary = auth.summary;
   if (!auth.signedIn) {
     if (!auth.supported && ctx.hasUI) {
-      const shouldLogin = await ctx.ui.confirm(
-        "Sign in to Antigravity",
-        "Could not verify Antigravity sign-in status. Run `agy login` now?"
-      );
+      const shouldLogin = await confirmAgyPrompt(ctx, {
+        title: "Sign in to Antigravity",
+        plainBody: "Could not verify Antigravity sign-in status. Run `agy login` now?",
+      });
       if (shouldLogin) {
-        const loggedIn = await loginAgyCli(ctx, { noBrowser: options.noBrowser });
+        const loggedIn = await loginAgyCli(ctx, {
+          noBrowser: options.noBrowser,
+          afterAuth: options.afterAuth,
+        });
         if (!loggedIn.ok) return { ...loggedIn, changed: changed || loggedIn.changed };
         changed = true;
+        afterAuthRan = true;
+        authSummary = loggedIn.authSummary ?? authSummary;
       }
     } else if (auth.supported) {
-      const loggedIn = await loginAgyCli(ctx, { noBrowser: options.noBrowser });
+      const loggedIn = await loginAgyCli(ctx, {
+        noBrowser: options.noBrowser,
+        afterAuth: options.afterAuth,
+      });
       if (!loggedIn.ok) return { ...loggedIn, changed: changed || loggedIn.changed };
       changed = true;
+      afterAuthRan = true;
+      authSummary = loggedIn.authSummary ?? authSummary;
     }
   }
 
-  const finalStatus = await checkAgyAuthStatus(detection.command);
+  if (options.afterAuth && !afterAuthRan) {
+    await runPostAuthStep(ctx, options.afterAuth);
+  }
+
   const versionTag = detection.version ? ` ${detection.version}` : "";
-  const authSummary = finalStatus.summary ? ` (${finalStatus.summary})` : "";
+  const formattedAuthSummary = authSummary ? ` (${authSummary})` : "";
   return {
     ok: true,
     changed: true,
+    authSummary,
     level: "info",
-    message: `Antigravity setup ready: \`agy\`${versionTag}${authSummary}.`,
+    message: `Antigravity setup ready: \`agy\`${versionTag}${formattedAuthSummary}.`,
   };
 }

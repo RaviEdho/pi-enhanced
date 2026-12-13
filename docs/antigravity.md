@@ -270,7 +270,9 @@ tools/antigravity/
   index.ts            registers `/antigravity` (interactive dialog/onboarding + subcommands), pipe mode, and entry renderers
   dialog.ts           interactive `/antigravity` TUI dialog (`DialogFrame` + `SelectList`) with status, login prompt when signed out, and action hub
   detect.ts           resolves `agy` (PATH + default install dir), checks version, `agy acp --help`, `agy login --status`, and reads `~/.gemini/antigravity-cli/settings.json`
-  lifecycle.ts        user-initiated `/antigravity setup|install|update|login|logout` delegating to Google's official installer and `agy` CLI subcommands via terminal handoff
+  lifecycle.ts        user-initiated `/antigravity setup|install|update|login|logout` delegating to Google's official installer and `agy` CLI subcommands over piped stdio
+  lifecycle-ui.ts     in-Pi TUI progress (`AgyProgressDialog`) and Codex-style OAuth (`AgyLoginDialog`) components plus stdout parsers for `install`/`update`/`login`
+  login-hook.ts       lightweight `ModelRuntime` hook exposing Google Antigravity in `/login` (Account providers) and delegating to `setupAgyCli`/`loginAgyCli` without touching `auth.json`
   catalog.ts          discovers models via ACP `session/new`, collapses effort variants, registers virtual models, clamps effort
   acp-client.ts       minimal JSON-RPC 2.0 stdio transport for `agy acp`
   acp-session.ts      `Conversation` (multi-turn pipe sessions) and `runTaskAcp` (one-shot delegation)
@@ -505,18 +507,19 @@ detect.ts
   agy login --status             -> reports signed-in status without reading credential files; passive detection never auto-launches login
 ```
 
-User-initiated lifecycle commands (`tools/antigravity/lifecycle.ts`) delegate directly to Google's official endpoints and unmodified `agy` subcommands, suspending Pi's TUI (`tui.stop()` / `tui.start()`) so interactive prompts stay native:
+User-initiated lifecycle commands (`tools/antigravity/lifecycle.ts`, `tools/antigravity/lifecycle-ui.ts`) delegate directly to Google's official endpoints and unmodified `agy` subcommands over piped stdio inside native Pi TUI dialogs (never suspending Pi's TUI or flashing an external shell in interactive mode):
 
 - `/antigravity` — interactive hub (`tools/antigravity/dialog.ts`):
-  - If `agy` is not installed, walks directly through `setupAgyCli` (Terms confirmation → official installer → `agy login` → model discovery) and then opens the main Antigravity dialog.
+  - If `agy` is not installed, walks directly through `setupAgyCli` (Terms confirmation → in-Pi progress dialog for the official installer → in-Pi Codex-style login dialog for `agy login` → model discovery) and then opens the main Antigravity dialog.
   - If `agy` is installed but not signed in, opens the Antigravity dialog showing `Auth: not signed in` with a single **Sign in** action, returning to the main dialog after sign-in completes.
   - If `agy` is installed and signed in, opens the interactive status and action dialog (refresh models, session resume/fork/detach/compact, plugin install/uninstall, CLI update, sign out) without printing to the transcript.
   - Outside interactive UI (headless) or via `/antigravity status`, prints the plain-text status report.
 - `/antigravity setup [--no-browser] [--dir <path>]` — direct guided onboarding: installs `agy` if missing, signs in if unauthenticated, and refreshes virtual models.
-- `/antigravity install [--dir <path>] [--accept-terms]` — requires explicit user confirmation referencing <https://antigravity.google/terms/> before fetching and running Google's official installer (`install.sh` / `install.ps1`).
-- `/antigravity update` — closes any idle ACP process, runs `agy update`, and refreshes models.
-- `/antigravity login [--no-browser]` — hands the terminal to `agy login` (offering `--no-browser` automatically in SSH/headless environments), then verifies via `agy login --status` and refreshes models.
+- `/antigravity install [--dir <path>] [--accept-terms]` — requires explicit user confirmation referencing <https://antigravity.google/terms/> before fetching and running Google's official installer (`install.sh` / `install.ps1`) inside an in-Pi progress dialog.
+- `/antigravity update` — closes any idle ACP process, runs `agy update` inside an in-Pi progress dialog, and refreshes models.
+- `/antigravity login [--no-browser]` — runs `agy login` (offering `--no-browser` automatically in SSH/headless environments) inside an in-Pi login dialog with a clickable/copyable URL, live browser waiting spinner, and native `Input` for pasting an authorization code or callback URL when in `--no-browser` or headless fallback mode, then verifies via `agy login --status` and refreshes models.
 - `/antigravity logout` — confirms, runs `agy logout`, clears the local virtual model cache, and unregisters `google-antigravity/*` models.
+- `/login` (Account providers) / `/login google-antigravity` — via `tools/antigravity/login-hook.ts`, lists **Google Antigravity** under account providers (showing `✓ agy CLI` when signed in or `• not configured` otherwise) and runs the same install + sign-in flow (`setupAgyCli` when `agy` is missing, `loginAgyCli` when installed) without persisting any credentials to `auth.json` or `accounts.json`.
 
 ## 8. Usage and cost reporting
 
