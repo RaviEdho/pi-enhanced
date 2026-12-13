@@ -20,7 +20,7 @@ export type AntigravityDialogAction =
   | "detach"
   | "compact"
   | "plugin-install"
-  | "plugin-uninstall"
+  | "plugin-reinstall"
   | "update"
   | "logout";
 
@@ -97,9 +97,9 @@ export function buildAntigravityDialogActions(state: AntigravityDialogState): An
 
   if (state.pluginStatus.synced) {
     actions.push({
-      value: "plugin-uninstall",
-      label: "Uninstall plugin",
-      description: "Remove pi-enhanced Compressor/Scout hooks from agy",
+      value: "plugin-reinstall",
+      label: "Reinstall plugin",
+      description: "Cleanly reinstall pi-enhanced Compressor/Scout hooks for agy",
     });
   } else if (state.pluginStatus.installed) {
     actions.push({

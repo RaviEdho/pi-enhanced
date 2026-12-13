@@ -321,11 +321,14 @@ function handlePluginCommand(subcommand: string | undefined, ctx: ExtensionComma
   const store = EnhancedSettingsStore.getInstance();
   const features = readPluginFeatures(store);
 
-  if (action === "install" || action === "enable" || action === "sync") {
-    const targetDir = installAgyPlugin({ scope: "global", features });
+  if (action === "install" || action === "reinstall" || action === "enable" || action === "sync") {
+    store.refresh();
+    const targetDir = installAgyPlugin({ scope: "global", features: readPluginFeatures(store) });
     notify(
       ctx,
-      `Antigravity: installed and synced pi-enhanced plugin to ${targetDir}.`,
+      action === "reinstall"
+        ? `Antigravity: reinstalled pi-enhanced plugin at ${targetDir}.`
+        : `Antigravity: installed and synced pi-enhanced plugin to ${targetDir}.`,
       "info"
     );
     return;
@@ -355,13 +358,13 @@ function handlePluginCommand(subcommand: string | undefined, ctx: ExtensionComma
       `Antigravity plugin: ${stateLabel}\n` +
         `Target: ${status.targetDir}\n` +
         `Auto-managed on Antigravity login/logout.\n` +
-        `Commands: /antigravity plugin install | uninstall | status`,
+        `Commands: /antigravity plugin install | reinstall | uninstall | status`,
       "info"
     );
     return;
   }
 
-  notify(ctx, "Usage: /antigravity plugin [install | uninstall | status]", "warning");
+  notify(ctx, "Usage: /antigravity plugin [install | reinstall | uninstall | status]", "warning");
 }
 
 export function registerAntigravity(pi: ExtensionAPI): void {
@@ -580,7 +583,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           : null;
       }
       if (sub === "plugin") {
-        const pluginActions = ["install", "uninstall", "status"].filter((item) => item.startsWith(last));
+        const pluginActions = ["install", "reinstall", "uninstall", "status"].filter((item) => item.startsWith(last));
         return pluginActions.length > 0
           ? pluginActions.map((item) => ({ value: `plugin ${item}`, label: item }))
           : null;
@@ -975,26 +978,28 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             return;
           }
 
-          if (actionChoice === "plugin-install") {
-            const features = readPluginFeatures(settingsStore);
-            const targetDir = installAgyPlugin({ scope: "global", features });
-            selectedAction = undefined;
-            notice = {
-              text: `Installed and synced pi-enhanced plugin to ${targetDir}.`,
-              level: "success",
-            };
-            continue;
-          }
-
-          if (actionChoice === "plugin-uninstall") {
-            const { removed, targetDir } = uninstallAgyPlugin({ scope: "global" });
-            selectedAction = undefined;
-            notice = {
-              text: removed
-                ? `Removed pi-enhanced plugin from ${targetDir}.`
-                : `No plugin found at ${targetDir}.`,
-              level: "info",
-            };
+          if (actionChoice === "plugin-install" || actionChoice === "plugin-reinstall") {
+            const isReinstall = actionChoice === "plugin-reinstall";
+            pendingDetection = detection;
+            try {
+              settingsStore.refresh();
+              const features = readPluginFeatures(settingsStore);
+              const targetDir = installAgyPlugin({ scope: "global", features });
+              selectedAction = isReinstall ? "plugin-reinstall" : undefined;
+              notice = {
+                text: isReinstall
+                  ? `Reinstalled pi-enhanced plugin at ${targetDir}.`
+                  : `Installed and synced pi-enhanced plugin to ${targetDir}.`,
+                level: "success",
+              };
+            } catch (error) {
+              notice = {
+                text: `Failed to ${isReinstall ? "reinstall" : "install"} pi-enhanced plugin: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+                level: "error",
+              };
+            }
             continue;
           }
 
