@@ -4,6 +4,7 @@ import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { executeShellCommand } from "./cli.js";
 import { disposeScoutIndex, executeParsedSearch } from "./engine.js";
 import { resolveTargetPath } from "./external.js";
+import { appendScoutFooter } from "./formatter.js";
 import { FrecencyTracker } from "./frecency.js";
 import {
   parseSearchCommand,
@@ -117,17 +118,6 @@ export function registerSearchInterceptor(
     const suggestedTool = pending.command.type === "grep" ? "grep" : "find";
     const toolActive = isToolAvailable(suggestedTool);
 
-    const headerLines = [
-      `[Enhanced Search Interceptor]`,
-      `Executed via Pi's fast enhanced search engine (intercepted: \`${pending.rawCommand}\`).`,
-    ];
-    if (toolActive) {
-      headerLines.push(
-        `Tip: In future turns, use the built-in \`${suggestedTool}\` tool directly for faster in-memory execution and structured parameters.`
-      );
-    }
-    headerLines.push("");
-
     const baseDetails =
       typeof event.details === "object" && event.details !== null
         ? (event.details as Record<string, unknown>)
@@ -140,20 +130,23 @@ export function registerSearchInterceptor(
         res.details !== null &&
         typeof (res.details as { error?: unknown }).error === "string";
       if (!resultError) {
-        const dynamicHeaders = [...headerLines];
-        const insertAt = dynamicHeaders.length - 1;
+        const trailingNotes: string[] = [];
         if (pending.command.hasOrderingPipe) {
-          dynamicHeaders.splice(
-            insertAt,
-            0,
-            `Note: Results are relevance/frecency-ranked rather than raw shell/sort order.`
-          );
+          trailingNotes.push("relevance-ranked, not shell sort order");
         }
-        if (typeof res.details === "object" && res.details !== null && (res.details as { truncated?: boolean }).truncated === true) {
-          dynamicHeaders.splice(insertAt, 0, `Note: Scan cap reached; results are partial.`);
+        if (
+          typeof res.details === "object" &&
+          res.details !== null &&
+          (res.details as { truncated?: boolean }).truncated === true &&
+          !res.output.includes("scan cap reached")
+        ) {
+          trailingNotes.push("scan cap reached; results are partial");
+        }
+        if (toolActive) {
+          trailingNotes.push(`tip: use \`${suggestedTool}\` tool directly`);
         }
         return {
-          content: [{ type: "text", text: dynamicHeaders.join("\n") + res.output }],
+          content: [{ type: "text", text: appendScoutFooter(res.output, ["scout"], trailingNotes) }],
           details: {
             ...baseDetails,
             ...(typeof res.details === "object" && res.details !== null ? res.details : {}),

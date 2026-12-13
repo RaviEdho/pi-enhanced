@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { queryScoutDaemon, resolveScoutSocketPath, type ScoutDaemonRequest, type ScoutDaemonResponse } from "./daemon-client.mjs";
 import { disposeScoutIndex, executeParsedSearch, loadFileIndexer } from "./engine.js";
 import { resolveTargetPath } from "./external.js";
+import { appendScoutFooter } from "./formatter.js";
 import { FrecencyTracker } from "./frecency.js";
 import { parseSearchCommand } from "./search-command.js";
 
@@ -56,9 +57,7 @@ export function formatScoutCliOutput(
     return rawOutput.trim();
   }
   const body = formatCursorNoticeForShell(rawOutput, command, warm);
-  const suffix = warm ? " (warm)" : "";
-  const header = `[pi-scout] Intercepted \`${command}\`${suffix}`;
-  return `${header}\n${body}`;
+  return appendScoutFooter(body, ["scout"]);
 }
 
 function removeSocketFile(socketPath: string): void {

@@ -252,3 +252,34 @@ export function formatGrepCountsOutput(
 
   return `${lines.join("\n")}\n\n[${notices.join(". ")}]`;
 }
+
+const TRAILING_FOOTER_RE = /\n\n\[([^\n\]]+)\]\s*$/;
+
+/**
+ * Append subtle scout metadata tags to the trailing `[...]` footer,
+ * merging with an existing pagination/summary footer when present.
+ */
+export function appendScoutFooter(
+  output: string,
+  leadingTags: readonly string[],
+  trailingTags: readonly string[] = []
+): string {
+  const lead = leadingTags.filter(Boolean);
+  const trail = trailingTags.filter(Boolean);
+  const trimmed = output.trimEnd();
+  const match = TRAILING_FOOTER_RE.exec(trimmed);
+
+  if (match && match[1]) {
+    const existing = match[1]
+      .replace(/\. next page: /g, " · next page: ")
+      .replace(/\. use cursor="/g, ' · use cursor="');
+    const parts = [...lead, existing, ...trail];
+    const prefix = trimmed.slice(0, match.index);
+    return `${prefix}\n\n[${parts.join(" · ")}]`;
+  }
+
+  const parts = [...lead, ...trail];
+  if (parts.length === 0) return trimmed;
+  if (!trimmed) return `[${parts.join(" · ")}]`;
+  return `${trimmed}\n\n[${parts.join(" · ")}]`;
+}
