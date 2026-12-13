@@ -61,12 +61,17 @@ interface HookableModelRuntime {
   logout?: (providerId: string, options?: AuthOperationOptions) => Promise<void>;
 }
 
+export interface AgyLoginSuccessResult {
+  models: AgyModelEntry[];
+  pluginSynced?: boolean;
+}
+
 export interface AgyLoginHookOptions {
   /** Whether Antigravity currently has discovered/cached virtual models. */
   hasModels: () => boolean;
-  /** Discover and register virtual models after login/setup succeeds. */
-  onLoginSuccess: (ctx: ExtensionContext, signal?: AbortSignal) => Promise<AgyModelEntry[]>;
-  /** Clear cached virtual models and catalog state after `/logout` succeeds. */
+  /** Sync plugin and discover/register virtual models after login/setup succeeds. */
+  onLoginSuccess: (ctx: ExtensionContext, signal?: AbortSignal) => Promise<AgyModelEntry[] | AgyLoginSuccessResult>;
+  /** Clear cached virtual models, catalog state, and global plugin after `/logout` succeeds. */
   onLogoutSuccess?: (ctx: ExtensionContext) => Promise<void> | void;
 }
 
@@ -346,20 +351,32 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
       }
 
       let models: AgyModelEntry[] = [];
+      let pluginSynced = false;
+      let loginSuccessHandled = false;
+      const runLoginSuccess = async (signal?: AbortSignal) => {
+        loginSuccessHandled = true;
+        const outcome = await options.onLoginSuccess(activeCtx, signal);
+        if (Array.isArray(outcome)) {
+          models = outcome;
+        } else {
+          models = outcome.models;
+          pluginSynced = Boolean(outcome.pluginSynced);
+        }
+      };
       const afterAuth = {
-        message: "Discovering Antigravity models...",
+        message: "Syncing plugin and discovering Antigravity models...",
         onNonTuiProgress: (message: string) => {
           interaction?.notify?.({ type: "progress", message });
         },
         run: async (signal: AbortSignal) => {
           setSignedIn(true);
-          models = await options.onLoginSuccess(activeCtx, signal);
+          await runLoginSuccess(signal);
         },
       };
 
       // Mirror `/antigravity`: install + sign in when `agy` is missing; run
-      // `agy login` directly when `agy` is already installed. Model discovery
-      // runs as the final step inside the unified login/setup dialog.
+      // `agy login` directly when `agy` is already installed. Plugin sync and
+      // model discovery run as the final step inside the unified login/setup dialog.
       const result = detection.ok
         ? await loginAgyCli(activeCtx, {
             afterAuth,
@@ -382,14 +399,22 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
       }
 
       setSignedIn(true);
+      if (!loginSuccessHandled) {
+        try {
+          await runLoginSuccess(interaction?.signal);
+        } catch {
+          // Post-login tasks (plugin sync / model discovery) must not fail a completed sign-in.
+        }
+      }
 
       const modelHint =
         models.length > 0
           ? ` ${models.length} models ready — pick one in /model.`
           : " Run /antigravity refresh to load models.";
+      const pluginHint = pluginSynced ? " Compressor/Scout plugin synced." : "";
       if (activeCtx.hasUI) {
         activeCtx.ui.notify(
-          `${result.message}${modelHint} (Credentials are managed by \`agy\`, not auth.json.)`,
+          `${result.message}${modelHint}${pluginHint} (Credentials are managed by \`agy\`, not auth.json.)`,
           "info"
         );
       }

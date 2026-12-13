@@ -210,18 +210,16 @@ export function uninstallAgyPlugin(options: { scope: PluginScope; workspaceDir?:
 
 /**
  * Sync the global `agy` plugin at `~/.gemini/config/plugins/pi-enhanced` to
- * match `antigravity.syncPlugin` and the active Scout/Compressor settings.
+ * match the desired installed state and active Scout/Compressor settings.
  * Fast no-op when already in the desired state.
  */
 export function syncGlobalAgyPlugin(enabled: boolean, features?: AgyPluginFeatures): void {
-  const status = getAgyPluginStatus("global", process.cwd(), features);
   if (enabled) {
+    const status = getAgyPluginStatus("global", process.cwd(), features);
     if (!status.synced) {
       installAgyPlugin({ scope: "global", features });
     }
     return;
   }
-  if (status.installed) {
-    uninstallAgyPlugin({ scope: "global" });
-  }
+  uninstallAgyPlugin({ scope: "global" });
 }

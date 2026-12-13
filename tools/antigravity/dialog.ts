@@ -123,7 +123,7 @@ export function buildAntigravityDialogActions(state: AntigravityDialogState): An
   actions.push({
     value: "logout",
     label: "Sign out",
-    description: "Run agy logout and clear cached models",
+    description: "Run agy logout, clear cached models, and remove plugin",
   });
 
   return actions;

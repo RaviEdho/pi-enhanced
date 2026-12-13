@@ -251,8 +251,8 @@ const ANTIGRAVITY_SUBCOMMANDS = [
   { value: "setup", label: "setup", description: "Install (if needed), sign in, and refresh models" },
   { value: "install", label: "install", description: "Download and install the official agy CLI" },
   { value: "update", label: "update", description: "Update the agy CLI via `agy update`" },
-  { value: "login", label: "login", description: "Sign in via `agy login` (supports --no-browser)" },
-  { value: "logout", label: "logout", description: "Sign out via `agy logout` and clear cached models" },
+  { value: "login", label: "login", description: "Sign in via `agy login` and sync plugin (supports --no-browser)" },
+  { value: "logout", label: "logout", description: "Sign out via `agy logout`, clear cached models, and remove plugin" },
   { value: "refresh", label: "refresh", description: "Re-discover Antigravity models" },
   { value: "plugin", label: "plugin", description: "Manage global agy Compressor/Scout plugin" },
   { value: "compact", label: "compact", description: "Compact the active Antigravity session" },
@@ -322,24 +322,22 @@ function handlePluginCommand(subcommand: string | undefined, ctx: ExtensionComma
   const features = readPluginFeatures(store);
 
   if (action === "install" || action === "enable" || action === "sync") {
-    store.set("antigravity.syncPlugin", true);
     const targetDir = installAgyPlugin({ scope: "global", features });
     notify(
       ctx,
-      `Antigravity: installed and synced pi-enhanced plugin to ${targetDir} (antigravity.syncPlugin=enabled).`,
+      `Antigravity: installed and synced pi-enhanced plugin to ${targetDir}.`,
       "info"
     );
     return;
   }
 
   if (action === "uninstall" || action === "disable" || action === "remove") {
-    store.set("antigravity.syncPlugin", false);
     const { removed, targetDir } = uninstallAgyPlugin({ scope: "global" });
     notify(
       ctx,
       removed
-        ? `Antigravity: removed pi-enhanced plugin from ${targetDir} (antigravity.syncPlugin=disabled).`
-        : `Antigravity: no plugin found at ${targetDir} (antigravity.syncPlugin=disabled).`,
+        ? `Antigravity: removed pi-enhanced plugin from ${targetDir}.`
+        : `Antigravity: no plugin found at ${targetDir}.`,
       "info"
     );
     return;
@@ -347,7 +345,6 @@ function handlePluginCommand(subcommand: string | undefined, ctx: ExtensionComma
 
   if (action === "status" || action === "") {
     const status = getAgyPluginStatus("global", ctx.cwd, features);
-    const settingEnabled = store.get("antigravity.syncPlugin");
     const stateLabel = status.synced
       ? "synced"
       : status.installed
@@ -356,8 +353,8 @@ function handlePluginCommand(subcommand: string | undefined, ctx: ExtensionComma
     notify(
       ctx,
       `Antigravity plugin: ${stateLabel}\n` +
-        `Auto-sync setting (antigravity.syncPlugin): ${settingEnabled ? "enabled" : "disabled"}\n` +
         `Target: ${status.targetDir}\n` +
+        `Auto-managed on Antigravity login/logout.\n` +
         `Commands: /antigravity plugin install | uninstall | status`,
       "info"
     );
@@ -377,10 +374,12 @@ export function registerAntigravity(pi: ExtensionAPI): void {
   registerPipeMode(pi);
 
   const settingsStore = EnhancedSettingsStore.getInstance();
-  const syncIfEnabled = () => {
+  const syncIfInstalled = () => {
     try {
-      if (settingsStore.get("antigravity.syncPlugin")) {
-        syncGlobalAgyPlugin(true, readPluginFeatures(settingsStore));
+      const features = readPluginFeatures(settingsStore);
+      const status = getAgyPluginStatus("global", currentCwd, features);
+      if (status.installed && !status.synced) {
+        installAgyPlugin({ scope: "global", features });
       }
     } catch {
       // Never block Pi startup or session lifecycle on plugin sync failures.
@@ -406,28 +405,62 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     return registered;
   };
 
-  const createModelDiscoveryStep = (
+  const syncPluginAfterLogin = (): boolean => {
+    try {
+      settingsStore.refresh();
+      const features = readPluginFeatures(settingsStore);
+      syncGlobalAgyPlugin(true, features);
+      return getAgyPluginStatus("global", currentCwd, features).synced;
+    } catch {
+      // Never fail or block a completed sign-in on plugin sync errors.
+      return false;
+    }
+  };
+
+  const removePluginAfterLogout = (): boolean => {
+    try {
+      return uninstallAgyPlugin({ scope: "global" }).removed;
+    } catch {
+      // Never fail or block logout cleanup on plugin removal errors.
+      return false;
+    }
+  };
+
+  const completeAfterLogin = async (
     cwd: string,
-    onDiscovered: (models: AgyModelEntry[]) => void
+    signal?: AbortSignal
+  ): Promise<{ models: AgyModelEntry[]; pluginSynced: boolean }> => {
+    loginHook.setSignedIn(true);
+    const pluginSynced = syncPluginAfterLogin();
+    const models = await syncDiscoveredModels(cwd, signal);
+    return { models, pluginSynced };
+  };
+
+  const createPostLoginStep = (
+    cwd: string,
+    onCompleted: (result: { models: AgyModelEntry[]; pluginSynced: boolean }) => void
   ) => ({
-    message: "Discovering Antigravity models...",
+    message: "Syncing plugin and discovering Antigravity models...",
     run: async (signal: AbortSignal) => {
-      loginHook.setSignedIn(true);
-      onDiscovered(await syncDiscoveredModels(cwd, signal));
+      onCompleted(await completeAfterLogin(cwd, signal));
     },
   });
 
-  const clearAfterLogout = () => {
+  const clearAfterLogout = (): { pluginRemoved: boolean } => {
     lastDiscoveredAt = 0;
     loginHook.setSignedIn(false);
     clearCachedModels();
     registered = registerModelCatalog(pi, [], registered);
+    const pluginRemoved = removePluginAfterLogout();
+    return { pluginRemoved };
   };
 
   const loginHook = createAgyLoginHook({
     hasModels: () => registered.length > 0,
-    onLoginSuccess: (ctx, signal) => syncDiscoveredModels(ctx.cwd, signal),
-    onLogoutSuccess: () => clearAfterLogout(),
+    onLoginSuccess: (ctx, signal) => completeAfterLogin(ctx.cwd, signal),
+    onLogoutSuccess: () => {
+      clearAfterLogout();
+    },
   });
 
   const installModelRefreshHook = (ctx: ExtensionContext) => {
@@ -486,7 +519,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
   pi.on("session_start", (_event, ctx) => {
     currentCwd = ctx.cwd;
-    syncIfEnabled();
+    syncIfInstalled();
     installModelRefreshHook(ctx);
     loginHook.attach(ctx);
   });
@@ -494,18 +527,20 @@ export function registerAntigravity(pi: ExtensionAPI): void {
   const unsubscribeSettings = settingsStore.onChange((settings, changedKey) => {
     if (
       changedKey &&
-      changedKey !== "antigravity.syncPlugin" &&
       changedKey !== "scout.interceptShell" &&
       changedKey !== "compressor.enabled"
     ) {
       return;
     }
-    if (!changedKey && !settings["antigravity.syncPlugin"]) return;
     try {
-      syncGlobalAgyPlugin(settings["antigravity.syncPlugin"], {
+      const features = {
         scoutInterceptShell: settings["scout.interceptShell"],
         compressorEnabled: settings["compressor.enabled"],
-      });
+      };
+      const status = getAgyPluginStatus("global", currentCwd, features);
+      if (status.installed && !status.synced) {
+        installAgyPlugin({ scope: "global", features });
+      }
     } catch {
       // Best-effort background sync; explicit /antigravity plugin surfaces errors.
     }
@@ -563,12 +598,14 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           return;
         }
         let models: AgyModelEntry[] = [];
+        let pluginSynced = false;
         const result = await setupAgyCli(ctx, {
           acceptTerms: flags.acceptTerms,
           noBrowser: flags.noBrowser,
           customDir: flags.customDir,
-          afterAuth: createModelDiscoveryStep(ctx.cwd, (discovered) => {
-            models = discovered;
+          afterAuth: createPostLoginStep(ctx.cwd, (completed) => {
+            models = completed.models;
+            pluginSynced = completed.pluginSynced;
           }),
         });
         if (!result.ok) {
@@ -577,11 +614,15 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           return;
         }
         loginHook.setSignedIn(true);
+        if (!pluginSynced) {
+          pluginSynced = syncPluginAfterLogin();
+        }
         const modelHint =
           models.length > 0
             ? ` ${models.length} models ready — pick one in /model to chat through Antigravity.`
             : " Run /antigravity refresh once signed in to load models.";
-        notify(ctx, `${result.message}${modelHint}`, result.level ?? "info");
+        const pluginHint = pluginSynced ? " Compressor/Scout plugin synced." : "";
+        notify(ctx, `${result.message}${modelHint}${pluginHint}`, result.level ?? "info");
         return;
       }
 
@@ -598,8 +639,12 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         });
         if (result.ok && result.changed) {
           const detected = await detectAgy();
-          loginHook.setSignedIn(detected.ok && (!detected.auth?.supported || detected.auth.signedIn));
-          if (detected.ok && (!detected.auth?.supported || detected.auth.signedIn)) {
+          const signedIn = detected.ok && (!detected.auth?.supported || detected.auth.signedIn);
+          loginHook.setSignedIn(signedIn);
+          if (signedIn) {
+            if (detected.auth?.supported && detected.auth.signedIn) {
+              syncPluginAfterLogin();
+            }
             await syncDiscoveredModels(ctx.cwd);
           }
         }
@@ -632,19 +677,25 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           return;
         }
         let models: AgyModelEntry[] = [];
+        let pluginSynced = false;
         const result = await loginAgyCli(ctx, {
           noBrowser: flags.noBrowser,
-          afterAuth: createModelDiscoveryStep(ctx.cwd, (discovered) => {
-            models = discovered;
+          afterAuth: createPostLoginStep(ctx.cwd, (completed) => {
+            models = completed.models;
+            pluginSynced = completed.pluginSynced;
           }),
         });
         if (result.ok) {
           loginHook.setSignedIn(true);
+          if (!pluginSynced) {
+            pluginSynced = syncPluginAfterLogin();
+          }
           const modelHint =
             models.length > 0
               ? ` ${models.length} models ready — pick one in /model.`
               : " Run /antigravity refresh to load models.";
-          notify(ctx, `${result.message}${modelHint}`, result.level ?? "info");
+          const pluginHint = pluginSynced ? " Compressor/Scout plugin synced." : "";
+          notify(ctx, `${result.message}${modelHint}${pluginHint}`, result.level ?? "info");
           return;
         }
         loginHook.refreshAuthStatus(true);
@@ -659,8 +710,9 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           return;
         }
         const result = await logoutAgyCli(ctx);
+        let pluginRemoved = false;
         if (result.ok) {
-          clearAfterLogout();
+          pluginRemoved = clearAfterLogout().pluginRemoved;
         } else if (!result.cancelled) {
           if (result.detection?.auth?.supported) {
             loginHook.setSignedIn(result.detection.auth.signedIn);
@@ -668,7 +720,8 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             loginHook.refreshAuthStatus(true);
           }
         }
-        notify(ctx, result.message, result.level ?? (result.ok ? "info" : "warning"));
+        const pluginHint = pluginRemoved ? " Removed pi-enhanced Compressor/Scout plugin." : "";
+        notify(ctx, `${result.message}${pluginHint}`, result.level ?? (result.ok ? "info" : "warning"));
         return;
       }
 
@@ -844,20 +897,26 @@ export function registerAntigravity(pi: ExtensionAPI): void {
               continue;
             }
             let models: AgyModelEntry[] = [];
+            let pluginSynced = false;
             const result = await loginAgyCli(ctx, {
               initialDetection: detection,
-              afterAuth: createModelDiscoveryStep(ctx.cwd, (discovered) => {
-                models = discovered;
+              afterAuth: createPostLoginStep(ctx.cwd, (completed) => {
+                models = completed.models;
+                pluginSynced = completed.pluginSynced;
               }),
             });
             if (result.ok) {
               loginHook.setSignedIn(true);
+              if (!pluginSynced) {
+                pluginSynced = syncPluginAfterLogin();
+              }
               pendingDetection = result.detection;
               const modelHint =
                 models.length > 0
                   ? ` ${models.length} models ready — pick one in /model.`
                   : " Select Refresh models to load models.";
-              notice = { text: `${result.message}${modelHint}`, level: "success" };
+              const pluginHint = pluginSynced ? " Compressor/Scout plugin synced." : "";
+              notice = { text: `${result.message}${modelHint}${pluginHint}`, level: "success" };
             } else {
               loginHook.refreshAuthStatus(true);
               pendingDetection = result.detection;
@@ -918,7 +977,6 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
           if (actionChoice === "plugin-install") {
             const features = readPluginFeatures(settingsStore);
-            settingsStore.set("antigravity.syncPlugin", true);
             const targetDir = installAgyPlugin({ scope: "global", features });
             selectedAction = undefined;
             notice = {
@@ -929,7 +987,6 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           }
 
           if (actionChoice === "plugin-uninstall") {
-            settingsStore.set("antigravity.syncPlugin", false);
             const { removed, targetDir } = uninstallAgyPlugin({ scope: "global" });
             selectedAction = undefined;
             notice = {
@@ -972,9 +1029,10 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             }
             const result = await logoutAgyCli(ctx, { initialDetection: detection });
             if (result.ok) {
-              clearAfterLogout();
+              const { pluginRemoved } = clearAfterLogout();
               pendingDetection = result.detection;
-              notice = { text: result.message, level: "info" };
+              const pluginHint = pluginRemoved ? " Removed pi-enhanced Compressor/Scout plugin." : "";
+              notice = { text: `${result.message}${pluginHint}`, level: "info" };
             } else {
               if (!result.cancelled) {
                 if (result.detection?.auth?.supported) {
@@ -1017,10 +1075,12 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       if (!initialDetection.ok) {
         if (rejectIfPipeBusy(ctx)) return;
         let models: AgyModelEntry[] = [];
+        let pluginSynced = false;
         const setupResult = await setupAgyCli(ctx, {
           initialDetection,
-          afterAuth: createModelDiscoveryStep(ctx.cwd, (discovered) => {
-            models = discovered;
+          afterAuth: createPostLoginStep(ctx.cwd, (completed) => {
+            models = completed.models;
+            pluginSynced = completed.pluginSynced;
           }),
         });
         const afterSetup =
@@ -1032,12 +1092,16 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         }
         if (setupResult.ok) {
           loginHook.setSignedIn(true);
+          if (!pluginSynced) {
+            pluginSynced = syncPluginAfterLogin();
+          }
           const modelHint =
             models.length > 0
               ? ` ${models.length} models ready — pick one in /model.`
               : " Select Refresh models once ready.";
+          const pluginHint = pluginSynced ? " Compressor/Scout plugin synced." : "";
           await runDialogLoop(
-            { text: `${setupResult.message}${modelHint}`, level: "success" },
+            { text: `${setupResult.message}${modelHint}${pluginHint}`, level: "success" },
             afterSetup
           );
           return;

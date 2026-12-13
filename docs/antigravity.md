@@ -514,13 +514,13 @@ User-initiated lifecycle commands (`tools/antigravity/lifecycle.ts`, `tools/anti
   - If `agy` is installed but not signed in, opens the Antigravity dialog showing `Auth: not signed in` with a single **Sign in** action, returning to the main dialog after sign-in completes.
   - If `agy` is installed and signed in, opens the interactive status and action dialog (refresh models, session resume/fork/detach/compact, plugin install/uninstall, CLI update, sign out) without printing to the transcript.
   - Outside interactive UI (headless) or via `/antigravity status`, prints the plain-text status report.
-- `/antigravity setup [--no-browser] [--dir <path>]` — direct guided onboarding: installs `agy` if missing, signs in if unauthenticated, and refreshes virtual models.
+- `/antigravity setup [--no-browser] [--dir <path>]` — direct guided onboarding: installs `agy` if missing, signs in if unauthenticated, syncs the global Compressor/Scout plugin (`~/.gemini/config/plugins/pi-enhanced`), and refreshes virtual models.
 - `/antigravity install [--dir <path>] [--accept-terms]` — requires explicit user confirmation referencing <https://antigravity.google/terms/> before fetching and running Google's official installer (`install.sh` / `install.ps1`) inside an in-Pi progress dialog.
 - `/antigravity update` — closes any idle ACP process, runs `agy update` inside an in-Pi progress dialog, and refreshes models.
-- `/antigravity login [--no-browser]` — runs `agy login` (offering `--no-browser` automatically in SSH/headless environments) inside an in-Pi login dialog with a clickable/copyable URL, live browser waiting spinner, and native `Input` for pasting an authorization code or callback URL when in `--no-browser` or headless fallback mode, then verifies via `agy login --status` and refreshes models.
-- `/antigravity logout` — confirms, runs `agy logout`, clears the local virtual model cache, and unregisters `google-antigravity/*` models.
-- `/login` (Account providers) / `/login google-antigravity` — via `tools/antigravity/login-hook.ts`, lists **Google Antigravity** under account providers (showing `✓ agy CLI` when signed in or `• not configured` otherwise) and runs the same install + sign-in flow (`setupAgyCli` when `agy` is missing, `loginAgyCli` when installed) without persisting any credentials to `auth.json` or `accounts.json`.
-- `/logout` — via `tools/antigravity/login-hook.ts`, lists **Google Antigravity** whenever `agy` is signed in; selecting it closes any idle ACP process, runs `agy logout`, clears the local virtual model cache, and unregisters `google-antigravity/*` models without touching `auth.json` or `accounts.json`.
+- `/antigravity login [--no-browser]` — runs `agy login` (offering `--no-browser` automatically in SSH/headless environments) inside an in-Pi login dialog with a clickable/copyable URL, live browser waiting spinner, and native `Input` for pasting an authorization code or callback URL when in `--no-browser` or headless fallback mode, then verifies via `agy login --status`, syncs the global Compressor/Scout plugin, and refreshes models.
+- `/antigravity logout` — confirms, runs `agy logout`, clears the local virtual model cache, unregisters `google-antigravity/*` models, and removes the global Compressor/Scout plugin.
+- `/login` (Account providers) / `/login google-antigravity` — via `tools/antigravity/login-hook.ts`, lists **Google Antigravity** under account providers (showing `✓ agy CLI` when signed in or `• not configured` otherwise) and runs the same install + sign-in flow (`setupAgyCli` when `agy` is missing, `loginAgyCli` when installed), automatically syncing the global Compressor/Scout plugin without persisting any credentials to `auth.json` or `accounts.json`.
+- `/logout` — via `tools/antigravity/login-hook.ts`, lists **Google Antigravity** whenever `agy` is signed in; selecting it closes any idle ACP process, runs `agy logout`, clears the local virtual model cache, unregisters `google-antigravity/*` models, and removes the global Compressor/Scout plugin without touching `auth.json` or `accounts.json`.
 
 ## 8. Usage and cost reporting
 
@@ -642,7 +642,7 @@ override.
 
 ### `run_command` PreToolUse hook (`agy-hook.ts`)
 
-When `antigravity.syncPlugin` is enabled (or `PLUGIN_ROOT` points to the workspace plugin),
+When the global plugin (`~/.gemini/config/plugins/pi-enhanced`) is installed (automatically synced on Antigravity login and removed on logout) or `PLUGIN_ROOT` points to the workspace plugin,
 `tools/antigravity/agy-hook.ts` rewrites Antigravity `run_command` shell searches to
 `tools/scout/cli.mjs` and supported commands to `tools/compressor/cli.mjs`.
 

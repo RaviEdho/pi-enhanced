@@ -99,7 +99,6 @@ function resolveScoutDecision(): PreToolUseOutput["decision"] {
 }
 
 interface HookSettings {
-  syncPlugin: boolean;
   scoutInterceptShell: boolean;
   compressorEnabled: boolean;
 }
@@ -113,7 +112,6 @@ function parseBooleanSetting(rawValue: unknown, fallback: boolean): boolean {
 
 function readHookSettings(): HookSettings {
   const defaults: HookSettings = {
-    syncPlugin: false,
     scoutInterceptShell: true,
     compressorEnabled: true,
   };
@@ -123,7 +121,6 @@ function readHookSettings(): HookSettings {
     if (!existsSync(settingsPath)) return defaults;
     const raw = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
     return {
-      syncPlugin: parseBooleanSetting(raw["antigravity.syncPlugin"], defaults.syncPlugin),
       scoutInterceptShell: parseBooleanSetting(raw["scout.interceptShell"], defaults.scoutInterceptShell),
       compressorEnabled: parseBooleanSetting(raw["compressor.enabled"], defaults.compressorEnabled),
     };
@@ -142,6 +139,10 @@ function isWorkspacePluginRoot(cwd?: string): boolean {
   }
 }
 
+function isGlobalPluginInstalled(): boolean {
+  return existsSync(join(homedir(), ".gemini", "config", "plugins", "pi-enhanced", "plugin.json"));
+}
+
 export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput | null {
   const toolName = payload.toolCall?.name;
   if (toolName !== "run_command") {
@@ -158,10 +159,11 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
     return null;
   }
 
-  const settings = readHookSettings();
-  if (!settings.syncPlugin && !isWorkspacePluginRoot(payload.cwd)) {
+  if (!isGlobalPluginInstalled() && !isWorkspacePluginRoot(payload.cwd)) {
     return null;
   }
+
+  const settings = readHookSettings();
 
   // 1. Scout rewrite: intercept non-daemon shell search commands with Scout CLI.
   if (

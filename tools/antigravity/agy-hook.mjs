@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadTsEntrypoint } from "./node-ts.mjs";
@@ -58,15 +58,7 @@ function isWorkspacePluginRoot(cwd) {
 
 function isHookPluginActive(cwd) {
   if (isWorkspacePluginRoot(cwd)) return true;
-  try {
-    const baseDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi/agent");
-    const settingsPath = join(baseDir, "enhanced-settings.json");
-    if (!existsSync(settingsPath)) return false;
-    const raw = JSON.parse(readFileSync(settingsPath, "utf8"));
-    return raw?.["antigravity.syncPlugin"] === true;
-  } catch {
-    return false;
-  }
+  return existsSync(join(homedir(), ".gemini", "config", "plugins", "pi-enhanced", "plugin.json"));
 }
 
 const raw = (await readStdin()).trim();
