@@ -662,7 +662,11 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         if (result.ok) {
           clearAfterLogout();
         } else if (!result.cancelled) {
-          loginHook.refreshAuthStatus(true);
+          if (result.detection?.auth?.supported) {
+            loginHook.setSignedIn(result.detection.auth.signedIn);
+          } else {
+            loginHook.refreshAuthStatus(true);
+          }
         }
         notify(ctx, result.message, result.level ?? (result.ok ? "info" : "warning"));
         return;
@@ -963,16 +967,23 @@ export function registerAntigravity(pi: ExtensionAPI): void {
                 text: "Antigravity is already running a turn. Wait for it to finish or cancel it first.",
                 level: "warning",
               };
+              pendingDetection = detection;
               continue;
             }
-            const result = await logoutAgyCli(ctx);
+            const result = await logoutAgyCli(ctx, { initialDetection: detection });
             if (result.ok) {
               clearAfterLogout();
+              pendingDetection = result.detection;
               notice = { text: result.message, level: "info" };
             } else {
               if (!result.cancelled) {
-                loginHook.refreshAuthStatus(true);
+                if (result.detection?.auth?.supported) {
+                  loginHook.setSignedIn(result.detection.auth.signedIn);
+                } else {
+                  loginHook.refreshAuthStatus(true);
+                }
               }
+              pendingDetection = result.detection;
               notice = {
                 text: result.message,
                 level: result.cancelled ? "info" : (result.level ?? "warning"),

@@ -1451,9 +1451,65 @@ export async function loginAgyCli(
   return runLoginCore(ctx, options, detection, undefined);
 }
 
+export type LogoutFailureKind =
+  | "keyring-unavailable"
+  | "unsupported"
+  | "permission-denied"
+  | "unknown";
+
+export interface ClassifiedLogoutFailure {
+  kind: LogoutFailureKind;
+  /** Safe, non-sensitive summary without raw stderr, paths, or identity material. */
+  detail?: string;
+}
+
+/**
+ * Classify known `agy logout` failure causes from its output without echoing
+ * raw stderr, file paths, or identity material.
+ */
+export function classifyLogoutFailure(stdout: string, stderr: string): ClassifiedLogoutFailure {
+  const combined = `${stdout}\n${stderr}`.toLowerCase();
+  if (combined.includes("org.freedesktop.secrets")) {
+    return {
+      kind: "keyring-unavailable",
+      detail: "system keyring (org.freedesktop.secrets) is unavailable",
+    };
+  }
+  if (
+    combined.includes("secret service") ||
+    combined.includes("failed keyring removetoken") ||
+    combined.includes("keyring") ||
+    combined.includes("keychain")
+  ) {
+    return {
+      kind: "keyring-unavailable",
+      detail: "system keyring is unavailable",
+    };
+  }
+  if (combined.includes("unknown command") || combined.includes("usage of agy:")) {
+    return {
+      kind: "unsupported",
+      detail: "this version of `agy` does not support `logout`",
+    };
+  }
+  if (
+    combined.includes("permission denied") ||
+    combined.includes("eacces") ||
+    combined.includes("eperm")
+  ) {
+    return {
+      kind: "permission-denied",
+      detail: "permission denied while clearing saved credentials",
+    };
+  }
+  return { kind: "unknown" };
+}
+
 export interface LogoutOptions {
   /** Skip the interactive confirmation prompt (e.g. when already chosen in `/logout`). */
   skipConfirm?: boolean;
+  /** Optional pre-computed detection result to avoid duplicate `detectAgy()` calls. */
+  initialDetection?: AgyDetection;
   /** Optional external abort signal (e.g. from `/logout`). */
   signal?: AbortSignal;
 }
@@ -1480,24 +1536,26 @@ export async function logoutAgyCli(
     };
   }
 
-  const detection = await new Promise<AgyDetection | undefined>((resolve) => {
-    if (options.signal?.aborted) {
-      resolve(undefined);
-      return;
-    }
-    const onAbort = () => resolve(undefined);
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-    detectAgy().then(
-      (value) => {
-        options.signal?.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      () => {
-        options.signal?.removeEventListener("abort", onAbort);
+  const detection =
+    options.initialDetection ??
+    (await new Promise<AgyDetection | undefined>((resolve) => {
+      if (options.signal?.aborted) {
         resolve(undefined);
+        return;
       }
-    );
-  });
+      const onAbort = () => resolve(undefined);
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      detectAgy().then(
+        (value) => {
+          options.signal?.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        () => {
+          options.signal?.removeEventListener("abort", onAbort);
+          resolve(undefined);
+        }
+      );
+    }));
   if (options.signal?.aborted || !detection) {
     return {
       ok: false,
@@ -1509,6 +1567,7 @@ export async function logoutAgyCli(
   if (!detection.ok) {
     return {
       ok: false,
+      detection,
       level: "warning",
       message: "Antigravity CLI ('agy') is not installed.",
     };
@@ -1523,6 +1582,7 @@ export async function logoutAgyCli(
       return {
         ok: false,
         cancelled: true,
+        detection,
         level: "info",
         message: "Antigravity: sign-out cancelled.",
       };
@@ -1533,6 +1593,7 @@ export async function logoutAgyCli(
     return {
       ok: false,
       cancelled: true,
+      detection,
       level: "info",
       message: "Antigravity: sign-out cancelled.",
     };
@@ -1540,30 +1601,82 @@ export async function logoutAgyCli(
 
   closePipeProcess();
 
-  const command = resolveAgyCommand();
+  const command = detection.command || resolveAgyCommand();
   const result = await runCaptured(command, ["logout"], LOGOUT_TIMEOUT_MS, options.signal);
   if (result.cancelled) {
     return {
       ok: false,
       cancelled: true,
+      detection,
       level: "info",
       message: "Antigravity: sign-out cancelled.",
     };
   }
   if (result.code !== 0) {
-    const reason = result.spawnError
-      ? `could not start (${result.spawnError})`
-      : `exited with code ${result.code ?? "unknown"}`;
+    if (result.spawnError) {
+      return {
+        ok: false,
+        detection,
+        level: "error",
+        message: `Antigravity: \`agy logout\` could not start (${result.spawnError}).`,
+      };
+    }
+
+    const failure = classifyLogoutFailure(result.stdout, result.stderr);
+    const postAuth = await checkAgyAuthStatus(command, options.signal);
+    if (options.signal?.aborted) {
+      return {
+        ok: false,
+        cancelled: true,
+        detection,
+        level: "info",
+        message: "Antigravity: sign-out cancelled.",
+      };
+    }
+
+    const updatedDetection = postAuth.supported ? withUpdatedAuth(detection, postAuth) : detection;
+    const wasSignedIn = Boolean(detection.auth?.supported && detection.auth.signedIn);
+    const confirmedSignedOut = postAuth.supported && !postAuth.signedIn;
+
+    // On headless Linux without a Secret Service daemon (`org.freedesktop.secrets`),
+    // `agy logout` deletes the file-backed credentials and still exits with code 1
+    // because keyring `RemoveToken` fails. When `agy login --status` confirms the
+    // CLI is now signed out, treat logout as succeeded so cached models are cleared.
+    if (confirmedSignedOut && (wasSignedIn || failure.kind === "keyring-unavailable")) {
+      const message =
+        failure.kind === "keyring-unavailable"
+          ? wasSignedIn
+            ? "Antigravity: signed out via `agy logout` and cleared cached virtual models (system keyring unavailable; file credentials cleared)."
+            : "Antigravity: already signed out; cleared cached virtual models."
+          : "Antigravity: signed out via `agy logout` and cleared cached virtual models.";
+      return {
+        ok: true,
+        changed: true,
+        detection: updatedDetection,
+        level: "info",
+        message,
+      };
+    }
+
+    const exitLabel = `exited with code ${result.code ?? "unknown"}`;
+    const message = failure.detail
+      ? `Antigravity: \`agy logout\` failed: ${failure.detail} (${exitLabel}).`
+      : `Antigravity: \`agy logout\` ${exitLabel}.`;
     return {
       ok: false,
+      detection: updatedDetection,
       level: "error",
-      message: `Antigravity: \`agy logout\` ${reason}.`,
+      message,
     };
   }
 
+  const signedOutDetection = detection.auth?.supported
+    ? withUpdatedAuth(detection, { supported: true, signedIn: false })
+    : detection;
   return {
     ok: true,
     changed: true,
+    detection: signedOutDetection,
     level: "info",
     message: "Antigravity: signed out via `agy logout` and cleared cached virtual models.",
   };

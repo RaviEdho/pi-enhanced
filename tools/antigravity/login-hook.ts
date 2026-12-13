@@ -435,7 +435,11 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
               throw new Error("Logout cancelled");
             }
             if (!result.ok) {
-              refreshAuthStatus(true);
+              if (result.detection?.auth?.supported) {
+                setSignedIn(result.detection.auth.signedIn);
+              } else {
+                refreshAuthStatus(true);
+              }
               throw new Error(stripAntigravityPrefix(result.message));
             }
 

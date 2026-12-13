@@ -113,17 +113,31 @@ export function resolveAgyCommand(
 function runCapture(
   command: string,
   args: string[],
-  timeoutMs = DETECT_TIMEOUT_MS
+  timeoutMs = DETECT_TIMEOUT_MS,
+  signal?: AbortSignal
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ code: null, stdout: "", stderr: "" });
+      return;
+    }
     let stdout = "";
     let stderr = "";
     let settled = false;
     const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const onAbort = () => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      finish(null);
+    };
     const finish = (code: number | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       resolve({ code, stdout, stderr });
     };
     const timer = setTimeout(() => {
@@ -134,6 +148,7 @@ function runCapture(
       }
       finish(null);
     }, timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk) => {
@@ -193,8 +208,11 @@ function parseAuthStatusSummary(stdout: string): string | undefined {
  * Query authentication status through `agy login --status`.
  * Never inspects credential files or exposes raw stderr.
  */
-export async function checkAgyAuthStatus(command: string = resolveAgyCommand()): Promise<AgyAuthStatus> {
-  const result = await runCapture(command, ["login", "--status"], DETECT_TIMEOUT_MS);
+export async function checkAgyAuthStatus(
+  command: string = resolveAgyCommand(),
+  signal?: AbortSignal
+): Promise<AgyAuthStatus> {
+  const result = await runCapture(command, ["login", "--status"], DETECT_TIMEOUT_MS, signal);
   if (result.code === null) {
     return { signedIn: false, supported: false };
   }
