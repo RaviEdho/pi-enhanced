@@ -287,8 +287,9 @@ tools/antigravity/
                       parameter in `accent` (including shell commands), extras in `toolOutput`, and
                       line range in `warning`, with compact one-line headers for orchestration tools
                       (`manage_task`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`,
-                      `send_message`, `run_workflow`, `swarm`). `read_file` renders its line-range preamble
-                      in `muted` and syntax-highlights numbered code lines with dimmed line numbers. A call that
+                      `send_message`, `run_workflow`, `swarm`). `read_file` stays header-only while collapsed
+                      (matching native Pi's `read`) and, when expanded or on error, renders its line-range
+                      preamble in `muted` and syntax-highlights numbered code lines with dimmed line numbers. A call that
                       carries a whole new file body (`write_file`'s `Content`) previews it under the
                       call line exactly like Pi's `write` renderer, blank line and all, ending in
                       `... (N more lines, M total, <key> to expand)`; an `edit_file` call previews Pi's
@@ -303,7 +304,8 @@ tools/antigravity/
                       and bulky prompt/script/brief/message bodies are dropped from one-line headers;
                       collapsed previews reuse Pi's hint wording — shell-like output (`run_command` and
                       `manage_task` `status`/`send_input`) keeps the trailing
-                      5 lines under `... (N earlier lines, <key> to expand)`, everything else keeps the
+                      5 lines under `... (N earlier lines, <key> to expand)`, `read_file` hides its output
+                      until expanded (or on error), and everything else keeps the
                       leading 10 under `... (N more lines, <key> to expand)`. No custom middle
                       `lines omitted` marker, so collapsed and expanded views match native Pi exactly.
   normalize.ts        shared envelope/timestamp/truncation stripping for all Antigravity tools, plus

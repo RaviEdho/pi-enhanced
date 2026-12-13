@@ -64,6 +64,14 @@ export function isLiveChecklistCall(call: ToolCallRecord): boolean {
   return call.name === "update_steps" && !call.error && call.status !== "failed";
 }
 
+function isToolCallError(call: ToolCallRecord): boolean {
+  return (
+    Boolean(call.error) ||
+    (call.exitCode !== undefined && call.exitCode !== 0) ||
+    call.status === "failed"
+  );
+}
+
 function resultOf(call: ToolCallRecord) {
   const content: Array<{ type: string; text?: string }> = [];
   if (call.output?.trim()) content.push({ type: "text", text: call.output });
@@ -71,7 +79,7 @@ function resultOf(call: ToolCallRecord) {
   return {
     content,
     details: { call },
-    isError: Boolean(call.error) || (call.exitCode !== undefined && call.exitCode !== 0) || call.status === "failed",
+    isError: isToolCallError(call),
     durationMs: call.durationMs,
   };
 }
@@ -727,8 +735,9 @@ export function formatMoreLinesHint(
  *   `... (N earlier lines, <key> to expand)` above them, exactly like Pi's
  *   `bash` renderer; the final output/exit lines stay visible.
  * - Other tools keep the leading 10 lines and append
- *   `... (N more lines, <key> to expand)`, exactly like Pi's `read`/`grep`/
- *   `find`/`ls` renderers.
+ *   `... (N more lines, <key> to expand)`, exactly like Pi's `grep`/
+ *   `find`/`ls` renderers (`read_file` stays header-only while collapsed,
+ *   matching Pi's `read` renderer).
  *   With `total`, the hint also names the full line count
  *   (`... (N more lines, M total, <key> to expand)`), exactly like Pi's
  *   `write` renderer's content preview.
@@ -864,9 +873,10 @@ function isHeadTailTool(call: ToolCallRecord): boolean {
 }
 
 /**
- * Render `read_file` output in Pi's native `read` style: optional muted line-range
- * preamble followed by syntax-highlighted code lines with dimmed line numbers,
- * falling back to plain `toolOutput` for unknown languages or non-code output.
+ * Render `read_file` output in Pi's native `read` style (shown when expanded
+ * or on error; hidden while collapsed): optional muted line-range preamble
+ * followed by syntax-highlighted code lines with dimmed line numbers, falling
+ * back to plain `toolOutput` for unknown languages or non-code output.
  */
 function formatReadFilePreview(
   rawOutput: string,
@@ -975,7 +985,14 @@ export function formatToolRecordResult(
   }
 
   const headTail = isHeadTailTool(call);
-  const isReadTool = call.name === "read_file" || call.kind === "read";
+  const isReadTool = call.name.toLowerCase() === "read_file" || call.kind?.toLowerCase() === "read";
+  const isError = isToolCallError(call);
+
+  // Native Pi's `read` renderer hides file contents (and truncation notices)
+  // while collapsed unless the call failed, leaving only the header line.
+  if (isReadTool && !expanded && !isError) {
+    return "";
+  }
 
   if (call.diff?.oldText !== undefined && call.diff?.newText !== undefined) {
     const diffView = formatCallDiff(call.diff, expanded, theme, options.keyText);
