@@ -8,9 +8,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function warnCleanup(path: string): void {
+function warnCleanup(label: string, path: string): void {
   // Never log credential values or parser errors containing file contents.
-  console.warn(`[pi-enhanced] Could not remove retired Hyper data from ${path}; will retry on next load.`);
+  console.warn(`[pi-enhanced] Could not remove retired ${label} data from ${path}; will retry on next load.`);
 }
 
 function readJson(path: string): unknown {
@@ -18,7 +18,7 @@ function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf-8").replace(/^\uFEFF/, ""));
 }
 
-function updateJson(path: string, update: (data: Record<string, unknown>) => void): void {
+function updateJson(label: string, path: string, update: (data: Record<string, unknown>) => void): void {
   if (!existsSync(path)) return;
   try {
     const data = readJson(path);
@@ -36,7 +36,65 @@ function updateJson(path: string, update: (data: Record<string, unknown>) => voi
     }
   } catch {
     // A malformed or unreadable file must never erase other providers' data.
-    warnCleanup(path);
+    warnCleanup(label, path);
+  }
+}
+
+interface RetiredProviderSpec {
+  providerId: string;
+  label: string;
+  cachePaths: string[];
+}
+
+async function removeRetiredProviderData(
+  spec: RetiredProviderSpec,
+  accountDir = join(homedir(), ".pi/agent"),
+  agentDir = getAgentDir()
+): Promise<void> {
+  const { providerId, label, cachePaths } = spec;
+  // AccountStore historically used the default home directory even when Pi's
+  // own credential directory was overridden. Clean both without creating files.
+  for (const path of new Set([join(accountDir, "auth.json"), join(agentDir, "auth.json")])) {
+    if (!existsSync(path)) continue;
+    try {
+      const auth = readJson(path);
+      if (!isRecord(auth) || !Object.hasOwn(auth, providerId)) continue;
+      // Use Pi's credential API for locked deletion and shared auth-cache invalidation.
+      const runtime = await ModelRuntime.create({ authPath: path, modelsPath: null, refreshOnCreate: false });
+      await runtime.logout(providerId);
+    } catch {
+      warnCleanup(label, path);
+    }
+  }
+
+  updateJson(label, join(accountDir, "accounts.json"), (data) => {
+    if (Array.isArray(data.accounts)) {
+      data.accounts = data.accounts.filter((account) => !isRecord(account) || account.provider !== providerId);
+    }
+    if (isRecord(data.activeAccounts)) delete data.activeAccounts[providerId];
+    if (isRecord(data.sessionBindings)) {
+      for (const binding of Object.values(data.sessionBindings)) {
+        if (isRecord(binding)) delete binding[providerId];
+      }
+    }
+  });
+
+  updateJson(label, join(accountDir, "quota-cache.json"), (data) => {
+    for (const [id, entry] of Object.entries(data)) {
+      if (id.startsWith(`${providerId}:`) ||
+        (isRecord(entry) && isRecord(entry.report) && entry.report.providerId === providerId)) {
+        delete data[id];
+      }
+    }
+  });
+
+  for (const relativePath of cachePaths) {
+    const cachePath = join(accountDir, relativePath);
+    try {
+      rmSync(cachePath, { recursive: true, force: true });
+    } catch {
+      warnCleanup(label, cachePath);
+    }
   }
 }
 
@@ -49,46 +107,25 @@ export async function removeRetiredHyperData(
   accountDir = join(homedir(), ".pi/agent"),
   agentDir = getAgentDir()
 ): Promise<void> {
-  // AccountStore historically used the default home directory even when Pi's
-  // own credential directory was overridden. Clean both without creating files.
-  for (const path of new Set([join(accountDir, "auth.json"), join(agentDir, "auth.json")])) {
-    if (!existsSync(path)) continue;
-    try {
-      const auth = readJson(path);
-      if (!isRecord(auth) || !Object.hasOwn(auth, "hyper")) continue;
-      // Use Pi's credential API for locked deletion and shared auth-cache invalidation.
-      const runtime = await ModelRuntime.create({ authPath: path, modelsPath: null, refreshOnCreate: false });
-      await runtime.logout("hyper");
-    } catch {
-      warnCleanup(path);
-    }
-  }
+  await removeRetiredProviderData(
+    { providerId: "hyper", label: "Hyper", cachePaths: ["hyper-models-cache.json"] },
+    accountDir,
+    agentDir
+  );
+}
 
-  updateJson(join(accountDir, "accounts.json"), (data) => {
-    if (Array.isArray(data.accounts)) {
-      data.accounts = data.accounts.filter((account) => !isRecord(account) || account.provider !== "hyper");
-    }
-    if (isRecord(data.activeAccounts)) delete data.activeAccounts.hyper;
-    if (isRecord(data.sessionBindings)) {
-      for (const binding of Object.values(data.sessionBindings)) {
-        if (isRecord(binding)) delete binding.hyper;
-      }
-    }
-  });
-
-  updateJson(join(accountDir, "quota-cache.json"), (data) => {
-    for (const [id, entry] of Object.entries(data)) {
-      if (id.startsWith("hyper:") ||
-        (isRecord(entry) && isRecord(entry.report) && entry.report.providerId === "hyper")) {
-        delete data[id];
-      }
-    }
-  });
-
-  const modelsPath = join(accountDir, "hyper-models-cache.json");
-  try {
-    rmSync(modelsPath, { force: true });
-  } catch {
-    warnCleanup(modelsPath);
-  }
+/**
+ * Idempotent startup migration for the retired InferHub integration.
+ * Run before provider registration so account stores never import old credentials.
+ * Historical conversations and shell/environment configuration are left alone.
+ */
+export async function removeRetiredInferHubData(
+  accountDir = join(homedir(), ".pi/agent"),
+  agentDir = getAgentDir()
+): Promise<void> {
+  await removeRetiredProviderData(
+    { providerId: "inferhub", label: "InferHub", cachePaths: ["inferhub"] },
+    accountDir,
+    agentDir
+  );
 }

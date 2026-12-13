@@ -3,7 +3,6 @@ import { registerCodexFilter } from "./codex/index.js";
 import { registerCommandCodeProvider } from "./commandcode/register.js";
 import { registerKenariProvider } from "./kenari/register.js";
 import { registerTokenHarborProvider } from "./tokenharbor/register.js";
-import { registerInferHubProvider } from "./inferhub/register.js";
 import { registerOpenKodoProvider } from "./openkodo/register.js";
 import { registerOllamaProvider } from "./ollama/index.js";
 import { registerOpenCodeGoProvider } from "./opencode-go/register.js";
@@ -13,7 +12,6 @@ import { registerOpenCodeGoProvider } from "./opencode-go/register.js";
  * - Command Code (api.commandcode.ai)
  * - Kenari (kenari.id)
  * - Token Harbor (tokenharbor.ai)
- * - InferHub consumer marketplace (inferhub.dev)
  * - OpenKodo subscription (openkodo.dev)
  * - OpenAI Codex dynamic plan filter
  * - OpenCode Go native-provider account support
@@ -22,7 +20,6 @@ export async function registerProviders(pi: ExtensionAPI): Promise<void> {
   await registerCommandCodeProvider(pi);
   await registerKenariProvider(pi);
   registerTokenHarborProvider(pi);
-  registerInferHubProvider(pi);
   registerOpenKodoProvider(pi);
   registerOpenCodeGoProvider(pi);
   await registerOllamaProvider(pi);
@@ -39,7 +36,6 @@ export {
   registerCommandCodeProvider,
   registerKenariProvider,
   registerTokenHarborProvider,
-  registerInferHubProvider,
   registerOpenKodoProvider,
   registerOllamaProvider,
 };

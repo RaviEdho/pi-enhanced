@@ -4,7 +4,6 @@ import { isProviderNetworkEnabled } from "./network.js";
 const PROVIDERS = [
   "commandcode",
   "kenari",
-  "inferhub",
   "openai-codex",
   "ollama-cloud",
 ];

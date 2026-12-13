@@ -20,7 +20,6 @@ import {
   getAntigravityUsageFailure,
 } from "./antigravity.js";
 import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.js";
-import { getInferHubUsageFailure } from "./inferhub.js";
 import { getOpenKodoUsageFailure } from "./openkodo.js";
 import { getOpenCodeGoEnvAccount, isOpenCodeGoEndpoint, OPENCODE_GO_ID } from "../../providers/opencode-go/credentials.js";
 import { getOpenCodeGoUsageFailure } from "./opencode-go.js";
@@ -198,7 +197,7 @@ interface FooterUsage {
 /** Keep the account, windows and ancillary details separate for responsive layout. */
 function describeUsageReport(report: ProviderUsageReport, account: string, modelId: string): FooterUsage {
   if (report.error && report.groups.length === 0) {
-    return { account, message: report.providerId === "inferhub" ? "Balance unavailable" : "Quota unavailable" };
+    return { account, message: "Quota unavailable" };
   }
   const { primary, secondary, balances } = extractKeyBuckets(report, modelId);
   const details: string[] = [];
@@ -262,7 +261,6 @@ function getFooterUsage(ctx: ExtensionContext, now: number): FooterUsage | undef
   }
 
   const report = QuotaManager.getInstance().getReport(account.id)
-    ?? (account.provider === "inferhub" && account.apiKey ? getInferHubUsageFailure(account.apiKey) : undefined)
     ?? (account.provider === "openkodo" && account.apiKey ? getOpenKodoUsageFailure(account.apiKey) : undefined)
     ?? (isGo && account.apiKey ? getOpenCodeGoUsageFailure(account.apiKey) : undefined);
   return report ? describeUsageReport(report, prefix, model.id)
