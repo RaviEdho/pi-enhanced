@@ -9,6 +9,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { resolveAgyCommand } from "./detect.js";
 import type {
   AntigravityProgress,
   AntigravityTaskOptions,
@@ -53,7 +54,7 @@ function toUsage(raw: Record<string, number> | undefined): PromptUsage | undefin
 
 export async function runTaskHeadless(options: AntigravityTaskOptions): Promise<AntigravityTaskResult> {
   const startedAt = Date.now();
-  const command = process.env.PI_ANTIGRAVITY_AGY || "agy";
+  const command = resolveAgyCommand();
   const args = ["-p", options.task, "--output-format", "stream-json"];
   if (options.model) args.push("--model", options.model);
   if (options.effort) args.push("--effort", options.effort);

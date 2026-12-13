@@ -218,6 +218,15 @@ export interface AgyPolicy {
   allowNonWorkspaceAccess?: boolean;
 }
 
+/** Authentication status reported by `agy login --status` (never inspects token files). */
+export interface AgyAuthStatus {
+  signedIn: boolean;
+  /** False when the installed `agy` build does not support `login --status`. */
+  supported: boolean;
+  /** Sanitized single-line summary from `agy login --status` stdout, when available. */
+  summary?: string;
+}
+
 export interface AgyDetection {
   ok: boolean;
   /** Absolute path or bare command used to spawn `agy`. */
@@ -225,6 +234,7 @@ export interface AgyDetection {
   version?: string;
   acpVersion?: string;
   supportsAcp: boolean;
+  auth?: AgyAuthStatus;
   policy?: AgyPolicy;
   /** Human-readable reasons the integration cannot run, if any. */
   problems: string[];

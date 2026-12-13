@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { isProviderNetworkEnabled } from "../../providers/network.js";
+import { resolveAgyCommand } from "../../tools/antigravity/detect.js";
 import type { ProviderUsageReport, QuotaBucket, QuotaGroup } from "./types.js";
 import { normalizeWindowToken, QUOTA_WINDOW, quotaWindowLabel, quotaWindowSeconds } from "./windows.js";
 
@@ -341,7 +342,7 @@ export async function fetchAntigravityUsage(signal?: AbortSignal): Promise<Provi
     return fail("Quota lookup is disabled in offline mode.");
   }
 
-  const command = process.env.PI_ANTIGRAVITY_AGY || "agy";
+  const command = resolveAgyCommand();
   let result = await runAgyCommand(command, ["usage", "--json"], signal);
   if (isUnsupportedUsageSubcommand(result)) {
     result = await runAgyCommand(command, ["-p", "/usage", "--output-format", "json"], signal);

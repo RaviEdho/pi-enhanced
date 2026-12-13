@@ -429,6 +429,14 @@ export function detachSession(pi: ExtensionAPI): void {
 }
 
 /**
+ * Close any live `agy acp` process while keeping the recorded session binding.
+ * Used before CLI updates or auth changes so the next turn spawns fresh.
+ */
+export function closePipeProcess(): void {
+  releaseConversation();
+}
+
+/**
  * Whether pipe mode should resume rather than start on the next turn.
  * Reported by `/antigravity` so the state is never guessed at.
  */

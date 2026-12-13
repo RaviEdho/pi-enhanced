@@ -268,7 +268,8 @@ Implemented under `tools/antigravity/` (with `/usage` in `ux/usage/antigravity.t
 ```text
 tools/antigravity/
   index.ts            registers `/antigravity`, pipe mode, and entry renderers
-  detect.ts           locates `agy`, checks version and `agy acp --help`, reads `~/.gemini/antigravity-cli/settings.json`
+  detect.ts           resolves `agy` (PATH + default install dir), checks version, `agy acp --help`, `agy login --status`, and reads `~/.gemini/antigravity-cli/settings.json`
+  lifecycle.ts        user-initiated `/antigravity setup|install|update|login|logout` delegating to Google's official installer and `agy` CLI subcommands via terminal handoff
   catalog.ts          discovers models via ACP `session/new`, collapses effort variants, registers virtual models, clamps effort
   acp-client.ts       minimal JSON-RPC 2.0 stdio transport for `agy acp`
   acp-session.ts      `Conversation` (multi-turn pipe sessions) and `runTaskAcp` (one-shot delegation)
@@ -483,20 +484,25 @@ mechanisms distribute one user's usage across several entitlements, which §6(c)
 - Never enable Antigravity (pipe mode, virtual models, subagent delegation, or `/usage` probing) inside multi-user Discord or WhatsApp gateway child processes (`PI_ENHANCED_DISCORD_GATEWAY_CHILD=1` / `PI_ENHANCED_WHATSAPP_GATEWAY_CHILD=1`), and exclude `google-antigravity/*` from gateway setup, pickers, `/model`, and startup/config validation — keeps §6(c) (no sharing individual entitlements across multiple users) enforced.
 - Apply the existing cold-cache rewrite warning in `ux/settings/`, since this adds a tool definition.
 
-## 7. Authentication and detection
+## 7. Authentication, installation, and detection
 
-`agy` reuses cached credentials under `~/.gemini/antigravity-cli/`. We do not manage them.
+`agy` owns its binary distribution and cached credentials under `~/.gemini/antigravity-cli/` (or OS keyring). Pi never bundles/modifies `agy`, never inspects token files, and never runs OAuth itself.
 
 ```text
 detect.ts
-  which agy                      -> missing: report install instructions
-  agy --version                  -> below minimum: report required version
+  resolveAgyCommand()            -> PI_ANTIGRAVITY_AGY -> PATH -> default install dir (~/.local/bin/agy or %LOCALAPPDATA%\agy\bin\agy.exe)
+  agy --version                  -> missing: report /antigravity setup (or /antigravity install)
   agy acp --help                 -> failure: fall back to headless
-  probe unauthenticated?         -> surface "run agy and sign in", do not auto-launch login
+  agy login --status             -> reports signed-in status without reading credential files; passive detection never auto-launches login
 ```
 
-Authentication is verified by running the task and interpreting an `authentication required`
-style failure, not by inspecting credential files.
+User-initiated lifecycle commands (`tools/antigravity/lifecycle.ts`) delegate directly to Google's official endpoints and unmodified `agy` subcommands, suspending Pi's TUI (`tui.stop()` / `tui.start()`) so interactive prompts stay native:
+
+- `/antigravity setup [--no-browser] [--dir <path>]` — guided onboarding: installs `agy` if missing, signs in if unauthenticated, and refreshes virtual models.
+- `/antigravity install [--dir <path>] [--accept-terms]` — requires explicit user confirmation referencing <https://antigravity.google/terms/> before fetching and running Google's official installer (`install.sh` / `install.ps1`).
+- `/antigravity update` — closes any idle ACP process, runs `agy update`, and refreshes models.
+- `/antigravity login [--no-browser]` — hands the terminal to `agy login` (offering `--no-browser` automatically in SSH/headless environments), then verifies via `agy login --status` and refreshes models.
+- `/antigravity logout` — confirms, runs `agy logout`, clears the local virtual model cache, and unregisters `google-antigravity/*` models.
 
 ## 8. Usage and cost reporting
 

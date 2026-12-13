@@ -7,7 +7,7 @@
  */
 
 import { isGatewayChildProcess } from "./catalog.js";
-import { detectAgy } from "./detect.js";
+import { detectAgy, resolveAgyCommand } from "./detect.js";
 import { runTaskAcp } from "./acp-session.js";
 import { runTaskHeadless } from "./headless.js";
 import type { AgyDetection, AntigravityTaskOptions, AntigravityTaskResult } from "./types.js";
@@ -24,7 +24,7 @@ export async function runAntigravityTask(options: AntigravityTaskOptions): Promi
     const error =
       "Antigravity is disabled in Discord/WhatsApp gateway sessions to comply with Google Antigravity Terms of Service §6(c) (no multi-user sharing of individual entitlements).";
     return {
-      detection: { ok: false, command: process.env.PI_ANTIGRAVITY_AGY || "agy", supportsAcp: false, problems: [error], warnings: [] },
+      detection: { ok: false, command: resolveAgyCommand(), supportsAcp: false, problems: [error], warnings: [] },
       error,
     };
   }

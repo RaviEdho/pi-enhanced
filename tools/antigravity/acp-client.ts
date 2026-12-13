@@ -7,6 +7,7 @@
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { resolveAgyCommand } from "./detect.js";
 import type { JsonRpcMessage } from "./types.js";
 
 type NotificationHandler = (params: unknown) => void;
@@ -92,7 +93,7 @@ export class AcpClient {
     child.on("error", () => this.onExit());
   }
 
-  static spawn(command = "agy", args: string[] = ["acp"], options?: AcpSpawnOptions): AcpClient {
+  static spawn(command: string = resolveAgyCommand(), args: string[] = ["acp"], options?: AcpSpawnOptions): AcpClient {
     const child = spawn(command, args, {
       cwd: options?.cwd,
       env: options?.env ? { ...process.env, ...options.env } : undefined,

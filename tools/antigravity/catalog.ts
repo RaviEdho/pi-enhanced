@@ -11,11 +11,12 @@
  * Pi a raw model proxy — exactly what Section 6(b) prohibits. It fails closed.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { AcpError, AcpClient } from "./acp-client.js";
+import { resolveAgyCommand } from "./detect.js";
 import type { SessionNewResult } from "./types.js";
 
 export const AGY_PROVIDER_ID = "google-antigravity";
@@ -129,10 +130,20 @@ function saveCachedModels(models: AgyModelEntry[]): void {
   }
 }
 
+/** Remove the local Antigravity model cache (for example on `/antigravity logout`). */
+export function clearCachedModels(): void {
+  try {
+    const path = getCachePath();
+    if (existsSync(path)) unlinkSync(path);
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
 /** Discover selectable models via one short-lived ACP handshake. */
 export async function discoverModels(cwd: string, signal?: AbortSignal): Promise<AgyModelEntry[] | undefined> {
   if (signal?.aborted) return undefined;
-  const command = process.env.PI_ANTIGRAVITY_AGY || "agy";
+  const command = resolveAgyCommand();
   const client = AcpClient.spawn(command);
   const onAbort = () => client.close();
   signal?.addEventListener("abort", onAbort, { once: true });

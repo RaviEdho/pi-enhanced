@@ -17,6 +17,7 @@ import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import {
   registerModelCatalog,
   loadCachedModels,
+  clearCachedModels,
   refreshModels,
   discoverAndCacheModels,
   catalogsEqual,
@@ -25,6 +26,13 @@ import {
 } from "./catalog.js";
 import { detectAgy } from "./detect.js";
 import { registerPipeRenderer } from "./entry-renderer.js";
+import {
+  installAgyCli,
+  loginAgyCli,
+  logoutAgyCli,
+  setupAgyCli,
+  updateAgyCli,
+} from "./lifecycle.js";
 import {
   getAgyPluginStatus,
   installAgyPlugin,
@@ -39,6 +47,7 @@ import {
   pendingSessionFork,
   pendingSessionResume,
   registerPipeMode,
+  rejectIfPipeBusy,
   runPipeCompact,
 } from "./pipe.js";
 import {
@@ -184,6 +193,15 @@ function formatDetectionReport(
   const lines: string[] = [];
   lines.push(`CLI: ${detection.command}${detection.version ? ` (${detection.version})` : ""}`);
   lines.push(`ACP: ${detection.supportsAcp ? "available" : "unavailable (headless fallback)"}`);
+  if (detection.auth?.supported) {
+    lines.push(
+      `Auth: ${
+        detection.auth.signedIn
+          ? (detection.auth.summary ?? "signed in")
+          : "not signed in (run /antigravity login)"
+      }`
+    );
+  }
   if (detection.policy) {
     lines.push(
       `Policy: toolPermission=${detection.policy.toolPermission ?? "(default)"}, ` +
@@ -209,6 +227,68 @@ function formatDetectionReport(
     for (const warning of detection.warnings) lines.push(`  ${warning}`);
   }
   return lines;
+}
+
+const ANTIGRAVITY_SUBCOMMANDS = [
+  { value: "setup", label: "setup", description: "Install (if needed), sign in, and refresh models" },
+  { value: "install", label: "install", description: "Download and install the official agy CLI" },
+  { value: "update", label: "update", description: "Update the agy CLI via `agy update`" },
+  { value: "login", label: "login", description: "Sign in via `agy login` (supports --no-browser)" },
+  { value: "logout", label: "logout", description: "Sign out via `agy logout` and clear cached models" },
+  { value: "refresh", label: "refresh", description: "Re-discover Antigravity models" },
+  { value: "plugin", label: "plugin", description: "Manage global agy Compressor/Scout plugin" },
+  { value: "compact", label: "compact", description: "Compact the active Antigravity session" },
+  { value: "resume", label: "resume", description: "Attach pipe mode to an Antigravity session" },
+  { value: "fork", label: "fork", description: "Fork the current Antigravity session" },
+  { value: "detach", label: "detach", description: "Detach from the bound Antigravity session" },
+  { value: "sessions", label: "sessions", description: "List Antigravity sessions for this workspace" },
+] as const;
+
+interface ParsedLifecycleFlags {
+  acceptTerms: boolean;
+  noBrowser: boolean;
+  customDir?: string;
+  error?: string;
+}
+
+function parseLifecycleFlags(
+  tokens: string[],
+  allowed: { acceptTerms?: boolean; noBrowser?: boolean; dir?: boolean }
+): ParsedLifecycleFlags {
+  const parsed: ParsedLifecycleFlags = { acceptTerms: false, noBrowser: false };
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (allowed.acceptTerms && token === "--accept-terms") {
+      parsed.acceptTerms = true;
+      continue;
+    }
+    if (allowed.noBrowser && token === "--no-browser") {
+      parsed.noBrowser = true;
+      continue;
+    }
+    if (allowed.dir && (token === "--dir" || token === "-d")) {
+      const value = tokens[i + 1];
+      if (!value || value.startsWith("-")) {
+        parsed.error = "Missing path after --dir.";
+        return parsed;
+      }
+      parsed.customDir = value;
+      i += 1;
+      continue;
+    }
+    if (allowed.dir && token.startsWith("--dir=")) {
+      const value = token.slice("--dir=".length).trim();
+      if (!value) {
+        parsed.error = "Missing path after --dir=.";
+        return parsed;
+      }
+      parsed.customDir = value;
+      continue;
+    }
+    parsed.error = `Unknown option "${token}".`;
+    return parsed;
+  }
+  return parsed;
 }
 
 function readPluginFeatures(store: EnhancedSettingsStore): AgyPluginFeatures {
@@ -383,11 +463,141 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     // A catalog failure must not break extension loading.
   }
 
+  const syncDiscoveredModels = async (cwd: string): Promise<AgyModelEntry[]> => {
+    const discovered = await discoverAndCacheModels(cwd);
+    if (discovered) {
+      registered = registerModelCatalog(pi, discovered, registered);
+      return discovered;
+    }
+    return registered;
+  };
+
   pi.registerCommand("antigravity", {
     description:
-      "Antigravity status; `refresh` re-discovers models; `plugin [install|uninstall|status]` manages the global agy Compressor/Scout plugin; `compact [instructions]`, `resume [session-id]`, `fork`, `detach`, `sessions` manage sessions",
+      "Antigravity status; `setup`, `install`, `update`, `login [--no-browser]`, `logout` manage the agy CLI; `refresh`, `plugin`, `compact`, `resume`, `fork`, `detach`, `sessions` manage models and sessions",
+    getArgumentCompletions: (argumentPrefix: string) => {
+      const trimmed = argumentPrefix.trimStart();
+      if (!trimmed.includes(" ")) {
+        const prefix = trimmed.toLowerCase();
+        const matches = ANTIGRAVITY_SUBCOMMANDS.filter((item) => item.value.startsWith(prefix));
+        return matches.length > 0 ? matches.map((item) => ({ ...item })) : null;
+      }
+      const [sub, ...rest] = trimmed.split(/\s+/);
+      const last = rest[rest.length - 1]?.toLowerCase() ?? "";
+      if (sub === "login") {
+        return "--no-browser".startsWith(last)
+          ? [{ value: "login --no-browser", label: "--no-browser", description: "Print sign-in URL and paste code" }]
+          : null;
+      }
+      if (sub === "plugin") {
+        const pluginActions = ["install", "uninstall", "status"].filter((item) => item.startsWith(last));
+        return pluginActions.length > 0
+          ? pluginActions.map((item) => ({ value: `plugin ${item}`, label: item }))
+          : null;
+      }
+      return null;
+    },
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       const [action = "", ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
+
+      if (action === "setup") {
+        if (rejectIfPipeBusy(ctx)) return;
+        const flags = parseLifecycleFlags(rest, { acceptTerms: true, noBrowser: true, dir: true });
+        if (flags.error) {
+          notify(ctx, `Antigravity: ${flags.error} Usage: /antigravity setup [--no-browser] [--dir <path>]`, "warning");
+          return;
+        }
+        const result = await setupAgyCli(ctx, {
+          acceptTerms: flags.acceptTerms,
+          noBrowser: flags.noBrowser,
+          customDir: flags.customDir,
+        });
+        if (!result.ok) {
+          notify(ctx, result.message, result.level ?? "warning");
+          return;
+        }
+        const models = await syncDiscoveredModels(ctx.cwd);
+        const modelHint =
+          models.length > 0
+            ? ` ${models.length} models ready — pick one in /model to chat through Antigravity.`
+            : " Run /antigravity refresh once signed in to load models.";
+        notify(ctx, `${result.message}${modelHint}`, result.level ?? "info");
+        return;
+      }
+
+      if (action === "install") {
+        if (rejectIfPipeBusy(ctx)) return;
+        const flags = parseLifecycleFlags(rest, { acceptTerms: true, dir: true });
+        if (flags.error) {
+          notify(ctx, `Antigravity: ${flags.error} Usage: /antigravity install [--dir <path>] [--accept-terms]`, "warning");
+          return;
+        }
+        const result = await installAgyCli(ctx, {
+          acceptTerms: flags.acceptTerms,
+          customDir: flags.customDir,
+        });
+        if (result.ok && result.changed) {
+          const detected = await detectAgy();
+          if (detected.ok && (!detected.auth?.supported || detected.auth.signedIn)) {
+            await syncDiscoveredModels(ctx.cwd);
+          }
+        }
+        notify(ctx, result.message, result.level ?? (result.ok ? "info" : "warning"));
+        return;
+      }
+
+      if (action === "update") {
+        if (rejectIfPipeBusy(ctx)) return;
+        if (rest.length > 0) {
+          notify(ctx, "Antigravity: Usage: /antigravity update", "warning");
+          return;
+        }
+        const result = await updateAgyCli(ctx);
+        if (result.ok) {
+          const models = await syncDiscoveredModels(ctx.cwd);
+          const modelNote = models.length > 0 ? ` (${models.length} models ready)` : "";
+          notify(ctx, `${result.message}${modelNote}`, result.level ?? "info");
+          return;
+        }
+        notify(ctx, result.message, result.level ?? "error");
+        return;
+      }
+
+      if (action === "login") {
+        if (rejectIfPipeBusy(ctx)) return;
+        const flags = parseLifecycleFlags(rest, { noBrowser: true });
+        if (flags.error) {
+          notify(ctx, `Antigravity: ${flags.error} Usage: /antigravity login [--no-browser]`, "warning");
+          return;
+        }
+        const result = await loginAgyCli(ctx, { noBrowser: flags.noBrowser });
+        if (result.ok) {
+          const models = await syncDiscoveredModels(ctx.cwd);
+          const modelHint =
+            models.length > 0
+              ? ` ${models.length} models ready — pick one in /model.`
+              : " Run /antigravity refresh to load models.";
+          notify(ctx, `${result.message}${modelHint}`, result.level ?? "info");
+          return;
+        }
+        notify(ctx, result.message, result.level ?? "warning");
+        return;
+      }
+
+      if (action === "logout") {
+        if (rejectIfPipeBusy(ctx)) return;
+        if (rest.length > 0) {
+          notify(ctx, "Antigravity: Usage: /antigravity logout", "warning");
+          return;
+        }
+        const result = await logoutAgyCli(ctx);
+        if (result.ok) {
+          clearCachedModels();
+          registered = registerModelCatalog(pi, [], registered);
+        }
+        notify(ctx, result.message, result.level ?? (result.ok ? "info" : "warning"));
+        return;
+      }
 
       if (action === "plugin") {
         handlePluginCommand(rest[0], ctx);
@@ -400,7 +610,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         const message =
           models.length > 0
             ? `Antigravity: ${models.length} models refreshed. Pick one in /model to route chat through Antigravity.`
-            : "Antigravity: no models discovered. Is the `agy` CLI installed and signed in?";
+            : "Antigravity: no models discovered. Run /antigravity setup (or /antigravity login) to install and sign in.";
         if (ctx.hasUI) ctx.ui.notify(message, models.length > 0 ? "info" : "warning");
         else console.log(message);
         return;
@@ -491,13 +701,17 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       }
       if (detection.ok) {
         report.push("");
-        report.push(
-          `Select an ${AGY_PROVIDER_ID}/* model in /model to chat through Antigravity, ` +
-            "or set Subagent Model (subagent.model) in /settings-enhanced to delegate via 'subagent'."
-        );
+        if (detection.auth?.supported && !detection.auth.signedIn) {
+          report.push("Run /antigravity login (or /antigravity setup) to sign in and discover models.");
+        } else {
+          report.push(
+            `Select an ${AGY_PROVIDER_ID}/* model in /model to chat through Antigravity, ` +
+              "or set Subagent Model (subagent.model) in /settings-enhanced to delegate via 'subagent'."
+          );
+        }
       } else {
         report.push("");
-        report.push("Install the Antigravity CLI and run `agy` once to sign in.");
+        report.push("Run /antigravity setup (or /antigravity install) to install the official `agy` CLI and sign in.");
       }
       notify(ctx, report.join("\n"), detection.ok ? "info" : "warning");
     },

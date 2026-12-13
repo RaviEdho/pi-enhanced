@@ -16,6 +16,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { AskUserResultDetails } from "../feedback/types.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { AcpClient, AcpError, type AcpSpawnOptions } from "./acp-client.js";
+import { resolveAgyCommand } from "./detect.js";
 import { summarizeElicitationResponse } from "./elicitation.js";
 import { normalizeCommandOutput, normalizeSearchWebOutput } from "./normalize.js";
 import { parseSteps } from "./steps-widget.js";
@@ -311,7 +312,7 @@ async function initializeClient(
   timeoutMs = INITIALIZE_TIMEOUT_MS,
   spawnOptions?: AcpSpawnOptions
 ): Promise<AcpClient> {
-  const client = AcpClient.spawn("agy", ["acp"], spawnOptions);
+  const client = AcpClient.spawn(resolveAgyCommand(), ["acp"], spawnOptions);
   try {
     await client.request(
       "initialize",
@@ -1012,7 +1013,7 @@ export class Conversation {
 /** One-shot delegation over a private agent process. */
 export async function runTaskAcp(options: AntigravityTaskOptions): Promise<AntigravityTaskResult> {
   const startedAt = Date.now();
-  const client = AcpClient.spawn("agy", ["acp"], buildAcpSpawnOptions(options.cwd));
+  const client = AcpClient.spawn(resolveAgyCommand(), ["acp"], buildAcpSpawnOptions(options.cwd));
   const wallTimeoutMs =
     options.timeoutMs !== undefined && options.timeoutMs > 0
       ? Math.min(options.timeoutMs, MAX_TIMER_MS)
