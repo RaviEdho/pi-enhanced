@@ -69,6 +69,15 @@ type BooleanSettingKey = {
   [K in EnhancedSettingKey]: EnhancedSettings[K] extends boolean ? K : never;
 }[EnhancedSettingKey];
 
+const SCOUT_CHILD_KEYS = [
+  "scout.respectGitIgnore",
+  "scout.includeHidden",
+] as const satisfies readonly EnhancedSettingKey[];
+
+type ScoutChildKey = (typeof SCOUT_CHILD_KEYS)[number];
+
+const SCOUT_DORMANT_SUFFIX = " (Dormant: takes effect when Scout Shell Interceptor is enabled)";
+
 const SUBAGENT_CHILD_KEYS = [
   "subagent.defaultMode",
   "subagent.maxTurns",
@@ -90,17 +99,23 @@ type WebChildKey = (typeof WEB_CHILD_KEYS)[number];
 
 const WEB_DORMANT_SUFFIX = " (Dormant: takes effect when Web Access Tools is enabled)";
 
-const ACCORDION_PARENT_KEYS = ["web.enabled", "subagent.enabled"] as const satisfies readonly EnhancedSettingKey[];
+const ACCORDION_PARENT_KEYS = [
+  "scout.interceptShell",
+  "web.enabled",
+  "subagent.enabled",
+] as const satisfies readonly EnhancedSettingKey[];
 
 type AccordionParentKey = (typeof ACCORDION_PARENT_KEYS)[number];
-type AccordionChildKey = WebChildKey | SubagentChildKey;
+type AccordionChildKey = ScoutChildKey | WebChildKey | SubagentChildKey;
 
 const ACCORDION_CHILD_KEYS_BY_PARENT: Record<AccordionParentKey, readonly AccordionChildKey[]> = {
+  "scout.interceptShell": SCOUT_CHILD_KEYS,
   "web.enabled": WEB_CHILD_KEYS,
   "subagent.enabled": SUBAGENT_CHILD_KEYS,
 };
 
 const ACCORDION_DORMANT_SUFFIX_BY_PARENT: Record<AccordionParentKey, string> = {
+  "scout.interceptShell": SCOUT_DORMANT_SUFFIX,
   "web.enabled": WEB_DORMANT_SUFFIX,
   "subagent.enabled": SUBAGENT_DORMANT_SUFFIX,
 };
@@ -117,7 +132,7 @@ function getAccordionParentKey(id: string | undefined): AccordionParentKey | und
 
 function getNestedChildLabel(key: AccordionChildKey): string {
   const baseLabel = SETTING_DEFINITIONS[key].label;
-  return `  ${baseLabel.replace(/^(Web|Subagent) /, "")}`;
+  return `  ${baseLabel.replace(/^(Scout|Web|Subagent) /, "")}`;
 }
 
 interface CacheWarningState {
@@ -150,6 +165,7 @@ export class EnhancedSettingsComponent implements Component {
   private hasFocus = false;
   private modelMenu?: ModelPickerComponent;
   private accordionExpanded: Record<AccordionParentKey, boolean> = {
+    "scout.interceptShell": false,
     "web.enabled": false,
     "subagent.enabled": false,
   };
@@ -675,6 +691,7 @@ export class EnhancedSettingsComponent implements Component {
   private isParentCurrentlyEnabled(parentKey: AccordionParentKey): boolean {
     const parentItem = this.allItems.find((i) => i.id === parentKey);
     if (parentItem) return parentItem.currentValue.startsWith("enabled");
+    if (parentKey === "scout.interceptShell") return this.store.get("scout.interceptShell");
     if (parentKey === "web.enabled") return isWebActive();
     return isSubagentActive();
   }
@@ -787,7 +804,7 @@ export class EnhancedSettingsComponent implements Component {
       }
     }
 
-    if (key === "web.enabled" || key === "subagent.enabled") {
+    if (isAccordionParentKey(key)) {
       const parentItem = this.allItems.find((item) => item.id === key)!;
       parentItem.currentValue = enabled ? "enabled" : "disabled";
       this.applyBooleanSetting(key, enabled);
