@@ -267,7 +267,8 @@ Implemented under `tools/antigravity/` (with `/usage` in `ux/usage/antigravity.t
 
 ```text
 tools/antigravity/
-  index.ts            registers `/antigravity`, pipe mode, and entry renderers
+  index.ts            registers `/antigravity` (interactive dialog/onboarding + subcommands), pipe mode, and entry renderers
+  dialog.ts           interactive `/antigravity` TUI dialog (`DialogFrame` + `SelectList`) with status, login prompt when signed out, and action hub
   detect.ts           resolves `agy` (PATH + default install dir), checks version, `agy acp --help`, `agy login --status`, and reads `~/.gemini/antigravity-cli/settings.json`
   lifecycle.ts        user-initiated `/antigravity setup|install|update|login|logout` delegating to Google's official installer and `agy` CLI subcommands via terminal handoff
   catalog.ts          discovers models via ACP `session/new`, collapses effort variants, registers virtual models, clamps effort
@@ -504,7 +505,12 @@ detect.ts
 
 User-initiated lifecycle commands (`tools/antigravity/lifecycle.ts`) delegate directly to Google's official endpoints and unmodified `agy` subcommands, suspending Pi's TUI (`tui.stop()` / `tui.start()`) so interactive prompts stay native:
 
-- `/antigravity setup [--no-browser] [--dir <path>]` — guided onboarding: installs `agy` if missing, signs in if unauthenticated, and refreshes virtual models.
+- `/antigravity` — interactive hub (`tools/antigravity/dialog.ts`):
+  - If `agy` is not installed, walks directly through `setupAgyCli` (Terms confirmation → official installer → `agy login` → model discovery) and then opens the main Antigravity dialog.
+  - If `agy` is installed but not signed in, opens the Antigravity dialog showing `Auth: not signed in` with a single **Sign in** action, returning to the main dialog after sign-in completes.
+  - If `agy` is installed and signed in, opens the interactive status and action dialog (refresh models, session resume/fork/detach/compact, plugin install/uninstall, CLI update, sign out) without printing to the transcript.
+  - Outside interactive UI (headless) or via `/antigravity status`, prints the plain-text status report.
+- `/antigravity setup [--no-browser] [--dir <path>]` — direct guided onboarding: installs `agy` if missing, signs in if unauthenticated, and refreshes virtual models.
 - `/antigravity install [--dir <path>] [--accept-terms]` — requires explicit user confirmation referencing <https://antigravity.google/terms/> before fetching and running Google's official installer (`install.sh` / `install.ps1`).
 - `/antigravity update` — closes any idle ACP process, runs `agy update`, and refreshes models.
 - `/antigravity login [--no-browser]` — hands the terminal to `agy login` (offering `--no-browser` automatically in SSH/headless environments), then verifies via `agy login --status` and refreshes models.

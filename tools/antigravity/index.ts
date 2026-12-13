@@ -25,6 +25,11 @@ import {
   AGY_PROVIDER_ID,
 } from "./catalog.js";
 import { detectAgy } from "./detect.js";
+import {
+  showAntigravityDialog,
+  type AntigravityDialogAction,
+  type AntigravityDialogNotice,
+} from "./dialog.js";
 import { registerPipeRenderer } from "./entry-renderer.js";
 import {
   installAgyCli,
@@ -44,6 +49,7 @@ import {
   attachSession,
   detachSession,
   isPipeArmed,
+  isPipeRunning,
   pendingSessionFork,
   pendingSessionResume,
   registerPipeMode,
@@ -74,42 +80,47 @@ function notify(ctx: ExtensionContext, message: string, type: "info" | "warning"
  * unique prefix of one), which is also what a binding recorded in another Pi
  * session looks like.
  */
-async function handleResume(pi: ExtensionAPI, args: string | undefined, ctx: ExtensionCommandContext): Promise<void> {
+async function runResume(
+  pi: ExtensionAPI,
+  args: string | undefined,
+  ctx: ExtensionCommandContext
+): Promise<AntigravityDialogNotice | undefined> {
   const requested = args?.trim();
 
   if (!isPipeArmed()) {
-    notify(ctx, "Antigravity: select an Antigravity model in /model first, then /antigravity resume.", "warning");
-    return;
+    return {
+      text: "Antigravity: select an Antigravity model in /model first, then /antigravity resume.",
+      level: "warning",
+    };
   }
 
   if (requested) {
     if (looksLikeSessionId(requested)) {
       attachSession(pi, ctx, requested);
-      notify(ctx, `Antigravity: the next turn continues session ${requested}.`, "info");
-      return;
+      return { text: `Antigravity: the next turn continues session ${requested}.`, level: "info" };
     }
     const candidates = (await listAgySessions(ctx.cwd)).filter((session) =>
       session.sessionId.toLowerCase().startsWith(requested.toLowerCase())
     );
     if (candidates.length === 1) {
       attachSession(pi, ctx, candidates[0]!.sessionId, candidates[0]!.title);
-      notify(ctx, `Antigravity: the next turn continues session ${candidates[0]!.sessionId}.`, "info");
-      return;
+      return { text: `Antigravity: the next turn continues session ${candidates[0]!.sessionId}.`, level: "info" };
     }
-    notify(
-      ctx,
-      candidates.length === 0
-        ? `Antigravity: no session matches "${requested}".`
-        : `Antigravity: "${requested}" matches ${candidates.length} sessions. Pass a longer id.`,
-      "warning"
-    );
-    return;
+    return {
+      text:
+        candidates.length === 0
+          ? `Antigravity: no session matches "${requested}".`
+          : `Antigravity: "${requested}" matches ${candidates.length} sessions. Pass a longer id.`,
+      level: "warning",
+    };
   }
 
   const sessions = await listAgySessions(ctx.cwd);
   if (sessions.length === 0) {
-    notify(ctx, "Antigravity: no sessions reported for this workspace, so there is nothing to resume.", "warning");
-    return;
+    return {
+      text: "Antigravity: no sessions reported for this workspace, so there is nothing to resume.",
+      level: "warning",
+    };
   }
 
   if (!ctx.hasUI) {
@@ -119,31 +130,35 @@ async function handleResume(pi: ExtensionAPI, args: string | undefined, ctx: Ext
       formatAgySession(session, { currentCwd: ctx.cwd, boundSessionId: boundId })
     );
     const ids = sessions.map((session) => `  ${session.sessionId}`);
-    notify(
-      ctx,
-      `Antigravity sessions:\n${lines.map((line, index) => `${line}\n${ids[index]}`).join("\n")}\n\n` +
+    return {
+      text:
+        `Antigravity sessions:\n${lines.map((line, index) => `${line}\n${ids[index]}`).join("\n")}\n\n` +
         "Attach one with /antigravity resume <session-id>.",
-      "info"
-    );
-    return;
+      level: "info",
+    };
   }
 
   const bound = pendingSessionResume();
   const labels = sessions.map((session) => formatAgySession(session, { currentCwd: ctx.cwd, boundSessionId: bound }));
   const selected = await ctx.ui.select("Resume an Antigravity session", labels);
-  if (selected === undefined) return;
+  if (selected === undefined) return undefined;
 
   const index = labels.indexOf(selected);
   const session: AgySessionSummary | undefined = sessions[index];
-  if (!session) return;
+  if (!session) return undefined;
 
   const target = session.sessionId;
   if (target === bound) {
-    notify(ctx, `Antigravity: already bound to session ${target}.`, "info");
-    return;
+    return { text: `Antigravity: already bound to session ${target}.`, level: "info" };
   }
   attachSession(pi, ctx, target, session.title);
-  notify(ctx, `Antigravity: the next turn continues session ${target}.`, "info");
+  return { text: `Antigravity: the next turn continues session ${target}.`, level: "success" };
+}
+
+async function handleResume(pi: ExtensionAPI, args: string | undefined, ctx: ExtensionCommandContext): Promise<void> {
+  const result = await runResume(pi, args, ctx);
+  if (!result) return;
+  notify(ctx, result.text, result.level === "success" ? "info" : (result.level ?? "info"));
 }
 
 async function handleFork(ctx: ExtensionCommandContext): Promise<void> {
@@ -230,6 +245,7 @@ function formatDetectionReport(
 }
 
 const ANTIGRAVITY_SUBCOMMANDS = [
+  { value: "status", label: "status", description: "Print Antigravity CLI and session status" },
   { value: "setup", label: "setup", description: "Install (if needed), sign in, and refresh models" },
   { value: "install", label: "install", description: "Download and install the official agy CLI" },
   { value: "update", label: "update", description: "Update the agy CLI via `agy update`" },
@@ -474,7 +490,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
   pi.registerCommand("antigravity", {
     description:
-      "Antigravity status; `setup`, `install`, `update`, `login [--no-browser]`, `logout` manage the agy CLI; `refresh`, `plugin`, `compact`, `resume`, `fork`, `detach`, `sessions` manage models and sessions",
+      "Open Antigravity dialog (or install & sign in when agy is missing); subcommands: status, setup, install, update, login, logout, refresh, plugin, compact, resume, fork, detach, sessions",
     getArgumentCompletions: (argumentPrefix: string) => {
       const trimmed = argumentPrefix.trimStart();
       if (!trimmed.includes(" ")) {
@@ -666,54 +682,282 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         return;
       }
 
-      const detection = await detectAgy();
-      const report = formatDetectionReport(detection, loadCachedModels() ?? []);
-      const pluginStatus = getAgyPluginStatus("global", ctx.cwd, readPluginFeatures(settingsStore));
-      report.push(
-        `Plugin: ${
-          pluginStatus.synced
-            ? `synced (${pluginStatus.targetDir})`
-            : pluginStatus.installed
-              ? `installed, out of sync (${pluginStatus.targetDir})`
-              : "not installed (run /antigravity plugin install)"
-        }`
-      );
-      const binding = activeBinding(ctx);
-      const nextResume = pendingSessionResume();
-      const nextFork = pendingSessionFork();
-      report.push(
-        `Session: ${
-          nextResume
-            ? `${nextResume}${binding?.model ? ` (${binding.model})` : ""}`
-            : nextFork
-              ? `none — next turn forks ${nextFork}${binding?.model ? ` (${binding.model})` : ""}`
-              : "none — the next turn starts one"
-        }`
-      );
-      if (isForkedSession(ctx)) {
+      const printStatusReport = async (): Promise<void> => {
+        const detection = await detectAgy();
+        const report = formatDetectionReport(detection, loadCachedModels() ?? []);
+        const pluginStatus = getAgyPluginStatus("global", ctx.cwd, readPluginFeatures(settingsStore));
         report.push(
-          nextFork
-            ? "Fork: inherits parent Antigravity context via `session/fork` on the next turn (`/antigravity detach` to start blank, `/antigravity resume` to attach another)."
-            : nextResume
-              ? "Fork: using its own Antigravity session."
-              : "Fork: starts its own Antigravity session; `/antigravity resume` attaches an existing one."
+          `Plugin: ${
+            pluginStatus.synced
+              ? `synced (${pluginStatus.targetDir})`
+              : pluginStatus.installed
+                ? `installed, out of sync (${pluginStatus.targetDir})`
+                : "not installed (run /antigravity plugin install)"
+          }`
         );
-      }
-      if (detection.ok) {
-        report.push("");
-        if (detection.auth?.supported && !detection.auth.signedIn) {
-          report.push("Run /antigravity login (or /antigravity setup) to sign in and discover models.");
-        } else {
+        const binding = activeBinding(ctx);
+        const nextResume = pendingSessionResume();
+        const nextFork = pendingSessionFork();
+        report.push(
+          `Session: ${
+            nextResume
+              ? `${nextResume}${binding?.model ? ` (${binding.model})` : ""}`
+              : nextFork
+                ? `none — next turn forks ${nextFork}${binding?.model ? ` (${binding.model})` : ""}`
+                : "none — the next turn starts one"
+          }`
+        );
+        if (isForkedSession(ctx)) {
           report.push(
-            `Select an ${AGY_PROVIDER_ID}/* model in /model to chat through Antigravity, ` +
-              "or set Subagent Model (subagent.model) in /settings-enhanced to delegate via 'subagent'."
+            nextFork
+              ? "Fork: inherits parent Antigravity context via `session/fork` on the next turn (`/antigravity detach` to start blank, `/antigravity resume` to attach another)."
+              : nextResume
+                ? "Fork: using its own Antigravity session."
+                : "Fork: starts its own Antigravity session; `/antigravity resume` attaches an existing one."
           );
         }
-      } else {
-        report.push("");
-        report.push("Run /antigravity setup (or /antigravity install) to install the official `agy` CLI and sign in.");
+        if (detection.ok) {
+          report.push("");
+          if (detection.auth?.supported && !detection.auth.signedIn) {
+            report.push("Run /antigravity login (or /antigravity setup) to sign in and discover models.");
+          } else {
+            report.push(
+              `Select an ${AGY_PROVIDER_ID}/* model in /model to chat through Antigravity, ` +
+                "or set Subagent Model (subagent.model) in /settings-enhanced to delegate via 'subagent'."
+            );
+          }
+        } else {
+          report.push("");
+          report.push("Run /antigravity setup (or /antigravity install) to install the official `agy` CLI and sign in.");
+        }
+        notify(ctx, report.join("\n"), detection.ok ? "info" : "warning");
+      };
+
+      const runDialogLoop = async (initialNotice?: AntigravityDialogNotice): Promise<void> => {
+        let notice: AntigravityDialogNotice | undefined = initialNotice;
+        let selectedAction: AntigravityDialogAction | undefined;
+
+        while (true) {
+          const detection = await detectAgy();
+          if (!detection.ok) {
+            notify(
+              ctx,
+              notice?.text ?? "Antigravity CLI ('agy') was not found. Run /antigravity to install it.",
+              "warning"
+            );
+            return;
+          }
+
+          const pluginStatus = getAgyPluginStatus("global", ctx.cwd, readPluginFeatures(settingsStore));
+          const binding = activeBinding(ctx);
+          const nextResume = pendingSessionResume();
+          const nextFork = pendingSessionFork();
+          const actionChoice = await showAntigravityDialog(ctx, {
+            detection,
+            models: loadCachedModels() ?? [],
+            pluginStatus,
+            pipeArmed: isPipeArmed(),
+            planMode: PlanModeManager.getInstance().isEnabled(),
+            boundSessionId: nextResume,
+            boundModel: binding?.model,
+            pendingForkSessionId: nextFork,
+            forkedSession: isForkedSession(ctx),
+            notice,
+            selectedAction,
+          });
+
+          if (!actionChoice) return;
+
+          notice = undefined;
+          selectedAction = actionChoice;
+
+          if (actionChoice === "login") {
+            selectedAction = undefined;
+            if (isPipeRunning()) {
+              notice = {
+                text: "Antigravity is already running a turn. Wait for it to finish or cancel it first.",
+                level: "warning",
+              };
+              continue;
+            }
+            const result = await loginAgyCli(ctx);
+            if (result.ok) {
+              const models = await syncDiscoveredModels(ctx.cwd);
+              const modelHint =
+                models.length > 0
+                  ? ` ${models.length} models ready — pick one in /model.`
+                  : " Select Refresh models to load models.";
+              notice = { text: `${result.message}${modelHint}`, level: "success" };
+            } else {
+              notice = {
+                text: result.message,
+                level: result.cancelled ? "info" : (result.level ?? "warning"),
+              };
+            }
+            continue;
+          }
+
+          if (actionChoice === "refresh") {
+            const models = await refreshModels(ctx.cwd);
+            registered = registerModelCatalog(pi, models, registered);
+            notice =
+              models.length > 0
+                ? {
+                    text: `${models.length} models refreshed — pick one in /model to route chat through Antigravity.`,
+                    level: "success",
+                  }
+                : {
+                    text: "No models discovered. Sign in or check `agy` status, then try again.",
+                    level: "warning",
+                  };
+            continue;
+          }
+
+          if (actionChoice === "resume") {
+            notice = await runResume(pi, undefined, ctx);
+            continue;
+          }
+
+          if (actionChoice === "fork") {
+            await handleFork(ctx);
+            return;
+          }
+
+          if (actionChoice === "detach") {
+            const wasResume = pendingSessionResume();
+            const wasFork = pendingSessionFork();
+            detachSession(pi);
+            selectedAction = undefined;
+            notice = {
+              text: wasResume
+                ? `Detached from session ${wasResume}. The next turn starts a new session.`
+                : wasFork
+                  ? `Cancelled pending fork of ${wasFork}. The next turn starts a new session.`
+                  : "There was no session to detach. The next turn starts a new session.",
+              level: "info",
+            };
+            continue;
+          }
+
+          if (actionChoice === "compact") {
+            await runPipeCompact(pi, ctx, undefined);
+            return;
+          }
+
+          if (actionChoice === "plugin-install") {
+            const features = readPluginFeatures(settingsStore);
+            settingsStore.set("antigravity.syncPlugin", true);
+            const targetDir = installAgyPlugin({ scope: "global", features });
+            selectedAction = undefined;
+            notice = {
+              text: `Installed and synced pi-enhanced plugin to ${targetDir}.`,
+              level: "success",
+            };
+            continue;
+          }
+
+          if (actionChoice === "plugin-uninstall") {
+            settingsStore.set("antigravity.syncPlugin", false);
+            const { removed, targetDir } = uninstallAgyPlugin({ scope: "global" });
+            selectedAction = undefined;
+            notice = {
+              text: removed
+                ? `Removed pi-enhanced plugin from ${targetDir}.`
+                : `No plugin found at ${targetDir}.`,
+              level: "info",
+            };
+            continue;
+          }
+
+          if (actionChoice === "update") {
+            if (isPipeRunning()) {
+              notice = {
+                text: "Antigravity is already running a turn. Wait for it to finish or cancel it first.",
+                level: "warning",
+              };
+              continue;
+            }
+            const result = await updateAgyCli(ctx);
+            if (result.ok) {
+              const models = await syncDiscoveredModels(ctx.cwd);
+              const modelNote = models.length > 0 ? ` (${models.length} models ready)` : "";
+              notice = { text: `${result.message}${modelNote}`, level: "success" };
+            } else {
+              notice = { text: result.message, level: result.level ?? "error" };
+            }
+            continue;
+          }
+
+          if (actionChoice === "logout") {
+            selectedAction = undefined;
+            if (isPipeRunning()) {
+              notice = {
+                text: "Antigravity is already running a turn. Wait for it to finish or cancel it first.",
+                level: "warning",
+              };
+              continue;
+            }
+            const result = await logoutAgyCli(ctx);
+            if (result.ok) {
+              clearCachedModels();
+              registered = registerModelCatalog(pi, [], registered);
+              notice = { text: result.message, level: "info" };
+            } else {
+              notice = {
+                text: result.message,
+                level: result.cancelled ? "info" : (result.level ?? "warning"),
+              };
+            }
+            continue;
+          }
+        }
+      };
+
+      if (action === "status") {
+        await printStatusReport();
+        return;
       }
-      notify(ctx, report.join("\n"), detection.ok ? "info" : "warning");
+
+      if (action !== "") {
+        notify(
+          ctx,
+          `Antigravity: unknown subcommand "${action}". Run /antigravity to open the dialog, or use: status, setup, install, update, login, logout, refresh, plugin, compact, resume, fork, detach, sessions.`,
+          "warning"
+        );
+        return;
+      }
+
+      if (!ctx.hasUI) {
+        await printStatusReport();
+        return;
+      }
+
+      const initialDetection = await detectAgy();
+      if (!initialDetection.ok) {
+        if (rejectIfPipeBusy(ctx)) return;
+        const setupResult = await setupAgyCli(ctx);
+        const afterSetup = await detectAgy();
+        if (!afterSetup.ok) {
+          notify(ctx, setupResult.message, setupResult.level ?? "warning");
+          return;
+        }
+        if (setupResult.ok) {
+          const models = await syncDiscoveredModels(ctx.cwd);
+          const modelHint =
+            models.length > 0
+              ? ` ${models.length} models ready — pick one in /model.`
+              : " Select Refresh models once ready.";
+          await runDialogLoop({ text: `${setupResult.message}${modelHint}`, level: "success" });
+          return;
+        }
+        await runDialogLoop({
+          text: setupResult.message,
+          level: setupResult.cancelled ? "info" : (setupResult.level ?? "warning"),
+        });
+        return;
+      }
+
+      await runDialogLoop();
     },
   });
 }
