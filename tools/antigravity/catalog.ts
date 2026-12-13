@@ -131,8 +131,11 @@ function saveCachedModels(models: AgyModelEntry[]): void {
 
 /** Discover selectable models via one short-lived ACP handshake. */
 export async function discoverModels(cwd: string, signal?: AbortSignal): Promise<AgyModelEntry[] | undefined> {
+  if (signal?.aborted) return undefined;
   const command = process.env.PI_ANTIGRAVITY_AGY || "agy";
   const client = AcpClient.spawn(command);
+  const onAbort = () => client.close();
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     await client.request(
       "initialize",
@@ -156,18 +159,41 @@ export async function discoverModels(cwd: string, signal?: AbortSignal): Promise
   } catch {
     return undefined;
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     client.close();
   }
 }
 
+/** Whether two discovered catalogs describe the exact same selectable models and efforts. */
+export function catalogsEqual(a: readonly AgyModelEntry[], b: readonly AgyModelEntry[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (left.id !== right.id || left.name !== right.name || left.efforts.length !== right.efforts.length) {
+      return false;
+    }
+    for (let j = 0; j < left.efforts.length; j += 1) {
+      if (left.efforts[j] !== right.efforts[j]) return false;
+    }
+  }
+  return true;
+}
+
+/** Discover models via ACP and update the local cache when discovery succeeds. */
+export async function discoverAndCacheModels(
+  cwd: string,
+  signal?: AbortSignal
+): Promise<AgyModelEntry[] | undefined> {
+  const discovered = await discoverModels(cwd, signal);
+  if (!discovered || signal?.aborted) return undefined;
+  saveCachedModels(discovered);
+  return discovered;
+}
+
 /** Refresh the cache; returns the models that are now selectable. */
 export async function refreshModels(cwd: string, signal?: AbortSignal): Promise<AgyModelEntry[]> {
-  const discovered = await discoverModels(cwd, signal);
-  if (discovered) {
-    saveCachedModels(discovered);
-    return discovered;
-  }
-  return loadCachedModels() ?? [];
+  return (await discoverAndCacheModels(cwd, signal)) ?? loadCachedModels() ?? [];
 }
 
 /** Whether a model selection belongs to the Antigravity pipe. */

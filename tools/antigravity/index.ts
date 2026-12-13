@@ -14,7 +14,14 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { PlanModeManager } from "../../ux/plan/manager.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { registerModelCatalog, loadCachedModels, refreshModels, AGY_PROVIDER_ID } from "./catalog.js";
+import {
+  registerModelCatalog,
+  loadCachedModels,
+  refreshModels,
+  discoverAndCacheModels,
+  catalogsEqual,
+  AGY_PROVIDER_ID,
+} from "./catalog.js";
 import { detectAgy } from "./detect.js";
 import { registerPipeRenderer } from "./entry-renderer.js";
 import {
@@ -276,8 +283,63 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     }
   };
 
-  pi.on("session_start", () => {
+  let registered: AgyModelEntry[] = [];
+  let currentCwd = process.cwd();
+  let restoreRefreshHook: (() => void) | undefined;
+
+  const installModelRefreshHook = (ctx: ExtensionContext) => {
+    if (restoreRefreshHook) return;
+    const modelRegistry = ctx.modelRegistry as unknown as {
+      runtime?: {
+        refresh?: (options?: {
+          allowNetwork?: boolean;
+          providers?: readonly string[];
+          signal?: AbortSignal;
+        }) => Promise<unknown>;
+        modelNetworkEnabled?: boolean;
+      };
+    };
+    const runtime = modelRegistry?.runtime;
+    if (!runtime || typeof runtime.refresh !== "function") return;
+
+    const nativeRefresh = runtime.refresh;
+    const hookedRefresh = async (
+      options: { allowNetwork?: boolean; providers?: readonly string[]; signal?: AbortSignal } = {}
+    ) => {
+      const allowNetwork =
+        (options.allowNetwork ?? runtime.modelNetworkEnabled ?? true) &&
+        process.env.PI_OFFLINE === undefined;
+      const includesAgy = !options.providers || options.providers.includes(AGY_PROVIDER_ID);
+
+      if (!allowNetwork || !includesAgy || options.signal?.aborted) {
+        return nativeRefresh.call(runtime, options);
+      }
+
+      // Run after nativeRefresh settles so updating virtual models never triggers
+      // a background `allowNetwork: false` refresh that aborts other providers.
+      const [result, discovered] = await Promise.all([
+        nativeRefresh.call(runtime, options),
+        discoverAndCacheModels(currentCwd, options.signal).catch(() => undefined),
+      ]);
+
+      if (discovered && !options.signal?.aborted && !catalogsEqual(registered, discovered)) {
+        registered = registerModelCatalog(pi, discovered, registered);
+      }
+      return result;
+    };
+
+    runtime.refresh = hookedRefresh;
+    restoreRefreshHook = () => {
+      if (runtime.refresh === hookedRefresh) {
+        runtime.refresh = nativeRefresh;
+      }
+    };
+  };
+
+  pi.on("session_start", (_event, ctx) => {
+    currentCwd = ctx.cwd;
     syncIfEnabled();
+    installModelRefreshHook(ctx);
   });
 
   const unsubscribeSettings = settingsStore.onChange((settings, changedKey) => {
@@ -302,12 +364,13 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
   pi.on("session_shutdown", () => {
     unsubscribeSettings();
+    restoreRefreshHook?.();
+    restoreRefreshHook = undefined;
   });
 
-  let registered: AgyModelEntry[] = [];
-
   // Register cached models immediately so /model is populated at startup.
-  // Discovery refreshes in the background and never blocks.
+  // Live discovery runs whenever Pi refreshes model catalogs (such as opening /model)
+  // or via `/antigravity refresh`.
   try {
     registered = registerModelCatalog(pi, loadCachedModels() ?? [], registered);
   } catch {

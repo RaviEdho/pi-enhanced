@@ -79,6 +79,9 @@ export class AcpClient {
   ) {
     this.toolOutputDir = options?.toolOutputDir;
     this.onClose = options?.onClose;
+    child.stdin.on("error", () => {
+      // Ignore EPIPE/broken-pipe when the agent exits before a write flushes.
+    });
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => this.onData(chunk));
     child.stderr.setEncoding("utf8");
