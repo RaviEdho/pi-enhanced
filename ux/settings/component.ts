@@ -63,7 +63,13 @@ import {
   parseThresholdPercentValue,
   thresholdValues,
 } from "./compaction.js";
-import { AGY_USAGE_PROVIDER_ID } from "../usage/antigravity.js";
+import {
+  getExternalDisabledSetting,
+  isAntigravityProvider,
+  isEffectiveSubagentAntigravity,
+  supportsAntigravityModelSetting,
+  type ExternalDisabledSetting,
+} from "./antigravity.js";
 
 type BooleanSettingKey = {
   [K in EnhancedSettingKey]: EnhancedSettings[K] extends boolean ? K : never;
@@ -175,7 +181,6 @@ export class EnhancedSettingsComponent implements Component {
   private orderEditor?: OrderEditorComponent;
   private bodyIdentity?: string;
   private listStart = 3;
-  private readonly compactionDisabledByExternal: boolean;
 
   constructor(
     tui: TUI,
@@ -191,22 +196,26 @@ export class EnhancedSettingsComponent implements Component {
     this.onDone = onDone;
     this.ctx = ctx;
     this.store = EnhancedSettingsStore.getInstance();
-    this.compactionDisabledByExternal = ctx?.model?.provider === AGY_USAGE_PROVIDER_ID;
     const feedbackActive = isFeedbackToolActive();
     const subagentActive = isSubagentActive();
     const webActive = isWebActive();
-    const modelChoices: SelectItem[] = [
+    const buildModelChoices = (allowAntigravity: boolean): SelectItem[] => [
       {
         value: MODEL_SETTING_SESSION_LABEL,
         label: MODEL_SETTING_SESSION_LABEL,
         description: "Follow the model currently selected in the Pi session",
       },
-      ...availableModels.map((model) => ({
-        value: `${model.provider}/${model.id}`,
-        label: `${model.provider}/${model.id}`,
-        description: model.name,
-      })).sort((a, b) => a.label.localeCompare(b.label)),
+      ...availableModels
+        .filter((model) => allowAntigravity || !isAntigravityProvider(model.provider))
+        .map((model) => ({
+          value: `${model.provider}/${model.id}`,
+          label: `${model.provider}/${model.id}`,
+          description: model.name,
+        }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
     ];
+    const allModelChoices = buildModelChoices(true);
+    const piOnlyModelChoices = buildModelChoices(false);
 
     // Build setting items mapped from definitions
     this.allItems = (
@@ -238,10 +247,16 @@ export class EnhancedSettingsComponent implements Component {
               : String(currentRaw);
 
       let options = [...def.options];
-      let description = def.description;
+      let description = def.key === "git.commitModel" ? this.getGitCommitModelDescription() : def.description;
       let submenu: SettingItem["submenu"];
+      const externalDisabled = this.getExternalDisabled(def.key);
 
-      if (isModelSetting(def.key)) {
+      if (externalDisabled) {
+        currentValue = "disabled";
+        options = [];
+        description = externalDisabled.description;
+      } else if (isModelSetting(def.key)) {
+        const modelChoices = supportsAntigravityModelSetting(def.key) ? allModelChoices : piOnlyModelChoices;
         options = [];
         currentValue = currentRaw === MODEL_SETTING_SESSION_VALUE
           ? MODEL_SETTING_SESSION_LABEL
@@ -275,59 +290,12 @@ export class EnhancedSettingsComponent implements Component {
       } else if (isThinkingSetting(def.key)) {
         ({ currentValue, values: options } = this.getThinkingItemState(def.key));
       } else if (def.key === "compaction.thresholdPercent") {
-        if (this.compactionDisabledByExternal) {
-          currentValue = "disabled";
-          options = [];
-          description =
-            "Disabled while running on Antigravity: agy manages auto-compaction internally (use /compact or /antigravity detach).";
-        } else {
-          // 5% stepper: Left/Right cycles thresholdValues(), Enter does the same
-          // via SettingsList. The component's arrow handler commits each step
-          // immediately; store + native sync happen in handleSettingChange.
-          options = thresholdValues();
-        }
+        // 5% stepper: Left/Right cycles thresholdValues(), Enter does the same
+        // via SettingsList. The component's arrow handler commits each step
+        // immediately; store + native sync happen in handleSettingChange.
+        options = thresholdValues();
       } else if (isNumericSetting(def.key)) {
-        const key = def.key;
-        submenu = (currentValue, done) => {
-          const title = new Text(this.theme.fg("accent", def.label), 0, 0);
-          const hintText = numericSettingHint(key);
-          const hint = new Text(this.theme.fg("dim", hintText), 0, 0);
-          const actions = new Text(this.theme.fg("dim", "Enter save · Esc cancel"), 0, 0);
-          const input = new Input({
-            placeholder: currentValue,
-            placeholderStyle: (text) => this.theme.fg("dim", text),
-          });
-          const finish = (value?: string) => {
-            this.numericInput = undefined;
-            done(value);
-          };
-          input.focused = this.hasFocus;
-          this.numericInput = input;
-          input.onSubmit = (raw) => {
-            const value = parseNumericSetting(key, raw);
-            if (value === undefined) {
-              hint.setText(this.theme.fg("error", hintText));
-            } else {
-              finish(String(value));
-            }
-          };
-          input.onEscape = () => finish();
-          return {
-            render: (width) => [
-              ...title.render(width),
-              ...input.render(width),
-              ...hint.render(width),
-              ...actions.render(width),
-            ],
-            handleInput: (data) => data === "\x03" ? finish() : input.handleInput(data),
-            invalidate: () => {
-              title.invalidate();
-              input.invalidate();
-              hint.invalidate();
-              actions.invalidate();
-            },
-          };
-        };
+        submenu = this.createNumericSubmenu(def, def.key);
       } else if (isOrderSetting(def.key)) {
         const key = def.key;
         options = [];
@@ -453,7 +421,7 @@ export class EnhancedSettingsComponent implements Component {
           const parentKey = getAccordionParentKey(item.id);
           const isDimmed =
             (parentKey !== undefined && !this.isParentCurrentlyEnabled(parentKey)) ||
-            (this.compactionDisabledByExternal && item.id === "compaction.thresholdPercent");
+            this.isDisabledByExternal(item.id);
           if (!isDimmed) continue;
           const lineIdx = rowOffset + (i - startIndex);
           const rawLine = listLines[lineIdx];
@@ -468,9 +436,14 @@ export class EnhancedSettingsComponent implements Component {
         const selectedItem = displayItems[anyList.selectedIndex];
         if (!this.isSearching && isAccordionParentKey(selectedItem?.id) && listLines.length > 0) {
           const expanded = this.accordionExpanded[selectedItem.id];
-          const hint = expanded
-            ? "  Type to search · Enter/Space toggle · ← collapse · Esc cancel"
-            : "  Type to search · Enter/Space toggle · → expand · Esc cancel";
+          const disabled = this.isDisabledByExternal(selectedItem.id);
+          const hint = disabled
+            ? expanded
+              ? "  Type to search · ← collapse · Esc cancel"
+              : "  Type to search · → expand · Esc cancel"
+            : expanded
+              ? "  Type to search · Enter/Space toggle · ← collapse · Esc cancel"
+              : "  Type to search · Enter/Space toggle · → expand · Esc cancel";
           listLines[listLines.length - 1] = truncateToWidth(this.listTheme.hint(hint), width);
         }
       }
@@ -696,28 +669,141 @@ export class EnhancedSettingsComponent implements Component {
     return isSubagentActive();
   }
 
+  private getExternalDisabled(key: EnhancedSettingKey): ExternalDisabledSetting | undefined {
+    return getExternalDisabledSetting(this.ctx?.model?.provider, key, {
+      subagentModel: this.store.get("subagent.model"),
+    });
+  }
+
+  private isDisabledByExternal(key: string | undefined): boolean {
+    return key !== undefined && Boolean(this.getExternalDisabled(key as EnhancedSettingKey));
+  }
+
+  private createNumericSubmenu(
+    def: SettingDefinition,
+    key: "subagent.maxTurns" | "subagent.timeoutMs"
+  ): NonNullable<SettingItem["submenu"]> {
+    return (currentValue, done) => {
+      const title = new Text(this.theme.fg("accent", def.label), 0, 0);
+      const hintText = numericSettingHint(key);
+      const hint = new Text(this.theme.fg("dim", hintText), 0, 0);
+      const actions = new Text(this.theme.fg("dim", "Enter save · Esc cancel"), 0, 0);
+      const input = new Input({
+        placeholder: currentValue,
+        placeholderStyle: (text) => this.theme.fg("dim", text),
+      });
+      const finish = (value?: string) => {
+        this.numericInput = undefined;
+        done(value);
+      };
+      input.focused = this.hasFocus;
+      this.numericInput = input;
+      input.onSubmit = (raw) => {
+        const value = parseNumericSetting(key, raw);
+        if (value === undefined) {
+          hint.setText(this.theme.fg("error", hintText));
+        } else {
+          finish(String(value));
+        }
+      };
+      input.onEscape = () => finish();
+      return {
+        render: (width) => [
+          ...title.render(width),
+          ...input.render(width),
+          ...hint.render(width),
+          ...actions.render(width),
+        ],
+        handleInput: (data) => data === "\x03" ? finish() : input.handleInput(data),
+        invalidate: () => {
+          title.invalidate();
+          input.invalidate();
+          hint.invalidate();
+          actions.invalidate();
+        },
+      };
+    };
+  }
+
+  private getGitCommitModelDescription(): string {
+    const base = SETTING_DEFINITIONS["git.commitModel"].description;
+    if (
+      isAntigravityProvider(this.ctx?.model?.provider) &&
+      this.store.get("git.commitModel") === MODEL_SETTING_SESSION_VALUE
+    ) {
+      return `${base} (Note: Use session model cannot run on Antigravity — choose a non-Antigravity model for /commit and /git)`;
+    }
+    return base;
+  }
+
+  private getSubagentDefaultModeDescription(): string {
+    const base = SETTING_DEFINITIONS["subagent.defaultMode"].description;
+    const permission = this.store.get("antigravity.toolPermission");
+    if (
+      isEffectiveSubagentAntigravity(this.ctx?.model?.provider, this.store.get("subagent.model")) &&
+      permission !== "always-proceed"
+    ) {
+      return `${base} (Antigravity subagents run in foreground while Tool Permission is ${permission}; set always-proceed to allow background)`;
+    }
+    return base;
+  }
+
+  private syncSubagentMaxTurnsItem(): void {
+    const item = this.allItems.find((entry) => entry.id === "subagent.maxTurns");
+    if (!item) return;
+    const def = SETTING_DEFINITIONS["subagent.maxTurns"];
+    const disabled = this.getExternalDisabled("subagent.maxTurns");
+    if (disabled) {
+      item.currentValue = "disabled";
+      item.values = [];
+      delete item.submenu;
+      item.description = disabled.description;
+    } else {
+      item.currentValue = String(this.store.get("subagent.maxTurns"));
+      item.values = [];
+      item.submenu = this.createNumericSubmenu(def, "subagent.maxTurns");
+      item.description = def.description;
+    }
+  }
+
   private syncAccordionItemPresentation(): void {
     for (const item of this.allItems) {
       const id = item.id as EnhancedSettingKey;
       const def = SETTING_DEFINITIONS[id];
+      const externalDisabled = this.getExternalDisabled(id);
       if (isAccordionParentKey(id)) {
         const expanded = this.accordionExpanded[id];
         const childCount = ACCORDION_CHILD_KEYS_BY_PARENT[id].length;
         item.label = `${def.label} ${expanded ? "▾" : "▸"}`;
-        item.currentValue = item.currentValue.startsWith("enabled") ? "enabled" : "disabled";
+        item.currentValue = externalDisabled
+          ? "disabled"
+          : item.currentValue.startsWith("enabled")
+            ? "enabled"
+            : "disabled";
+        const baseDescription = externalDisabled ? externalDisabled.description : def.description;
         item.description = this.isSearching
-          ? def.description
-          : expanded
-            ? `${def.description} (← collapse ${childCount} settings · Enter/Space toggle)`
-            : `${def.description} (→ expand ${childCount} settings · Enter/Space toggle)`;
+          ? baseDescription
+          : externalDisabled
+            ? expanded
+              ? `${baseDescription} (← collapse ${childCount} settings)`
+              : `${baseDescription} (→ expand ${childCount} settings)`
+            : expanded
+              ? `${baseDescription} (← collapse ${childCount} settings · Enter/Space toggle)`
+              : `${baseDescription} (→ expand ${childCount} settings · Enter/Space toggle)`;
       } else {
         const parentKey = getAccordionParentKey(id);
         if (parentKey) {
           const childKey = id as AccordionChildKey;
           item.label = this.isSearching ? def.label : getNestedChildLabel(childKey);
-          item.description = this.isParentCurrentlyEnabled(parentKey)
-            ? def.description
-            : def.description + ACCORDION_DORMANT_SUFFIX_BY_PARENT[parentKey];
+          const activeDescription =
+            childKey === "subagent.defaultMode" ? this.getSubagentDefaultModeDescription() : def.description;
+          item.description = externalDisabled
+            ? externalDisabled.description
+            : this.isParentCurrentlyEnabled(parentKey)
+              ? activeDescription
+              : def.description + ACCORDION_DORMANT_SUFFIX_BY_PARENT[parentKey];
+        } else if (id === "git.commitModel" && !externalDisabled) {
+          item.description = this.getGitCommitModelDescription();
         }
       }
     }
@@ -790,6 +876,7 @@ export class EnhancedSettingsComponent implements Component {
 
   private handleSettingChange(id: string, newValue: string): void {
     const key = id as EnhancedSettingKey;
+    if (this.isDisabledByExternal(key)) return;
     const normalizedValue = newValue;
 
     const enabled = normalizedValue === "enabled";
@@ -819,11 +906,16 @@ export class EnhancedSettingsComponent implements Component {
           Object.assign(item, this.getThinkingItemState(id));
         }
       }
+      if (key === "subagent.model") {
+        this.syncSubagentMaxTurnsItem();
+      }
+      this.syncAccordionItemPresentation();
+      this.settingsList.invalidate();
+      this.tui.requestRender();
     } else if (isThinkingSetting(key)) {
       const value = newValue === SESSION_THINKING_LABEL ? SESSION_THINKING_VALUE : THINKING_LEVELS.find((level) => level === newValue);
       if (value) this.store.set(key, value);
     } else if (key === "compaction.thresholdPercent") {
-      if (this.compactionDisabledByExternal) return;
       const value = parseThresholdPercentValue(newValue);
       if (value !== undefined) {
         // "default" removes the native override and disables the in-session
@@ -851,6 +943,11 @@ export class EnhancedSettingsComponent implements Component {
       key === "antigravity.toolPermission"
     ) {
       this.store.set(key, newValue as any);
+      if (key === "antigravity.toolPermission") {
+        this.syncAccordionItemPresentation();
+        this.settingsList.invalidate();
+        this.tui.requestRender();
+      }
     } else {
       this.applyBooleanSetting(key, enabled);
     }

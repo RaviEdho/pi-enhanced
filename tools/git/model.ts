@@ -2,6 +2,7 @@ import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { MODEL_SETTING_SESSION_VALUE } from "../../ux/settings/types.js";
 import { resolveSessionThinkingLevel } from "../../ux/thinking-levels.js";
+import { isAgyModel } from "../antigravity/catalog.js";
 
 /** Resolve the model and thinking level shared by commit and summary. */
 export function resolveGitAgentOptions(ctx: ExtensionCommandContext) {
@@ -14,6 +15,14 @@ export function resolveGitAgentOptions(ctx: ExtensionCommandContext) {
     const message = configured === MODEL_SETTING_SESSION_VALUE
       ? "No active model selected in Pi session."
       : `Configured Git agent model '${configured}' is unavailable. Choose an available model in /settings-enhanced.`;
+    if (ctx.hasUI) ctx.ui.notify(message, "error");
+    else process.stderr.write(`${message}\n`);
+    return undefined;
+  }
+  if (isAgyModel(model)) {
+    const message = configured === MODEL_SETTING_SESSION_VALUE
+      ? "Git agent cannot use the active Antigravity model. Choose a non-Antigravity 'git.commitModel' in /settings-enhanced."
+      : `Configured Git agent model '${configured}' is an Antigravity model, which cannot run /commit or /git. Choose a non-Antigravity 'git.commitModel' in /settings-enhanced.`;
     if (ctx.hasUI) ctx.ui.notify(message, "error");
     else process.stderr.write(`${message}\n`);
     return undefined;

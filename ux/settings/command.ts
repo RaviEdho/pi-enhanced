@@ -31,9 +31,12 @@ import {
   type EnhancedSettingKey,
 } from "./types.js";
 import { parseThresholdPercentValue } from "./compaction.js";
-import { AGY_USAGE_PROVIDER_ID } from "../usage/antigravity.js";
-
-const AGY_COMPACTION_DISABLED_REASON = "disabled while running on Antigravity; agy manages auto-compaction internally";
+import { isAgyModelRef } from "../../tools/antigravity/catalog.js";
+import {
+  getExternalDisabledKeyOverrides,
+  getExternalDisabledSetting,
+  supportsAntigravityModelSetting,
+} from "./antigravity.js";
 
 /**
  * Handles the /settings-enhanced command.
@@ -59,10 +62,9 @@ export async function handleSettingsEnhancedCommand(
     return;
   }
 
-  const isAgyActive = ctx.model?.provider === AGY_USAGE_PROVIDER_ID;
-  const disabledKeys = isAgyActive
-    ? { "compaction.thresholdPercent": { value: "disabled", reason: AGY_COMPACTION_DISABLED_REASON } }
-    : undefined;
+  const provider = ctx.model?.provider;
+  const disabledContext = { subagentModel: store.get("subagent.model") };
+  const disabledKeys = getExternalDisabledKeyOverrides(provider, disabledContext);
 
   // Subcommand: list
   if (action === "list") {
@@ -93,6 +95,18 @@ export async function handleSettingsEnhancedCommand(
       return;
     }
 
+    const disabled = getExternalDisabledSetting(provider, key, disabledContext);
+    if (disabled) {
+      const saved = store.get(key);
+      const formatted = `${key} = disabled (${disabled.reason}; saved: ${formatSettingValue(key, saved)})`;
+      if (ctx.hasUI) {
+        ctx.ui.notify(formatted, "info");
+      } else {
+        console.log(formatted);
+      }
+      return;
+    }
+
     let val = store.get(key);
     let note = "";
     if (key === "feedback.askUser") {
@@ -114,10 +128,7 @@ export async function handleSettingsEnhancedCommand(
         note = " (session active)";
       }
     }
-    const formatted =
-      key === "compaction.thresholdPercent" && isAgyActive
-        ? `${key} = disabled (${AGY_COMPACTION_DISABLED_REASON}; saved: ${formatSettingValue(key, val)})`
-        : `${key} = ${formatSettingValue(key, val)}${note}`;
+    const formatted = `${key} = ${formatSettingValue(key, val)}${note}`;
     if (ctx.hasUI) {
       ctx.ui.notify(formatted, "info");
     } else {
@@ -143,10 +154,26 @@ export async function handleSettingsEnhancedCommand(
       return;
     }
 
+    const disabled = getExternalDisabledSetting(provider, key, disabledContext);
+    if (disabled) {
+      const msg = `${key} is ${disabled.reason}.`;
+      if (ctx.hasUI) ctx.ui.notify(msg, "warning");
+      else console.error(msg);
+      return;
+    }
+
     const def = SETTING_DEFINITIONS[key];
     if (isModelSetting(key)) {
       if (rawVal === MODEL_SETTING_SESSION_VALUE) {
         store.set(key, MODEL_SETTING_SESSION_VALUE);
+      } else if (rawValue && !supportsAntigravityModelSetting(key) && isAgyModelRef(rawValue)) {
+        const msg =
+          key === "git.commitModel"
+            ? "Antigravity models cannot be used for git.commitModel (/commit and /git require a Pi model). Choose a non-Antigravity model."
+            : "Antigravity models cannot be used for session.titleModel (automatic titles require a Pi model). Choose a non-Antigravity model.";
+        if (ctx.hasUI) ctx.ui.notify(msg, "error");
+        else console.error(msg);
+        return;
       } else if (rawValue && await findAvailablePickerModel(ctx, rawValue, ctx.signal).catch(() => undefined)) {
         store.set(key, rawValue);
       } else {
@@ -179,12 +206,6 @@ export async function handleSettingsEnhancedCommand(
       }
       store.set(key, value);
     } else if (key === "compaction.thresholdPercent") {
-      if (isAgyActive) {
-        const msg = `${key} is disabled while running on Antigravity (agy manages auto-compaction internally).`;
-        if (ctx.hasUI) ctx.ui.notify(msg, "warning");
-        else console.error(msg);
-        return;
-      }
       const value = parts.length === 3 ? parseThresholdPercentValue(rawValue) : undefined;
       if (value === undefined) {
         const msg = `Invalid value for ${key}. Enter 'default' for Pi's native limit, or a percent from 30 to 95 in 5% steps (e.g. 85 or 85%).`;

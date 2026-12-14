@@ -2,6 +2,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { isFeedbackToolActive } from "../../tools/feedback/index.js";
 import { isSubagentActive } from "../../tools/subagent/index.js";
 import { isWebActive } from "../../tools/web/index.js";
+import { AGY_USAGE_PROVIDER_ID } from "../usage/antigravity.js";
 import type { EnhancedSettingKey } from "./types.js";
 
 /** Fallback token threshold, used when the active model has no usable input pricing. */
@@ -60,6 +61,7 @@ export function assessToolCacheWarning(
   tokens: number,
   model?: Model<Api> | undefined
 ): ToolCacheWarning | undefined {
+  if (model?.provider === AGY_USAGE_PROVIDER_ID) return undefined;
   if (tokens <= 0) return undefined;
   const costUsd = projectColdCacheCostUsd(tokens, model);
   if (costUsd === undefined) {

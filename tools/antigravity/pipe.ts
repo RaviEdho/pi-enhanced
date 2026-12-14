@@ -1100,7 +1100,9 @@ async function runPipeTurn(
     };
 
     if (ctx.hasUI && streamedAnyText) {
-      const summaryLine = cancelled ? undefined : formatTurnSummary(buildSummary(turnEntry)) || undefined;
+      const showSummary = EnhancedSettingsStore.getInstance().get("timer.showSummary");
+      const summaryLine =
+        cancelled || !showSummary ? undefined : formatTurnSummary(buildSummary(turnEntry)) || undefined;
       if (lastEmittedKind === "text") {
         if (finalizeStreamTurn(turnId, cancelled ? { error: "Cancelled." } : { summaryLine })) {
           turnEntry.liveTurnId = turnId;

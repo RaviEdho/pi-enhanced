@@ -1,3 +1,15 @@
+export {
+  ANTIGRAVITY_DISABLED_SETTINGS,
+  ANTIGRAVITY_SUBAGENT_MAX_TURNS_DISABLED,
+  getExternalDisabledKeyOverrides,
+  getExternalDisabledSetting,
+  getExternalDisabledSettings,
+  isAntigravityProvider,
+  isEffectiveSubagentAntigravity,
+  supportsAntigravityModelSetting,
+  type ExternalDisabledContext,
+  type ExternalDisabledSetting,
+} from "./antigravity.js";
 export { registerSettingsEnhancedCommand } from "./register.js";
 export { handleSettingsEnhancedCommand } from "./command.js";
 export { EnhancedSettingsComponent } from "./component.js";

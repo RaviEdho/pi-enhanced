@@ -9,6 +9,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { formatTurnSummary, type TurnSummary } from "../../ux/timer/index.js";
 import type { PipeTurnEntry } from "./pipe.js";
 import type { ToolCallRecord } from "./types.js";
@@ -60,6 +61,11 @@ export function buildSummary(entry: PipeTurnEntry): TurnSummary {
     calls: 1,
     tpsKind: avgTps !== undefined ? "gen" : undefined,
   };
+}
+
+function formatVisibleTurnSummary(entry: PipeTurnEntry): string {
+  if (!EnhancedSettingsStore.getInstance().get("timer.showSummary")) return "";
+  return formatTurnSummary(buildSummary(entry));
 }
 
 /** Body of a pipe-mode entry, shown expanded. */
@@ -176,7 +182,7 @@ export function registerPipeRenderer(pi: ExtensionAPI): void {
     if (isLive) return undefined;
 
     if (isLiveTextOnly) {
-      const summaryLine = formatTurnSummary(buildSummary(data));
+      const summaryLine = formatVisibleTurnSummary(data);
       if (!summaryLine && !data.error) return undefined;
       const container = new Container();
       if (summaryLine) {
@@ -225,7 +231,7 @@ export function registerPipeRenderer(pi: ExtensionAPI): void {
         container.addChild(new Spacer(1));
         container.addChild(new Markdown(data.text.trim(), 1, 0, getMarkdownTheme()));
       }
-      const summaryLine = formatTurnSummary(buildSummary(data));
+      const summaryLine = formatVisibleTurnSummary(data);
       if (summaryLine) {
         container.addChild(new Spacer(1));
         container.addChild(new Text(theme.fg("dim", summaryLine), 1, 0));
@@ -254,7 +260,7 @@ export function registerPipeRenderer(pi: ExtensionAPI): void {
     }
 
     // Same dim/faded styling as Pi's own settled-run turn summary.
-    const summaryLine = formatTurnSummary(buildSummary(data));
+    const summaryLine = formatVisibleTurnSummary(data);
     if (summaryLine) {
       // One blank above keeps the summary visually detached from the answer;
       // vertical padding is pinned to 0 so the entry does not end with a blank
