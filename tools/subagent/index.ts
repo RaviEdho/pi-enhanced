@@ -97,7 +97,7 @@ async function handleSubagentCommand(args: string, ctx: ExtensionCommandContext)
   jobManager.setUIContext(ctx.ui);
 
   // Background execution is determined by explicit flag or default setting;
-  // Antigravity 'request-review' policy forces foreground so interactive permission prompts can fire.
+  // Antigravity 'request-review'/'strict' policy forces foreground so interactive permission prompts can fire.
   const { forceForeground } = resolveAgySubagentExecution(selection.options.model);
   const defaultMode = EnhancedSettingsStore.getInstance().get("subagent.defaultMode");
   const isBackground = isForeground || forceForeground ? false : defaultMode === "background";

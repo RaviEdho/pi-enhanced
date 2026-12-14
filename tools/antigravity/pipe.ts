@@ -23,7 +23,7 @@ import {
   toAgentConfig,
   type AgyModelEntry,
 } from "./catalog.js";
-import { detectAgy } from "./detect.js";
+import { detectAgy, getConfiguredAgyToolPermission } from "./detect.js";
 import { PipeLoader } from "./loader.js";
 import {
   clearExternalTurnStats,
@@ -82,6 +82,7 @@ import { promptPlanApproval } from "../../ux/plan/gate.js";
 import { PlanModeManager } from "../../ux/plan/manager.js";
 import { MANUAL_CONTINUE_PROMPT } from "../../ux/continue/prompt.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
+import type { AntigravityToolPermission } from "../../ux/settings/types.js";
 import type { AgyDetection, AgyExecutionMode, AntigravityStep, PromptUsage, ToolCallRecord } from "./types.js";
 
 export const PIPE_ENTRY_TYPE = "antigravity-turn";
@@ -134,6 +135,8 @@ interface PipeState {
   conversation?: Conversation;
   /** Id of the model the live conversation was configured with. */
   conversationModelId?: string;
+  /** Tool permission preset the live `agy acp` process was spawned with. */
+  conversationToolPermission?: AntigravityToolPermission;
   /**
    * The Antigravity session the live conversation is attached to, or the one a
    * new conversation should resume. Kept here as well as in the transcript so a
@@ -234,6 +237,7 @@ function releaseConversation(): void {
   state.conversation = undefined;
   state.conversationModelId = undefined;
   state.conversationEffort = undefined;
+  state.conversationToolPermission = undefined;
   state.conversationResumed = false;
   state.conversationForkedFrom = undefined;
   current?.close();
@@ -318,9 +322,15 @@ async function ensureConversation(
   state.cwd = ctx.cwd;
 
   // Model, thinking level, and execution mode are independent axes. Reconfigure
-  // in place when only effort or plan/implement mode changed.
+  // in place when only effort or plan/implement mode changed (tool permission
+  // requires respawning `agy acp` with the matching `--cli_dir_name`).
   const mode = desiredAgyMode();
-  if (state.conversation && state.conversationModelId === entry.id) {
+  const toolPermission = getConfiguredAgyToolPermission();
+  if (
+    state.conversation &&
+    state.conversationModelId === entry.id &&
+    state.conversationToolPermission === toolPermission
+  ) {
     try {
       state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
       await state.conversation.configure({ ...toAgentConfig(entry, ctx.thinkingLevel), mode });
@@ -331,7 +341,7 @@ async function ensureConversation(
   }
 
   releaseConversation();
-  const config = { ...toAgentConfig(entry, ctx.thinkingLevel), mode };
+  const config = { ...toAgentConfig(entry, ctx.thinkingLevel), mode, toolPermission };
 
   // 1. Continue the session this Pi session already owns (or attached explicitly).
   const target = resumeTarget(ctx);
@@ -341,6 +351,7 @@ async function ensureConversation(
       state.conversation = outcome.conversation;
       state.conversationModelId = entry.id;
       state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
+      state.conversationToolPermission = toolPermission;
       state.conversationResumed = true;
       state.conversationForkedFrom = undefined;
       adoptConversation(pi, outcome.conversation, ctx);
@@ -368,6 +379,7 @@ async function ensureConversation(
       state.conversation = outcome.conversation;
       state.conversationModelId = entry.id;
       state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
+      state.conversationToolPermission = toolPermission;
       state.conversationResumed = false;
       state.conversationForkedFrom = source;
       adoptConversation(pi, outcome.conversation, ctx);
@@ -394,6 +406,7 @@ async function ensureConversation(
   state.conversation = conversation;
   state.conversationModelId = entry.id;
   state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
+  state.conversationToolPermission = toolPermission;
   state.conversationResumed = false;
   state.conversationForkedFrom = undefined;
   adoptConversation(pi, conversation, ctx);
@@ -1507,6 +1520,16 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     void state.conversation.configure({ mode: desiredAgyMode() }).catch(() => {
       // Next turn's ensureConversation retries and surfaces any mode error.
     });
+  });
+
+  EnhancedSettingsStore.getInstance().onChange((settings, changedKey) => {
+    if (changedKey && changedKey !== "antigravity.toolPermission") return;
+    state.detection = undefined;
+    if (!state.running && state.conversation && state.conversationToolPermission !== settings["antigravity.toolPermission"]) {
+      // Release the idle ACP process while keeping the session binding so the
+      // next turn seamlessly resumes with the new `--cli_dir_name` preset.
+      releaseConversation();
+    }
   });
 
   pi.on("input", async (event, ctx) => {

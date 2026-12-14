@@ -7,7 +7,7 @@
  */
 
 import { isGatewayChildProcess } from "./catalog.js";
-import { detectAgy, resolveAgyCommand } from "./detect.js";
+import { detectAgy, getConfiguredAgyToolPermission, resolveAgyCommand } from "./detect.js";
 import { runTaskAcp } from "./acp-session.js";
 import { runTaskHeadless } from "./headless.js";
 import type { AgyDetection, AntigravityTaskOptions, AntigravityTaskResult } from "./types.js";
@@ -32,10 +32,14 @@ export async function runAntigravityTask(options: AntigravityTaskOptions): Promi
   if (!detection.ok) {
     return { detection, error: detection.problems.join(" ") };
   }
+  const effectiveOptions: AntigravityTaskOptions = {
+    ...options,
+    toolPermission: options.toolPermission ?? getConfiguredAgyToolPermission(),
+  };
   try {
     const result = detection.supportsAcp
-      ? await runTaskAcp(options)
-      : await runTaskHeadless(options);
+      ? await runTaskAcp(effectiveOptions)
+      : await runTaskHeadless(effectiveOptions);
     return { result, detection };
   } catch (error) {
     return {

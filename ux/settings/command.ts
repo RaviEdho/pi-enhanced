@@ -25,6 +25,7 @@ import {
   isOrderSetting,
   isThinkingSetting,
   numericSettingHint,
+  parseAntigravityToolPermission,
   parseNumericSetting,
   parseOrderSetting,
   type EnhancedSettingKey,
@@ -234,6 +235,15 @@ export async function handleSettingsEnhancedCommand(
         }
       }
       store.set(key, isEnabling, { notifyIfUnchanged: changesTools });
+    } else if (key === "antigravity.toolPermission") {
+      const value = parts.length === 3 ? parseAntigravityToolPermission(rawValue) : undefined;
+      if (!value) {
+        const msg = `Invalid value for ${key}. Allowed: ${def.options.join(", ")}`;
+        if (ctx.hasUI) ctx.ui.notify(msg, "error");
+        else console.error(msg);
+        return;
+      }
+      store.set(key, value);
     } else if (def.options.includes(rawVal)) {
       store.set(key, rawVal as any);
     } else {

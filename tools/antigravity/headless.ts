@@ -9,7 +9,11 @@
  */
 
 import { spawn } from "node:child_process";
-import { resolveAgyCommand } from "./detect.js";
+import {
+  getConfiguredAgyToolPermission,
+  resolveAgyCommand,
+  supportsAgySettingsFlag,
+} from "./detect.js";
 import { normalizeToolOutput } from "./normalize.js";
 import type {
   AntigravityProgress,
@@ -60,6 +64,10 @@ export async function runTaskHeadless(options: AntigravityTaskOptions): Promise<
   if (options.model) args.push("--model", options.model);
   if (options.effort) args.push("--effort", options.effort);
   if (options.mode === "plan") args.push("--mode", "plan");
+  if (await supportsAgySettingsFlag(command)) {
+    const toolPermission = options.toolPermission ?? getConfiguredAgyToolPermission();
+    args.push("--settings", JSON.stringify({ toolPermission }));
+  }
 
   const progress: AntigravityProgress = { text: "", thought: "", tools: [] };
   const wallTimeoutMs =

@@ -8,22 +8,47 @@
  */
 
 import { spawn } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { EnhancedSettingsStore } from "../../ux/settings/store.js";
+import type { AntigravityToolPermission } from "../../ux/settings/types.js";
 import type { AgyAuthStatus, AgyDetection, AgyPolicy } from "./types.js";
 
 const DETECT_TIMEOUT_MS = 8000;
+const PI_CLI_DIR_PREFIX = "pi-enhanced-";
 
 /** Permissions presets that make `session/request_permission` a no-op. */
 const BYPASS_PERMISSIONS = new Set(["always-proceed"]);
 
+let cachedSupportsCliDirName: { command: string; supported: boolean } | undefined;
+let cachedSupportsSettingsFlag: { command: string; supported: boolean } | undefined;
+
+/** Read Pi's configured default Antigravity tool permission (`request-review`, `always-proceed`, or `strict`). */
+export function getConfiguredAgyToolPermission(): AntigravityToolPermission {
+  return EnhancedSettingsStore.getInstance().get("antigravity.toolPermission");
+}
+
 /**
- * Whether `agy` will prompt for tool permissions (`request-review` or unset
- * default) rather than bypassing them (`always-proceed`).
+ * Whether `agy` will prompt for tool permissions (`request-review`, `strict`,
+ * or unset default) rather than bypassing them (`always-proceed`).
  */
-export function agyRequiresPermissionReview(policy?: AgyPolicy): boolean {
-  return !BYPASS_PERMISSIONS.has(policy?.toolPermission ?? "");
+export function agyRequiresPermissionReview(policyOrPermission?: AgyPolicy | string): boolean {
+  const permission =
+    typeof policyOrPermission === "string"
+      ? policyOrPermission
+      : policyOrPermission?.toolPermission ?? "";
+  return !BYPASS_PERMISSIONS.has(permission);
 }
 
 function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean {
@@ -163,25 +188,127 @@ function runCapture(
   });
 }
 
-function getAgySettingsPath(): string {
-  return join(homedir(), ".gemini", "antigravity-cli", "settings.json");
+function getAgyAppDataDir(): string {
+  return join(homedir(), ".gemini", "antigravity-cli");
 }
 
-/** Read `agy`'s effective policy. Never modifies the file. */
-export function readAgyPolicy(): AgyPolicy | undefined {
+function getAgySettingsPath(): string {
+  return join(getAgyAppDataDir(), "settings.json");
+}
+
+function readRawAgySettings(): Record<string, unknown> | undefined {
   const path = getAgySettingsPath();
   if (!existsSync(path)) return undefined;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
-    return {
-      toolPermission: typeof parsed.toolPermission === "string" ? parsed.toolPermission : undefined,
-      agentMode: typeof parsed.agentMode === "string" ? parsed.agentMode : undefined,
-      allowNonWorkspaceAccess:
-        typeof parsed.allowNonWorkspaceAccess === "boolean" ? parsed.allowNonWorkspaceAccess : undefined,
-    };
+    const parsed = JSON.parse(readFileSync(path, "utf-8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return undefined;
   } catch {
     return undefined;
   }
+}
+
+/** Read `agy`'s effective global policy from `~/.gemini/antigravity-cli/settings.json`. Never modifies the file. */
+export function readAgyPolicy(): AgyPolicy | undefined {
+  const parsed = readRawAgySettings();
+  if (!parsed) return undefined;
+  return {
+    toolPermission: typeof parsed.toolPermission === "string" ? parsed.toolPermission : undefined,
+    agentMode: typeof parsed.agentMode === "string" ? parsed.agentMode : undefined,
+    allowNonWorkspaceAccess:
+      typeof parsed.allowNonWorkspaceAccess === "boolean" ? parsed.allowNonWorkspaceAccess : undefined,
+  };
+}
+
+/**
+ * Prepare a Pi-managed CLI settings subdirectory under `~/.gemini/antigravity-cli/`
+ * for `agy acp --cli_dir_name`.
+ *
+ * Mirrors the user's non-`toolPermission` keys from `~/.gemini/antigravity-cli/settings.json`
+ * (read-only) so allow/ask/deny rules, sandbox settings, and provider config stay intact,
+ * while enforcing Pi's configured `toolPermission` without modifying `agy`'s own settings file.
+ */
+export function prepareAgyCliDir(toolPermission: AntigravityToolPermission): string | undefined {
+  const cliDirName = `${PI_CLI_DIR_PREFIX}${toolPermission}`;
+  const cliDirPath = join(getAgyAppDataDir(), cliDirName);
+  const targetPath = join(cliDirPath, "settings.json");
+  const base = readRawAgySettings();
+  const merged: Record<string, unknown> = {
+    ...(base ?? {}),
+    toolPermission,
+  };
+  const serialized = `${JSON.stringify(merged, null, 2)}\n`;
+
+  try {
+    if (existsSync(targetPath)) {
+      try {
+        if (readFileSync(targetPath, "utf-8") === serialized) {
+          return cliDirName;
+        }
+      } catch {
+        // Rewrite if existing file cannot be read.
+      }
+    }
+    mkdirSync(cliDirPath, { recursive: true, mode: 0o700 });
+    const tmpPath = join(cliDirPath, `.settings.${process.pid}.${Date.now()}.tmp`);
+    try {
+      writeFileSync(tmpPath, serialized, { encoding: "utf-8", mode: 0o600 });
+      renameSync(tmpPath, targetPath);
+    } catch {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
+      writeFileSync(targetPath, serialized, { encoding: "utf-8", mode: 0o600 });
+    }
+    return cliDirName;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Return cached `--cli_dir_name` support from an earlier probe, if available. */
+export function getCachedAgySupportsCliDirName(command: string = resolveAgyCommand()): boolean | undefined {
+  return cachedSupportsCliDirName?.command === command ? cachedSupportsCliDirName.supported : undefined;
+}
+
+/** Check whether `agy acp` advertises `--cli_dir_name` (cached per resolved command). */
+export async function supportsAgyCliDirName(command: string = resolveAgyCommand()): Promise<boolean> {
+  if (cachedSupportsCliDirName?.command === command) {
+    return cachedSupportsCliDirName.supported;
+  }
+  const acpHelp = await runCapture(command, ["acp", "--help"]);
+  const helpText = `${acpHelp.stdout}\n${acpHelp.stderr}`;
+  const supported = acpHelp.code === 0 && helpText.includes("--cli_dir_name");
+  cachedSupportsCliDirName = { command, supported };
+  return supported;
+}
+
+/** Check whether `agy` advertises `--settings` for headless print mode (cached per resolved command). */
+export async function supportsAgySettingsFlag(command: string = resolveAgyCommand()): Promise<boolean> {
+  if (cachedSupportsSettingsFlag?.command === command) {
+    return cachedSupportsSettingsFlag.supported;
+  }
+  const help = await runCapture(command, ["--help"]);
+  const helpText = `${help.stdout}\n${help.stderr}`;
+  const supported = help.code === 0 && helpText.includes("--settings");
+  cachedSupportsSettingsFlag = { command, supported };
+  return supported;
+}
+
+/** Build `agy acp` spawn arguments honoring Pi's configured `toolPermission` when supported. */
+export async function resolveAcpArgsForToolPermission(
+  toolPermission: AntigravityToolPermission = getConfiguredAgyToolPermission(),
+  command: string = resolveAgyCommand()
+): Promise<string[]> {
+  if (!(await supportsAgyCliDirName(command))) {
+    return ["acp"];
+  }
+  const cliDirName = prepareAgyCliDir(toolPermission);
+  return cliDirName ? ["acp", "--cli_dir_name", cliDirName] : ["acp"];
 }
 
 /** Extract the version string from `agy --version` output. */
@@ -269,6 +396,8 @@ export async function detectAgy(): Promise<AgyDetection> {
 
   const helpText = `${acpHelp.stdout}\n${acpHelp.stderr}`;
   detection.supportsAcp = acpHelp.code === 0 && helpText.includes("Agent Client Protocol");
+  detection.supportsCliDirName = acpHelp.code === 0 && helpText.includes("--cli_dir_name");
+  cachedSupportsCliDirName = { command, supported: detection.supportsCliDirName };
   if (!detection.supportsAcp) {
     detection.warnings.push(
       "This Antigravity CLI does not advertise the ACP server; falling back to headless print mode."
@@ -283,14 +412,38 @@ export async function detectAgy(): Promise<AgyDetection> {
   }
 
   detection.policy = readAgyPolicy();
-  if (detection.policy) {
-    if (BYPASS_PERMISSIONS.has(detection.policy.toolPermission ?? "")) {
+  const configuredToolPermission = getConfiguredAgyToolPermission();
+  detection.configuredToolPermission = configuredToolPermission;
+  const globalToolPermission = detection.policy?.toolPermission ?? "request-review";
+  const effectiveToolPermission = detection.supportsCliDirName
+    ? configuredToolPermission
+    : globalToolPermission;
+  detection.effectiveToolPermission = effectiveToolPermission;
+
+  if (detection.supportsAcp && !detection.supportsCliDirName && configuredToolPermission !== globalToolPermission) {
+    detection.warnings.push(
+      `Installed agy does not support --cli_dir_name; Pi's antigravity.toolPermission ("${configuredToolPermission}") ` +
+        `cannot override ~/.gemini/antigravity-cli/settings.json ("${globalToolPermission}").`
+    );
+  }
+
+  if (BYPASS_PERMISSIONS.has(effectiveToolPermission)) {
+    if (detection.supportsCliDirName) {
       detection.warnings.push(
-        `agy toolPermission is "${detection.policy.toolPermission}": Antigravity will run tools without asking, ` +
-          "so no approval prompts will reach Pi. Set \"toolPermission\": \"request-review\" in " +
+        `Antigravity tool permission is "${effectiveToolPermission}": Antigravity will run tools without asking, ` +
+          'so no approval prompts will reach Pi. Set antigravity.toolPermission to "request-review" or "strict" ' +
+          "in /settings-enhanced (or /antigravity permission) to be asked."
+      );
+    } else {
+      detection.warnings.push(
+        `agy toolPermission is "${effectiveToolPermission}": Antigravity will run tools without asking, ` +
+          'so no approval prompts will reach Pi. Set "toolPermission": "request-review" in ' +
           "~/.gemini/antigravity-cli/settings.json to be asked."
       );
     }
+  }
+
+  if (detection.policy) {
     if (detection.policy.agentMode === "auto") {
       detection.warnings.push(
         'agy agentMode is "auto": workspace edits and sandboxed commands are auto-approved.'

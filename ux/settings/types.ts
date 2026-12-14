@@ -9,6 +9,22 @@ import {
 export type SubagentExecutionMode = "background" | "sync";
 export type ContextUsageFormat = "pi" | "pi-enhanced" | "off";
 export type QuotaBarMode = "remaining" | "used";
+export const ANTIGRAVITY_TOOL_PERMISSIONS = ["request-review", "always-proceed", "strict"] as const;
+export type AntigravityToolPermission = (typeof ANTIGRAVITY_TOOL_PERMISSIONS)[number];
+
+/**
+ * Parse an Antigravity tool permission value from config or CLI input.
+ * Accepts the canonical agy presets (`request-review`, `always-proceed`, `strict`)
+ * and normalizes the common `always-proceeds` spelling to `always-proceed`.
+ */
+export function parseAntigravityToolPermission(raw: unknown): AntigravityToolPermission | undefined {
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "always-proceeds") return "always-proceed";
+  return (ANTIGRAVITY_TOOL_PERMISSIONS as readonly string[]).includes(normalized)
+    ? (normalized as AntigravityToolPermission)
+    : undefined;
+}
 /**
  * Stored compaction threshold. `"default"` means Pi's native compaction
  * limit (its `compaction.reserveTokens` settings, or Pi's built-in
@@ -68,6 +84,8 @@ export interface EnhancedSettings {
   "git.thinkingLevel": SessionThinkingSetting;
   /** Auto-compaction threshold as a percent of the model's max context (30–95, 5% steps), or "default" for Pi's native limit. */
   "compaction.thresholdPercent": CompactionThreshold;
+  /** Default Antigravity (agy) tool permission preset when running through Pi. */
+  "antigravity.toolPermission": AntigravityToolPermission;
 
   /** Display live quota consumption and time progress bars in status footer. */
   "usage.showFooter": boolean;
@@ -322,6 +340,14 @@ export const SETTING_DEFINITIONS: { [K in EnhancedSettingKey]: SettingDefinition
     defaultValue: COMPACTION_THRESHOLD_DEFAULT_PERCENT,
     options: [],
   },
+  "antigravity.toolPermission": {
+    key: "antigravity.toolPermission",
+    label: "Antigravity Tool Permission",
+    category: "Agent Tools",
+    description: "Default Antigravity (agy) tool permission preset when running through Pi: request-review (ask before writes/commands/web/MCP), always-proceed (run without asking), or strict (ask before every tool, including reads)",
+    defaultValue: "request-review",
+    options: [...ANTIGRAVITY_TOOL_PERMISSIONS],
+  },
 
   // ── UX & Telemetry ──
   "usage.showFooter": {
@@ -426,6 +452,7 @@ export const DEFAULT_ENHANCED_SETTINGS: EnhancedSettings = {
   "git.commitModel": SETTING_DEFINITIONS["git.commitModel"].defaultValue,
   "git.thinkingLevel": SETTING_DEFINITIONS["git.thinkingLevel"].defaultValue,
   "compaction.thresholdPercent": SETTING_DEFINITIONS["compaction.thresholdPercent"].defaultValue,
+  "antigravity.toolPermission": SETTING_DEFINITIONS["antigravity.toolPermission"].defaultValue,
   "usage.showFooter": SETTING_DEFINITIONS["usage.showFooter"].defaultValue,
   "usage.quotaBarMode": SETTING_DEFINITIONS["usage.quotaBarMode"].defaultValue,
   "usage.contextFormat": SETTING_DEFINITIONS["usage.contextFormat"].defaultValue,

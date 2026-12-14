@@ -14,10 +14,10 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { AskUserResultDetails } from "../feedback/types.js";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
+import type { AntigravityToolPermission } from "../../ux/settings/types.js";
 import { AcpClient, AcpError, type AcpSpawnOptions } from "./acp-client.js";
 import { clampAgyContextUsage } from "./catalog.js";
-import { resolveAgyCommand } from "./detect.js";
+import { resolveAcpArgsForToolPermission, resolveAgyCommand } from "./detect.js";
 import { summarizeElicitationResponse } from "./elicitation.js";
 import { normalizeToolOutput } from "./normalize.js";
 import { parseSteps } from "./steps-widget.js";
@@ -42,6 +42,7 @@ export interface ConversationConfig {
   model?: string;
   effort?: string;
   mode?: AgyExecutionMode;
+  toolPermission?: AntigravityToolPermission;
 }
 
 const INITIALIZE_TIMEOUT_MS = 30_000;
@@ -508,9 +509,10 @@ async function withDiscardedUpdates<T>(client: AcpClient, fn: () => Promise<T>):
 
 async function initializeClient(
   timeoutMs = INITIALIZE_TIMEOUT_MS,
-  spawnOptions?: AcpSpawnOptions
+  spawnOptions?: AcpSpawnOptions,
+  acpArgs: string[] = ["acp"]
 ): Promise<AcpClient> {
-  const client = AcpClient.spawn(resolveAgyCommand(), ["acp"], spawnOptions);
+  const client = AcpClient.spawn(resolveAgyCommand(), acpArgs, spawnOptions);
   try {
     await client.request(
       "initialize",
@@ -1223,7 +1225,9 @@ export class Conversation {
 /** One-shot delegation over a private agent process. */
 export async function runTaskAcp(options: AntigravityTaskOptions): Promise<AntigravityTaskResult> {
   const startedAt = Date.now();
-  const client = AcpClient.spawn(resolveAgyCommand(), ["acp"], buildAcpSpawnOptions(options.cwd));
+  const command = resolveAgyCommand();
+  const acpArgs = await resolveAcpArgsForToolPermission(options.toolPermission, command);
+  const client = AcpClient.spawn(command, acpArgs, buildAcpSpawnOptions(options.cwd));
   const wallTimeoutMs =
     options.timeoutMs !== undefined && options.timeoutMs > 0
       ? Math.min(options.timeoutMs, MAX_TIMER_MS)
@@ -1311,7 +1315,8 @@ async function openAgent(
 ): Promise<Conversation | undefined> {
   let client: AcpClient | undefined;
   try {
-    client = await initializeClient(INITIALIZE_TIMEOUT_MS, buildAcpSpawnOptions(cwd));
+    const acpArgs = await resolveAcpArgsForToolPermission(config.toolPermission);
+    client = await initializeClient(INITIALIZE_TIMEOUT_MS, buildAcpSpawnOptions(cwd), acpArgs);
     return resumeId
       ? await Conversation.resume(client, resumeId, true, config, cwd)
       : await Conversation.start(client, cwd, true, config);
@@ -1330,11 +1335,13 @@ export async function openConversation(
 
 async function connectAndAttach(
   attach: (client: AcpClient) => Promise<Conversation>,
-  spawnOptions?: AcpSpawnOptions
+  spawnOptions?: AcpSpawnOptions,
+  toolPermission?: AntigravityToolPermission
 ): Promise<Conversation> {
   let client: AcpClient | undefined;
   try {
-    client = await initializeClient(INITIALIZE_TIMEOUT_MS, spawnOptions);
+    const acpArgs = await resolveAcpArgsForToolPermission(toolPermission);
+    client = await initializeClient(INITIALIZE_TIMEOUT_MS, spawnOptions, acpArgs);
     return await attach(client);
   } catch (error) {
     client?.close();
@@ -1356,7 +1363,8 @@ export async function resumeConversation(
 ): Promise<Conversation> {
   return connectAndAttach(
     (client) => Conversation.resume(client, sessionId, true, config, cwd),
-    buildAcpSpawnOptions(cwd)
+    buildAcpSpawnOptions(cwd),
+    config.toolPermission
   );
 }
 
@@ -1371,6 +1379,7 @@ export async function forkConversation(
 ): Promise<Conversation> {
   return connectAndAttach(
     (client) => Conversation.fork(client, sessionId, cwd, true, config),
-    buildAcpSpawnOptions(cwd)
+    buildAcpSpawnOptions(cwd),
+    config.toolPermission
   );
 }

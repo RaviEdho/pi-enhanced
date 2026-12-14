@@ -15,6 +15,11 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { PlanModeManager } from "../../ux/plan/manager.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import {
+  ANTIGRAVITY_TOOL_PERMISSIONS,
+  parseAntigravityToolPermission,
+  type AntigravityToolPermission,
+} from "../../ux/settings/types.js";
+import {
   registerModelCatalog,
   loadCachedModels,
   clearCachedModels,
@@ -238,14 +243,26 @@ function formatDetectionReport(
       }`
     );
   }
+  const effectivePermission =
+    detection.effectiveToolPermission ?? EnhancedSettingsStore.getInstance().get("antigravity.toolPermission");
+  const configuredPermission =
+    detection.configuredToolPermission ?? EnhancedSettingsStore.getInstance().get("antigravity.toolPermission");
+  lines.push(
+    `Tool permission: ${effectivePermission}` +
+      (detection.supportsCliDirName
+        ? " (Pi antigravity.toolPermission)"
+        : ` (agy settings.json; Pi setting: ${configuredPermission})`)
+  );
   if (detection.policy) {
     lines.push(
-      `Policy: toolPermission=${detection.policy.toolPermission ?? "(default)"}, ` +
-        `agentMode=${detection.policy.agentMode ?? "(default)"}, ` +
-        `allowNonWorkspaceAccess=${detection.policy.allowNonWorkspaceAccess ?? false}`
+      `agy Policy: agentMode=${detection.policy.agentMode ?? "(default)"}, ` +
+        `allowNonWorkspaceAccess=${detection.policy.allowNonWorkspaceAccess ?? false}` +
+        (detection.supportsCliDirName
+          ? ""
+          : `, toolPermission=${detection.policy.toolPermission ?? "(default)"}`)
     );
   } else {
-    lines.push("Policy: ~/.gemini/antigravity-cli/settings.json not found (agy defaults apply)");
+    lines.push("agy Policy: ~/.gemini/antigravity-cli/settings.json not found (agy defaults apply)");
   }
   lines.push(`Models: ${models.length > 0 ? `${models.length} selectable via /model` : "none discovered"}`);
   lines.push(`Pipe mode: ${isPipeArmed() ? "armed (Antigravity models selected)" : "off"}`);
@@ -273,6 +290,7 @@ const ANTIGRAVITY_SUBCOMMANDS = [
   { value: "login", label: "login", description: "Sign in via `agy login` and sync plugin (supports --no-browser)" },
   { value: "logout", label: "logout", description: "Sign out via `agy logout`, clear cached models, and remove plugin" },
   { value: "refresh", label: "refresh", description: "Re-discover Antigravity models" },
+  { value: "permission", label: "permission", description: "Configure default agy tool permission (request-review, always-proceed, strict)" },
   { value: "plugin", label: "plugin", description: "Manage global agy Compressor/Scout plugin" },
   { value: "compact", label: "compact", description: "Compact the active Antigravity session" },
   { value: "resume", label: "resume", description: "Attach pipe mode to an Antigravity session" },
@@ -333,6 +351,35 @@ function readPluginFeatures(store: EnhancedSettingsStore): AgyPluginFeatures {
     scoutInterceptShell: store.get("scout.interceptShell"),
     compressorEnabled: store.get("compressor.enabled"),
   };
+}
+
+const TOOL_PERMISSION_DESCRIPTIONS: Record<AntigravityToolPermission, string> = {
+  "request-review": "Ask before writes, commands, web, and MCP tools",
+  "always-proceed": "Run commands, web, and MCP tools without asking",
+  strict: "Ask before every tool action, including file reads",
+};
+
+async function selectToolPermission(
+  ctx: ExtensionCommandContext,
+  current: AntigravityToolPermission,
+  flow?: TuiFlowSession
+): Promise<AntigravityToolPermission | undefined> {
+  const labels = ANTIGRAVITY_TOOL_PERMISSIONS.map((value) => {
+    const suffix = value === current ? " (current)" : "";
+    return `${value} — ${TOOL_PERMISSION_DESCRIPTIONS[value]}${suffix}`;
+  });
+  const selected = flow
+    ? await flow.select("Antigravity Tool Permission", labels)
+    : await ctx.ui.select("Antigravity Tool Permission", labels);
+  if (!selected) return undefined;
+  const index = labels.indexOf(selected);
+  return ANTIGRAVITY_TOOL_PERMISSIONS[index];
+}
+
+function formatPermissionAppliedNote(): string {
+  if (isPipeRunning()) return " Applies after the current turn finishes.";
+  if (isPipeArmed()) return " Applies on the next turn.";
+  return "";
 }
 
 function handlePluginCommand(subcommand: string | undefined, ctx: ExtensionCommandContext): void {
@@ -586,7 +633,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
   pi.registerCommand("antigravity", {
     description:
-      "Open Antigravity dialog (or install & sign in when agy is missing); subcommands: status, setup, install, update, login, logout, refresh, plugin, compact, resume, fork, detach, sessions",
+      "Open Antigravity dialog (or install & sign in when agy is missing); subcommands: status, setup, install, update, login, logout, refresh, permission, plugin, compact, resume, fork, detach, sessions",
     getArgumentCompletions: (argumentPrefix: string) => {
       const trimmed = argumentPrefix.trimStart();
       if (!trimmed.includes(" ")) {
@@ -599,6 +646,16 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       if (sub === "login") {
         return "--no-browser".startsWith(last)
           ? [{ value: "login --no-browser", label: "--no-browser", description: "Print sign-in URL and paste code" }]
+          : null;
+      }
+      if (sub === "permission") {
+        const choices = ANTIGRAVITY_TOOL_PERMISSIONS.filter((item) => item.startsWith(last));
+        return choices.length > 0
+          ? choices.map((item) => ({
+              value: `permission ${item}`,
+              label: item,
+              description: TOOL_PERMISSION_DESCRIPTIONS[item],
+            }))
           : null;
       }
       if (sub === "plugin") {
@@ -754,6 +811,58 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         return;
       }
 
+      if (action === "permission") {
+        settingsStore.refresh();
+        const current = settingsStore.get("antigravity.toolPermission");
+        if (rest.length === 0) {
+          if (!ctx.hasUI) {
+            notify(
+              ctx,
+              `Antigravity tool permission: ${current} (allowed: ${ANTIGRAVITY_TOOL_PERMISSIONS.join(", ")})`,
+              "info"
+            );
+            return;
+          }
+          const chosen = await selectToolPermission(ctx, current);
+          if (!chosen) return;
+          if (chosen === current) {
+            notify(ctx, `Antigravity tool permission is already "${current}".`, "info");
+            return;
+          }
+          settingsStore.set("antigravity.toolPermission", chosen);
+          notify(
+            ctx,
+            `Antigravity tool permission set to "${chosen}".${formatPermissionAppliedNote()}`,
+            "info"
+          );
+          return;
+        }
+        if (rest.length > 1) {
+          notify(
+            ctx,
+            `Antigravity: Usage: /antigravity permission [${ANTIGRAVITY_TOOL_PERMISSIONS.join("|")}]`,
+            "warning"
+          );
+          return;
+        }
+        const parsed = parseAntigravityToolPermission(rest[0]);
+        if (!parsed) {
+          notify(
+            ctx,
+            `Antigravity: invalid tool permission "${rest[0]}". Allowed: ${ANTIGRAVITY_TOOL_PERMISSIONS.join(", ")}.`,
+            "warning"
+          );
+          return;
+        }
+        settingsStore.set("antigravity.toolPermission", parsed);
+        notify(
+          ctx,
+          `Antigravity tool permission set to "${parsed}".${formatPermissionAppliedNote()}`,
+          "info"
+        );
+        return;
+      }
+
       if (action === "plugin") {
         handlePluginCommand(rest[0], ctx);
         return;
@@ -904,6 +1013,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           }
 
           const pluginStatus = getAgyPluginStatus("global", ctx.cwd, readPluginFeatures(settingsStore));
+          const toolPermission = settingsStore.get("antigravity.toolPermission");
           const binding = activeBinding(ctx);
           const nextResume = pendingSessionResume();
           const nextFork = pendingSessionFork();
@@ -913,6 +1023,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
               detection,
               models: loadCachedModels() ?? [],
               pluginStatus,
+              toolPermission,
               pipeArmed: isPipeArmed(),
               planMode: PlanModeManager.getInstance().isEnabled(),
               boundSessionId: nextResume,
@@ -1013,6 +1124,21 @@ export function registerAntigravity(pi: ExtensionAPI): void {
                       level: "warning",
                     };
             }
+            continue;
+          }
+
+          if (actionChoice === "tool-permission") {
+            const current = settingsStore.get("antigravity.toolPermission");
+            const chosen = await selectToolPermission(ctx, current, flow);
+            if (!chosen || chosen === current) {
+              pendingDetection = detection;
+              continue;
+            }
+            settingsStore.set("antigravity.toolPermission", chosen);
+            notice = {
+              text: `Tool permission set to "${chosen}".${formatPermissionAppliedNote()}`,
+              level: chosen === "always-proceed" ? "warning" : "success",
+            };
             continue;
           }
 
@@ -1196,7 +1322,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       if (action !== "") {
         notify(
           ctx,
-          `Antigravity: unknown subcommand "${action}". Run /antigravity to open the dialog, or use: status, setup, install, update, login, logout, refresh, plugin, compact, resume, fork, detach, sessions.`,
+          `Antigravity: unknown subcommand "${action}". Run /antigravity to open the dialog, or use: status, setup, install, update, login, logout, refresh, permission, plugin, compact, resume, fork, detach, sessions.`,
           "warning"
         );
         return;

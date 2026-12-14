@@ -7,6 +7,7 @@ import {
   isModelSetting,
   isNumericSetting,
   isOrderSetting,
+  parseAntigravityToolPermission,
   parseNumericSetting,
   parseOrderSetting,
   type EnhancedSettingKey,
@@ -196,6 +197,9 @@ export class EnhancedSettingsStore {
             } else if (key === "compaction.thresholdPercent") {
               const percent = parseThresholdPercentValue(rawVal);
               if (percent !== undefined) target[key] = percent;
+            } else if (key === "antigravity.toolPermission") {
+              const permission = parseAntigravityToolPermission(rawVal);
+              if (permission !== undefined) target[key] = permission;
             } else if (def.options.includes(rawVal)) {
               target[key] = rawVal;
             }

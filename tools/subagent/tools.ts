@@ -53,7 +53,7 @@ export function createSubagentToolDefinition(): ToolDefinition<typeof SubagentPa
     name: "subagent",
     label: "subagent",
     description:
-      "Delegate a task to an isolated subagent with its own clean context window. Uses the configured subagent model (the parent session model by default) and thinking level (inherits the parent's effort by default). When configured with a google-antigravity/* model, delegates to Antigravity's own agent loop via 'agy'. Runs in the background by default (non-blocking, returns jobId) or synchronously (blocking with background: false; Antigravity 'request-review' policy always runs in foreground).",
+      "Delegate a task to an isolated subagent with its own clean context window. Uses the configured subagent model (the parent session model by default) and thinking level (inherits the parent's effort by default). When configured with a google-antigravity/* model, delegates to Antigravity's own agent loop via 'agy'. Runs in the background by default (non-blocking, returns jobId) or synchronously (blocking with background: false; Antigravity 'request-review'/'strict' policy always runs in foreground).",
     parameters: SubagentParametersSchema,
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       if (!isSubagentActive()) {
@@ -90,7 +90,7 @@ export function createSubagentToolDefinition(): ToolDefinition<typeof SubagentPa
       jobManager.setUIContext(ctx.ui);
 
       // Determine execution mode (defaults to configured subagent.defaultMode unless explicitly set;
-      // Antigravity 'request-review' policy forces foreground so interactive permission prompts can fire).
+      // Antigravity 'request-review'/'strict' policy forces foreground so interactive permission prompts can fire).
       const { forceForeground } = resolveAgySubagentExecution(selection.options.model);
       const configuredMode = EnhancedSettingsStore.getInstance().get("subagent.defaultMode");
       const isBackground = forceForeground

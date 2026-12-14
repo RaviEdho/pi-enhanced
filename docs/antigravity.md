@@ -5,7 +5,7 @@
 Status: **implemented.** The direct-API provider and Antigravity Grounding web search were deleted;
 `tools/antigravity/` now ships the compliant integration in two modes:
 
-- **Subagent delegation (`subagent` / `/subagent`)** — when `subagent.model` is set to a `google-antigravity/*` model (or inherits one from pipe mode), `subagent` delegates to Antigravity's own loop via `agy acp` (foreground when `toolPermission` is `request-review` or unset, background allowed under `always-proceed`).
+- **Subagent delegation (`subagent` / `/subagent`)** — when `subagent.model` is set to a `google-antigravity/*` model (or inherits one from pipe mode), `subagent` delegates to Antigravity's own loop via `agy acp` (foreground when `antigravity.toolPermission` is `request-review` or `strict`, background allowed under `always-proceed`).
 - **Pipe mode** — selecting a `google-antigravity/*` model makes Pi a thin UI over Antigravity's
   agent loop. The `input` hook consumes the turn (`action: "handled"`), so Pi's agent never starts
   and no Pi model is ever called; `agy` owns the loop and the result is rendered as a TUI-only
@@ -222,17 +222,23 @@ render the change natively in its approval prompt.
 > (`Edits: [{Target, Replacement}]` for multiple), which is what the header preview diffs against
 > the file on disk.
 
-**The catch, and it is the most important safety finding here:** whether the client is consulted at
-all is decided by the global `~/.gemini/antigravity-cli/settings.json` `toolPermission` preset. With
-the default `request-review`, `session/request_permission` fires. With `always-proceed` (which was
-set on this machine), **no permission request is ever sent** — a `rm -rf /tmp/<dir>` was executed and
-the directory deleted with zero client involvement. `agentMode: "auto"` and
-`allowNonWorkspaceAccess: true` compound this.
+**The catch, and how Pi configures it safely:** whether the client is consulted at all is decided by
+`agy`'s active `toolPermission` preset (`request-review`, `always-proceed`, or `strict`). With
+`request-review` (default), `session/request_permission` fires for writes, commands, web, and MCP
+tools; with `strict`, it fires for every tool including file reads; with `always-proceed`, **no
+permission request is sent** unless an ask/deny rule matches.
 
-`agy acp` exposes no `--settings` flag, so Pi cannot override the preset per session. The wrapper must
-therefore **read and report** the effective `toolPermission` / `agentMode` / `allowNonWorkspaceAccess`
-values and warn when they make the approval gate a fiction. Do not present a Pi approval prompt that
-`agy` will never ask for.
+Although `agy acp` exposes no `--settings` flag, it **does** expose `--cli_dir_name <subdir>`, which
+loads CLI `settings.json` and logs from `~/.gemini/antigravity-cli/<subdir>/` while keeping
+authentication, sessions, `brain/`, and plugins shared with `~/.gemini/antigravity-cli/`. Pi
+therefore never modifies `~/.gemini/antigravity-cli/settings.json`; instead, it exposes
+`antigravity.toolPermission` in `/settings-enhanced` and `/antigravity permission` (defaulting to
+`request-review`, also allowing `always-proceed` and `strict`), mirrors the user's non-`toolPermission`
+settings read-only into `~/.gemini/antigravity-cli/pi-enhanced-<preset>/settings.json` with the
+chosen `toolPermission`, and passes `--cli_dir_name pi-enhanced-<preset>` to `agy acp` (or
+`--settings '{"toolPermission":"..."}'` to headless `agy -p`). On older `agy` builds lacking
+`--cli_dir_name`, Pi falls back to `~/.gemini/antigravity-cli/settings.json` and warns whenever the
+effective policy bypasses approval prompts or differs from Pi's setting.
 
 ### Plan mode gates writes
 
@@ -519,6 +525,7 @@ User-initiated lifecycle commands (`tools/antigravity/lifecycle.ts`, `tools/anti
 - `/antigravity update` — closes any idle ACP process, runs `agy update` inside an in-Pi progress dialog, and refreshes models.
 - `/antigravity login [--no-browser]` — runs `agy login` (offering `--no-browser` automatically in SSH/headless environments) inside an in-Pi login dialog with a clickable/copyable URL, live browser waiting spinner, and native `Input` for pasting an authorization code or callback URL when in `--no-browser` or headless fallback mode, then verifies via `agy login --status`, syncs the global Compressor/Scout plugin, and refreshes models.
 - `/antigravity logout` — confirms, runs `agy logout`, clears the local virtual model cache, unregisters `google-antigravity/*` models, and removes the global Compressor/Scout plugin.
+- `/antigravity permission [request-review|always-proceed|strict]` — configure Pi's default `antigravity.toolPermission` preset (also selectable from the `/antigravity` dialog and `/settings-enhanced`).
 - `/login` (Account providers) / `/login google-antigravity` — via `tools/antigravity/login-hook.ts`, lists **Google Antigravity** under account providers (showing `✓ agy CLI` when signed in or `• not configured` otherwise) and runs the same install + sign-in flow (`setupAgyCli` when `agy` is missing, `loginAgyCli` when installed), automatically syncing the global Compressor/Scout plugin without persisting any credentials to `auth.json` or `accounts.json`.
 - `/logout` — via `tools/antigravity/login-hook.ts`, lists **Google Antigravity** whenever `agy` is signed in; selecting it closes any idle ACP process, runs `agy logout`, clears the local virtual model cache, unregisters `google-antigravity/*` models, and removes the global Compressor/Scout plugin without touching `auth.json` or `accounts.json`.
 
@@ -628,17 +635,16 @@ matching catalog entry omit the dollar estimate; no per-token price is ever inve
 | Pi state | Behaviour |
 |---|---|
 | Plan mode | `session/set_mode` → `plan`. Verified to block writes and require plan approval. |
-| Approval gate | `session/request_permission` → height-bounded scrollable `DialogFrame` (`ScrollableChoiceDialog` via `ctx.ui.custom` in TUI, `ctx.ui.confirm` fallback), with pinned `Yes`/`No` actions and `toolCall.content` diff rendered in content colour. `deny` verified honored. **Only fires when `toolPermission` is not `always-proceed`.** |
+| Approval gate | `session/request_permission` → height-bounded scrollable `DialogFrame` (`ScrollableChoiceDialog` via `ctx.ui.custom` in TUI, `ctx.ui.confirm` fallback), with pinned `Yes`/`No` actions and `toolCall.content` diff rendered in content colour. `deny` verified honored. Driven by Pi's `antigravity.toolPermission` (`request-review` default, `always-proceed`, or `strict`) via `agy acp --cli_dir_name pi-enhanced-<preset>` (or `--settings` in headless fallback). **Only fires when effective `toolPermission` is not `always-proceed`.** |
 | Sandbox | `agy acp --sandbox` as an explicit opt-in setting. |
 | Non-interactive | Deny by default; no implicit allow rule injection. |
 
-**Pre-flight requirement:** read `~/.gemini/antigravity-cli/settings.json` and surface
-`toolPermission`, `agentMode`, and `allowNonWorkspaceAccess` in `/antigravity` status. If
-`toolPermission` is `always-proceed`, report plainly there that Antigravity tasks run without
-per-action approval and that Pi cannot intercept them. Never display a gate that `agy` will bypass.
-
-Pi must not write to that settings file. It belongs to `agy`, and `agy acp` gives us no per-session
-override.
+**Pre-flight requirement:** surface Pi's effective `toolPermission` alongside `agentMode` and
+`allowNonWorkspaceAccess` read from `~/.gemini/antigravity-cli/settings.json` in `/antigravity`
+status. If effective `toolPermission` is `always-proceed`, warn plainly that Antigravity tasks run
+without per-action approval prompts. Pi never modifies `~/.gemini/antigravity-cli/settings.json`;
+it only mirrors non-`toolPermission` keys read-only into its own `--cli_dir_name` profile directory
+(`~/.gemini/antigravity-cli/pi-enhanced-<preset>/settings.json`).
 
 ### `run_command` PreToolUse hook (`agy-hook.ts`)
 

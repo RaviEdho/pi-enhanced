@@ -4,15 +4,22 @@ import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { MODEL_SETTING_SESSION_VALUE } from "../../ux/settings/types.js";
 import { resolveSessionThinkingLevel } from "../../ux/thinking-levels.js";
 import { isAgyModel, isAgyModelRef, isGatewayChildProcess } from "../antigravity/catalog.js";
-import { agyRequiresPermissionReview, readAgyPolicy } from "../antigravity/detect.js";
+import {
+  agyRequiresPermissionReview,
+  getCachedAgySupportsCliDirName,
+  getConfiguredAgyToolPermission,
+  readAgyPolicy,
+} from "../antigravity/detect.js";
 import type { SubagentRunOptions } from "./types.js";
 
 type ModelOptions = Pick<SubagentRunOptions, "model" | "thinkingLevel" | "modelRuntime">;
 
 /**
  * Resolve Antigravity execution policy for a subagent run.
- * When `agy` uses `request-review` (explicitly or by default), subagents are
- * forced into foreground mode so interactive permission prompts can reach Pi.
+ * When `agy` uses `request-review` or `strict` (configured via Pi's
+ * `antigravity.toolPermission` setting, defaulting to `request-review`),
+ * subagents are forced into foreground mode so interactive permission prompts
+ * can reach Pi.
  */
 export function resolveAgySubagentExecution(
   model: SubagentRunOptions["model"]
@@ -20,8 +27,11 @@ export function resolveAgySubagentExecution(
   if (!isAgyModel(model)) {
     return { isAgy: false, forceForeground: false };
   }
-  const policy = readAgyPolicy();
-  const forceForeground = agyRequiresPermissionReview(policy);
+  const effectivePermission =
+    getCachedAgySupportsCliDirName() === false
+      ? readAgyPolicy()
+      : getConfiguredAgyToolPermission();
+  const forceForeground = agyRequiresPermissionReview(effectivePermission);
   return { isAgy: true, forceForeground };
 }
 

@@ -10,6 +10,7 @@ import {
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { DialogFrame } from "../../ux/dialog.js";
+import type { AntigravityToolPermission } from "../../ux/settings/types.js";
 import { AGY_PROVIDER_ID, type AgyModelEntry } from "./catalog.js";
 import type { TuiFlowSession } from "./lifecycle.js";
 import type { PluginStatus } from "./plugin-sync.js";
@@ -18,6 +19,7 @@ import type { AgyDetection } from "./types.js";
 export type AntigravityDialogAction =
   | "login"
   | "refresh"
+  | "tool-permission"
   | "resume"
   | "fork"
   | "detach"
@@ -42,6 +44,7 @@ export interface AntigravityDialogState {
   detection: AgyDetection;
   models: AgyModelEntry[];
   pluginStatus: PluginStatus;
+  toolPermission: AntigravityToolPermission;
   pipeArmed: boolean;
   planMode: boolean;
   boundSessionId?: string;
@@ -97,6 +100,12 @@ export function buildAntigravityDialogActions(state: AntigravityDialogState): An
       description: "Compact the active Antigravity session",
     });
   }
+
+  actions.push({
+    value: "tool-permission",
+    label: "Tool permission",
+    description: `Current: ${state.toolPermission}`,
+  });
 
   if (state.pluginStatus.synced) {
     actions.push({
@@ -170,6 +179,7 @@ function formatPlainSummary(state: AntigravityDialogState): string {
   lines.push(`Models: ${models.length > 0 ? `${models.length} selectable via /model` : "none discovered"}`);
   lines.push(`Pipe mode: ${pipeArmed ? "armed (Antigravity model selected)" : "off"}`);
   lines.push(`Execution mode: ${planMode ? "plan (ACP modeId: plan)" : "implement"}`);
+  lines.push(`Tool permission: ${detection.effectiveToolPermission ?? state.toolPermission}`);
   lines.push(
     `Plugin: ${
       pluginStatus.synced
@@ -301,16 +311,30 @@ export class AntigravityDialog implements Component {
     const execLabel = this.theme.fg("muted", planMode ? "plan (ACP)" : "implement");
     pushStyledField("Mode", `${pipeLabel}${this.theme.fg("dim", " · ")}${execLabel}`);
 
+    const effectivePermission = detection.effectiveToolPermission ?? this.state.toolPermission;
+    const permissionSummary =
+      effectivePermission === "always-proceed"
+        ? "always-proceed (no approval prompts)"
+        : effectivePermission === "strict"
+          ? "strict (ask before every tool)"
+          : `${effectivePermission} (ask before writes/commands)`;
+    pushField(
+      "Permissions",
+      permissionSummary,
+      effectivePermission === "always-proceed" ? "warning" : "text"
+    );
+
     if (detection.policy) {
-      pushField(
-        "Policy",
-        `permission=${detection.policy.toolPermission ?? "default"}, ` +
-          `mode=${detection.policy.agentMode ?? "default"}, ` +
-          `non-workspace=${detection.policy.allowNonWorkspaceAccess ? "on" : "off"}`,
-        "muted"
-      );
+      const policyParts = [
+        `mode=${detection.policy.agentMode ?? "default"}`,
+        `non-workspace=${detection.policy.allowNonWorkspaceAccess ? "on" : "off"}`,
+      ];
+      if (!detection.supportsCliDirName && detection.policy.toolPermission) {
+        policyParts.unshift(`permission=${detection.policy.toolPermission}`);
+      }
+      pushField("agy Policy", policyParts.join(", "), "muted");
     } else {
-      pushField("Policy", "agy defaults (no settings.json)", "muted");
+      pushField("agy Policy", "agy defaults (no settings.json)", "muted");
     }
 
     const pluginPath = formatCompactPath(pluginStatus.targetDir);

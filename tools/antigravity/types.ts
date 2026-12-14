@@ -7,6 +7,7 @@
  */
 
 import type { AskUserResultDetails } from "../feedback/types.js";
+import type { AntigravityToolPermission } from "../../ux/settings/types.js";
 
 /** A single JSON-RPC envelope on the stdio transport. */
 export interface JsonRpcMessage {
@@ -244,8 +245,14 @@ export interface AgyDetection {
   version?: string;
   acpVersion?: string;
   supportsAcp: boolean;
+  /** Whether `agy acp` advertises `--cli_dir_name` for per-profile `settings.json` overrides. */
+  supportsCliDirName?: boolean;
   auth?: AgyAuthStatus;
   policy?: AgyPolicy;
+  /** Pi's configured default tool permission (`antigravity.toolPermission`). */
+  configuredToolPermission?: AntigravityToolPermission;
+  /** Effective tool permission applied when Pi runs `agy`. */
+  effectiveToolPermission?: string;
   /** Human-readable reasons the integration cannot run, if any. */
   problems: string[];
   /** Non-fatal warnings (e.g. a policy that defeats the approval gate). */
@@ -261,6 +268,8 @@ export interface AntigravityTaskOptions {
   model?: string;
   effort?: AntigravityEffort;
   mode?: AgyExecutionMode;
+  /** Tool permission preset enforced for this run (defaults to Pi's `antigravity.toolPermission` setting). */
+  toolPermission?: AntigravityToolPermission;
   /** Hard wall-clock limit for the whole task. 0 disables. */
   timeoutMs?: number;
   /** Called for streamed progress. */
