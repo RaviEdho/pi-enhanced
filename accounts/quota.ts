@@ -30,6 +30,7 @@ export class QuotaManager {
   private static instance?: QuotaManager;
   private cache: Map<string, CachedQuotaEntry> = new Map();
   private inFlightFetches: Map<string, Promise<ProviderUsageReport | null>> = new Map();
+  private generations: Map<string, number> = new Map();
   private updateListeners: Set<() => void> = new Set();
   private cachePath: string;
 
@@ -110,6 +111,16 @@ export class QuotaManager {
     return this.inFlightFetches.get(accountId);
   }
 
+  private notifyUpdateListeners(): void {
+    for (const listener of this.updateListeners) {
+      try {
+        listener();
+      } catch {
+        // Ignore listener error
+      }
+    }
+  }
+
   /**
    * Stores a freshly fetched usage report in memory and disk cache.
    */
@@ -133,13 +144,22 @@ export class QuotaManager {
       }
     }
 
-    for (const listener of this.updateListeners) {
-      try {
-        listener();
-      } catch {
-        // Ignore listener error
-      }
+    this.notifyUpdateListeners();
+  }
+
+  /**
+   * Removes any cached quota report (in memory and on disk) and invalidates
+   * any in-flight fetch for the given key.
+   */
+  public clearReport(key: string): boolean {
+    this.generations.set(key, (this.generations.get(key) ?? 0) + 1);
+    this.inFlightFetches.delete(key);
+    const deleted = this.cache.delete(key);
+    if (deleted) {
+      this.saveDiskCache();
+      this.notifyUpdateListeners();
     }
+    return deleted;
   }
 
   /**
@@ -171,9 +191,14 @@ export class QuotaManager {
       const report = await existing;
       if (report) return report;
     }
-    const promise = (async () => {
+    const generation = this.generations.get(key) ?? 0;
+    let promise!: Promise<ProviderUsageReport>;
+    promise = (async () => {
       try {
         const report = await fetchReport();
+        if ((this.generations.get(key) ?? 0) !== generation) {
+          return report;
+        }
         if (!report.error) {
           this.setReport(key, report);
           return report;
@@ -181,7 +206,9 @@ export class QuotaManager {
         const stale = this.cache.get(key);
         return stale ? { ...stale.report, error: report.error, staleAt: new Date(stale.fetchedAt).toISOString() } : report;
       } finally {
-        this.inFlightFetches.delete(key);
+        if (this.inFlightFetches.get(key) === promise) {
+          this.inFlightFetches.delete(key);
+        }
       }
     })();
     this.inFlightFetches.set(key, promise);

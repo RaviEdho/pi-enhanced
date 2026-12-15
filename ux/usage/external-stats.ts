@@ -12,6 +12,7 @@
  */
 
 export const EXTERNAL_TURN_SETTLED = "pi-enhanced:external-turn-settled";
+export const EXTERNAL_AUTH_CHANGED = "pi-enhanced:external-auth-changed";
 
 export interface ExternalContextUsage {
   used: number;
@@ -127,6 +128,15 @@ export function setExternalProviderTier(provider: string, tier: string | undefin
 /** Return the provider-reported plan/tier identifier for this session, if known. */
 export function getExternalProviderTier(provider: string | undefined): string | undefined {
   return provider ? store.get(provider)?.tier : undefined;
+}
+
+/** Clear the cached provider-reported plan/tier identifier (e.g. on logout or account switch). */
+export function clearExternalProviderTier(provider: string | undefined): void {
+  if (!provider) return;
+  const current = store.get(provider);
+  if (current) {
+    current.tier = undefined;
+  }
 }
 
 /** Update only the live context gauge for an in-flight turn without counting a completed turn yet. */

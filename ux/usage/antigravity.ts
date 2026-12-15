@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
+import { QuotaManager } from "../../accounts/quota.js";
 import { isProviderNetworkEnabled } from "../../providers/network.js";
 import { resolveAgyCommand } from "../../tools/antigravity/detect.js";
+import { clearExternalProviderTier } from "./external-stats.js";
 import type { ProviderUsageReport, QuotaBucket, QuotaGroup } from "./types.js";
 import { normalizeWindowToken, QUOTA_WINDOW, quotaWindowLabel, quotaWindowSeconds } from "./windows.js";
 
@@ -40,15 +42,41 @@ interface RawAgyUsageEnvelope {
 }
 
 let lastFailure: ProviderUsageReport | undefined;
+let failureGeneration = 0;
 
 /** Latest transient Antigravity usage error, kept in memory so the footer does not spin forever. */
 export function getAntigravityUsageFailure(): ProviderUsageReport | undefined {
   return lastFailure;
 }
 
-/** Clear cached transient failure state (primarily for tests/shutdown). */
+/** Clear cached transient failure state (primarily for tests/shutdown/login). */
 export function clearAntigravityUsageFailure(): void {
+  failureGeneration += 1;
   lastFailure = undefined;
+}
+
+/** Record an explicit signed-out state so the footer stops showing stale usage or loading dots after logout. */
+export function markAntigravityUsageSignedOut(): void {
+  failureGeneration += 1;
+  lastFailure = {
+    providerId: AGY_USAGE_PROVIDER_ID,
+    providerName: AGY_USAGE_PROVIDER_NAME,
+    accountEmail: AGY_USAGE_IDENTITY,
+    fetchedAt: Date.now(),
+    groups: [],
+    error: "Antigravity CLI is not signed in (run `agy` to authenticate).",
+  };
+}
+
+/** Drop cached Antigravity quota report, tier, and transient failure state on auth changes. */
+export function clearAntigravityUsageState(options?: { signedOut?: boolean }): void {
+  QuotaManager.getInstance().clearReport(AGY_QUOTA_CACHE_KEY);
+  clearExternalProviderTier(AGY_USAGE_PROVIDER_ID);
+  if (options?.signedOut) {
+    markAntigravityUsageSignedOut();
+  } else {
+    clearAntigravityUsageFailure();
+  }
 }
 
 function asNonEmptyString(value: unknown): string | undefined {
@@ -324,6 +352,7 @@ export function isAntigravityUnconfiguredError(error: string | undefined): boole
  * falling back to `agy -p "/usage" --output-format json` on older CLI builds.
  */
 export async function fetchAntigravityUsage(signal?: AbortSignal): Promise<ProviderUsageReport> {
+  const generation = failureGeneration;
   const base: ProviderUsageReport = {
     providerId: AGY_USAGE_PROVIDER_ID,
     providerName: AGY_USAGE_PROVIDER_NAME,
@@ -334,7 +363,7 @@ export async function fetchAntigravityUsage(signal?: AbortSignal): Promise<Provi
 
   const fail = (error: string): ProviderUsageReport => {
     const report = { ...base, fetchedAt: Date.now(), error };
-    if (!signal?.aborted) lastFailure = report;
+    if (!signal?.aborted && generation === failureGeneration) lastFailure = report;
     return report;
   };
 
@@ -362,13 +391,28 @@ export async function fetchAntigravityUsage(signal?: AbortSignal): Promise<Provi
   if (parsed) {
     const report = parseAntigravityUsagePayload(parsed);
     if (!report.error) {
-      lastFailure = undefined;
+      if (generation === failureGeneration) lastFailure = undefined;
       return report;
     }
-    if (!signal?.aborted) lastFailure = report;
+    if (!signal?.aborted && generation === failureGeneration) lastFailure = report;
     return report;
   }
 
   // Classify stderr in memory without exposing raw stderr (can contain paths/identity).
   return fail(sanitizeErrorMessage(result.stderr || result.stdout));
+}
+
+/** Force an immediate Antigravity quota fetch into QuotaManager (bypassing cache TTL). */
+export async function refreshAntigravityUsageNow(signal?: AbortSignal): Promise<ProviderUsageReport | undefined> {
+  if (!isProviderNetworkEnabled()) {
+    clearAntigravityUsageFailure();
+    return undefined;
+  }
+  const timeoutSignal = AbortSignal.timeout(AGY_USAGE_TIMEOUT_MS);
+  const combinedSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+  return QuotaManager.getInstance().refreshReport(
+    AGY_QUOTA_CACHE_KEY,
+    () => fetchAntigravityUsage(combinedSignal),
+    0,
+  );
 }

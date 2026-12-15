@@ -31,6 +31,7 @@ import { formatGitStatus, GitStatusMonitor, type GitStatus } from "./git-status.
 import { balanceDisplayValue, bucketDisplayFraction, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.js";
 import type { ProviderUsageReport, QuotaBucket } from "./types.js";
 import {
+  EXTERNAL_AUTH_CHANGED,
   EXTERNAL_TURN_SETTLED,
   getExternalTurnStats,
   getTotalExternalTurnStats,
@@ -648,6 +649,7 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
   let unsubscribeMode: (() => void) | undefined;
   let unsubscribeGitCommand: (() => void) | undefined;
   let unsubscribeExternalTurn: (() => void) | undefined;
+  let unsubscribeExternalAuth: (() => void) | undefined;
 
   function unbindListeners(): void {
     unsubscribeQuota?.();
@@ -660,6 +662,8 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
     unsubscribeGitCommand = undefined;
     unsubscribeExternalTurn?.();
     unsubscribeExternalTurn = undefined;
+    unsubscribeExternalAuth?.();
+    unsubscribeExternalAuth = undefined;
   }
 
   function bindListeners(): void {
@@ -696,6 +700,12 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
       gitMonitor?.scheduleRefresh();
       statsCache.invalidate();
       if (currentCtx) refreshQuota(currentCtx, refreshSessionAccountQuota(currentCtx, 0));
+    });
+
+    unsubscribeExternalAuth = pi.events.on(EXTERNAL_AUTH_CHANGED, () => {
+      if (EnhancedSettingsStore.getInstance().get("usage.showFooter")) {
+        activeTui?.requestRender();
+      }
     });
   }
 

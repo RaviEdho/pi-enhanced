@@ -20,10 +20,14 @@ import {
   type AntigravityToolPermission,
 } from "../../ux/settings/types.js";
 import {
+  clearAntigravityUsageState,
+  refreshAntigravityUsageNow,
+} from "../../ux/usage/antigravity.js";
+import { EXTERNAL_AUTH_CHANGED } from "../../ux/usage/external-stats.js";
+import {
   registerModelCatalog,
   loadCachedModels,
   clearCachedModels,
-  refreshModels,
   discoverAndCacheModels,
   catalogsEqual,
   isGatewayChildProcess,
@@ -77,6 +81,26 @@ import {
 } from "./session-bindings.js";
 import type { AgyModelEntry } from "./catalog.js";
 import type { AgyDetection } from "./types.js";
+
+const LOGIN_USAGE_WAIT_MS = 5_000;
+
+function waitAtMost(promise: Promise<unknown>, ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    timer.unref?.();
+    signal?.addEventListener("abort", done, { once: true });
+    void promise.then(done, done);
+  });
+}
 
 function notify(ctx: ExtensionContext, message: string, type: "info" | "warning" | "error" = "info"): void {
   if (ctx.hasUI) ctx.ui.notify(message, type);
@@ -495,13 +519,36 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     }
   };
 
+  const triggerUsageRefresh = (signal?: AbortSignal): Promise<void> => {
+    clearAntigravityUsageState();
+    pi.events.emit(EXTERNAL_AUTH_CHANGED, { provider: AGY_PROVIDER_ID, signedIn: true });
+    return refreshAntigravityUsageNow(signal)
+      .catch(() => undefined)
+      .finally(() => {
+        pi.events.emit(EXTERNAL_AUTH_CHANGED, { provider: AGY_PROVIDER_ID, signedIn: true });
+      })
+      .then(() => undefined);
+  };
+
+  const syncModelsAndUsage = async (
+    cwd: string,
+    signal?: AbortSignal
+  ): Promise<AgyModelEntry[]> => {
+    const usageRefresh = triggerUsageRefresh(signal);
+    const [models] = await Promise.all([
+      syncDiscoveredModels(cwd, signal),
+      waitAtMost(usageRefresh, LOGIN_USAGE_WAIT_MS, signal),
+    ]);
+    return models;
+  };
+
   const completeAfterLogin = async (
     cwd: string,
     signal?: AbortSignal
   ): Promise<{ models: AgyModelEntry[]; pluginSynced: boolean }> => {
     loginHook.setSignedIn(true);
     const pluginSynced = syncPluginAfterLogin();
-    const models = await syncDiscoveredModels(cwd, signal);
+    const models = await syncModelsAndUsage(cwd, signal);
     return { models, pluginSynced };
   };
 
@@ -521,6 +568,8 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     clearCachedModels();
     registered = registerModelCatalog(pi, [], registered);
     const pluginRemoved = removePluginAfterLogout();
+    clearAntigravityUsageState({ signedOut: true });
+    pi.events.emit(EXTERNAL_AUTH_CHANGED, { provider: AGY_PROVIDER_ID, signedIn: false });
     return { pluginRemoved };
   };
 
@@ -724,7 +773,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             if (detected.auth?.supported && detected.auth.signedIn) {
               syncPluginAfterLogin();
             }
-            await syncDiscoveredModels(ctx.cwd);
+            await syncModelsAndUsage(ctx.cwd);
           }
         }
         notify(ctx, result.message, result.level ?? (result.ok ? "info" : "warning"));
@@ -869,8 +918,14 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       }
 
       if (action === "refresh") {
-        const models = await refreshModels(ctx.cwd);
+        const discovered = await discoverAndCacheModels(ctx.cwd);
+        const models = discovered ?? loadCachedModels() ?? [];
         registered = registerModelCatalog(pi, models, registered);
+        if (discovered && discovered.length > 0) {
+          lastDiscoveredAt = Date.now();
+          loginHook.setSignedIn(true);
+          void triggerUsageRefresh();
+        }
         const message =
           models.length > 0
             ? `Antigravity: ${models.length} models refreshed. Pick one in /model to route chat through Antigravity.`
@@ -1106,6 +1161,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
               lastDiscoveredAt = Date.now();
               registered = registerModelCatalog(pi, discovered, registered);
               loginHook.setSignedIn(true);
+              void triggerUsageRefresh();
               notice = {
                 text: `${discovered.length} models refreshed — pick one in /model to route chat through Antigravity.`,
                 level: "success",
