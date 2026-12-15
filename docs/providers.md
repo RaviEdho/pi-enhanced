@@ -94,7 +94,7 @@ pi --model kenari/claude-haiku-5-5 -p "Summarize git status"
 - Direct connection to Command Code's Provider API (`https://api.commandcode.ai/provider/v1`) with access to 80+ open & closed frontier models.
 - Dual authentication: Native Pi login supports account OAuth and interactive API-key sign-in; `COMMANDCODE_API_KEY` is also supported.
 - Dynamic live model discovery (`/provider/v1/models`) with dual-protocol routing (Anthropic Messages API for Claude Sonnet/Opus/Haiku, and OpenAI Completions API for DeepSeek V4/4.1, Gemini, GPT-6/5, Qwen, Kimi, GLM, MiniMax, etc.).
-- Subscription plan gating (Go, GOAT, Pro, Max) and automatic credit bypass rules when on-demand credits exist. Go and free/no-subscription accounts route through Command Code's internal CLI gateway (`/alpha/generate`); free accounts are limited to the zero-cost catalog models and need at least $1 of credits to start a session.
+- Subscription plan gating (GOAT, Pro, Max) and automatic credit bypass rules when on-demand credits exist. The internal CLI gateway (`/alpha/generate`) has been retired because Go subscriptions are blocked for third-party use; Go accounts without on-demand credits have no Provider API access.
 - Multi-account pooling with transparent 429 rate limit failover.
 - Live quota, monthly pool, and 5-hour/weekly burst window tracking via `/usage` and interactive footer status bar.
 

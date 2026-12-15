@@ -10,15 +10,14 @@ import type {
 } from "./types.js";
 
 // Manual snapshots of the "Models included" tables:
-// https://commandcode.ai/docs/plans/go
 // https://commandcode.ai/docs/plans/goat
 // https://commandcode.ai/docs/plans/pro
 // https://api.commandcode.ai/provider/v1/models
 // Verified 2026-11-15: plan coverage from the tables above, IDs from the live catalog.
 // IDs are lowercased API IDs with the provider prefix removed, not page slugs.
 // Keep these as allowlists: a catalog entry alone does not imply plan coverage.
-// Coverage is separate from API access (Go currently has no Provider API access).
-const GO_MODELS = new Set<string>([
+// Go subscriptions have no third-party Provider API access.
+const GOAT_MODELS = new Set<string>([
   "inkling-2-small:free",
   "ling-3.1-flash-1019",
   "kimi-k3.1-pro",
@@ -79,10 +78,6 @@ const GO_MODELS = new Set<string>([
   "glm-5",
   "kimi-k2.5",
   "minimax-m2.5",
-]);
-
-const GOAT_MODELS = new Set<string>([
-  ...GO_MODELS,
   "deepseek-v4.1-flash-ultrafast",
   "jev-1.14.0",
   "claude-haiku-5-5",
@@ -250,8 +245,9 @@ export function isModelCoveredByPlan(
     return GOAT_MODELS.has(cleanId);
   }
 
+  // Go subscriptions are blocked for third-party / Provider API use.
   if (plan.includes("go")) {
-    return GO_MODELS.has(cleanId);
+    return false;
   }
 
   // Default allow

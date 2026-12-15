@@ -33,7 +33,6 @@ export function getAccountTierPriority(account: AccountCredential): number {
       if (parts.includes("max")) return 4;
       if (parts.includes("pro")) return 3;
       if (parts.includes("goat")) return 2;
-      if (parts.includes("go")) return 1;
       return 0;
     }
 

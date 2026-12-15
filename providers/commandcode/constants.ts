@@ -1,7 +1,6 @@
 export const PROVIDER_ID = "commandcode";
 export const PROVIDER_NAME = "Command Code";
 
-export const COMMANDCODE_API_BASE_URL = "https://api.commandcode.ai";
 export const COMMANDCODE_PROVIDER_V1_URL = "https://api.commandcode.ai/provider/v1";
 export const COMMANDCODE_ANTHROPIC_BASE_URL = "https://api.commandcode.ai/provider";
 
