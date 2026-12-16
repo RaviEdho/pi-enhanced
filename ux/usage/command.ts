@@ -24,6 +24,7 @@ import {
   fetchAntigravityUsage,
   isAntigravityUnconfiguredError,
 } from "./antigravity.js";
+import { hasActiveAgyModelsCache } from "../../tools/antigravity/profiles.js";
 import { getExternalProviderTier } from "./external-stats.js";
 import { isGatewayChildProcess } from "../../tools/antigravity/catalog.js";
 import { fetchCodexUsage } from "./codex.js";
@@ -542,7 +543,7 @@ export async function collectUsageReports(
   const antigravityPromise = signal?.aborted || isGatewayChildProcess() ? undefined : (async (): Promise<ProviderUsageReport | undefined> => {
     const quota = QuotaManager.getInstance();
     const hadCached = Boolean(quota.getReport(AGY_QUOTA_CACHE_KEY));
-    const hasModelsCache = existsSync(join(homedir(), ".pi", "agent", "agy-models-cache.json"));
+    const hasModelsCache = hasActiveAgyModelsCache();
     const report = await quota.refreshReport(
       AGY_QUOTA_CACHE_KEY,
       () => fetchAntigravityUsage(AbortSignal.timeout(AGY_USAGE_TIMEOUT_MS)),

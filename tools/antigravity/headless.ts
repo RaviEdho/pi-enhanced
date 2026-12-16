@@ -14,6 +14,7 @@ import {
   resolveAgyCommand,
   supportsAgySettingsFlag,
 } from "./detect.js";
+import { getAgyCliEnv } from "./profiles.js";
 import { normalizeToolOutput } from "./normalize.js";
 import type {
   AntigravityProgress,
@@ -76,10 +77,19 @@ export async function runTaskHeadless(options: AntigravityTaskOptions): Promise<
       : 0;
   const idleTimeoutMs = options.timeoutMs === undefined ? HEADLESS_IDLE_TIMEOUT_MS : 0;
 
+  const cliEnv = getAgyCliEnv();
+  const spawnEnv =
+    cliEnv || options.cwd
+      ? {
+          ...(cliEnv ?? process.env),
+          ...(options.cwd ? { PI_SCOUT_CWD: options.cwd } : {}),
+        }
+      : undefined;
+
   return new Promise<AntigravityTaskResult>((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: options.cwd,
-      env: options.cwd ? { ...process.env, PI_SCOUT_CWD: options.cwd } : undefined,
+      env: spawnEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

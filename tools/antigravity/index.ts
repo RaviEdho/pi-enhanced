@@ -50,6 +50,7 @@ import {
   updateAgyCli,
   type TuiFlowSession,
 } from "./lifecycle.js";
+import { confirmAgyPrompt } from "./lifecycle-ui.js";
 import { createAgyLoginHook } from "./login-hook.js";
 import {
   getAgyPluginStatus,
@@ -60,6 +61,7 @@ import {
 } from "./plugin-sync.js";
 import {
   attachSession,
+  closePipeProcess,
   detachSession,
   hasCompactableHistory,
   isPipeArmed,
@@ -69,7 +71,19 @@ import {
   registerPipeMode,
   rejectIfPipeBusy,
   runPipeCompact,
+  syncPipeProfileChange,
 } from "./pipe.js";
+import {
+  createAgyProfile,
+  DEFAULT_AGY_PROFILE_NAME,
+  deleteAgyProfile,
+  getActiveAgyProfileName,
+  getAgyProfile,
+  listAgyProfiles,
+  normalizeAgyProfileName,
+  setActiveAgyProfile,
+  type AgyProfileInfo,
+} from "./profiles.js";
 import {
   activeBinding,
   ensurePiSessionPersisted,
@@ -258,6 +272,11 @@ function formatDetectionReport(
   const lines: string[] = [];
   lines.push(`CLI: ${detection.command}${detection.version ? ` (${detection.version})` : ""}`);
   lines.push(`ACP: ${detection.supportsAcp ? "available" : "unavailable (headless fallback)"}`);
+  const profiles = listAgyProfiles();
+  const activeProfile = detection.profile ?? getActiveAgyProfileName();
+  if (profiles.length > 1 || activeProfile !== DEFAULT_AGY_PROFILE_NAME) {
+    lines.push(`Account: ${activeProfile} (${profiles.length} profile${profiles.length === 1 ? "" : "s"})`);
+  }
   if (detection.auth?.supported) {
     lines.push(
       `Auth: ${
@@ -308,6 +327,7 @@ function formatDetectionReport(
 
 const ANTIGRAVITY_SUBCOMMANDS = [
   { value: "status", label: "status", description: "Print Antigravity CLI and session status" },
+  { value: "account", label: "account", description: "Switch, add, list, or remove isolated Antigravity profiles" },
   { value: "setup", label: "setup", description: "Install (if needed), sign in, and refresh models" },
   { value: "install", label: "install", description: "Download and install the official agy CLI" },
   { value: "update", label: "update", description: "Update the agy CLI via `agy update`" },
@@ -682,7 +702,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
   pi.registerCommand("antigravity", {
     description:
-      "Open Antigravity dialog (or install & sign in when agy is missing); subcommands: status, setup, install, update, login, logout, refresh, permission, plugin, compact, resume, fork, detach, sessions",
+      "Open Antigravity dialog (or install & sign in when agy is missing); subcommands: status, account, setup, install, update, login, logout, refresh, permission, plugin, compact, resume, fork, detach, sessions",
     getArgumentCompletions: (argumentPrefix: string) => {
       const trimmed = argumentPrefix.trimStart();
       if (!trimmed.includes(" ")) {
@@ -690,8 +710,36 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         const matches = ANTIGRAVITY_SUBCOMMANDS.filter((item) => item.value.startsWith(prefix));
         return matches.length > 0 ? matches.map((item) => ({ ...item })) : null;
       }
-      const [sub, ...rest] = trimmed.split(/\s+/);
+      const hasTrailingSpace = /\s$/.test(argumentPrefix);
+      const parts = trimmed.split(/\s+/);
+      const sub = parts[0] ?? "";
+      const rest = hasTrailingSpace ? [...parts.slice(1), ""] : parts.slice(1);
       const last = rest[rest.length - 1]?.toLowerCase() ?? "";
+      if (sub === "account") {
+        if (rest.length <= 1) {
+          const accountActions = [
+            { value: "account list", label: "list", description: "List configured Antigravity profiles" },
+            { value: "account use", label: "use", description: "Switch active Antigravity profile" },
+            { value: "account add", label: "add", description: "Create and sign in to a new profile" },
+            { value: "account remove", label: "remove", description: "Sign out and remove a named profile" },
+          ].filter((item) => item.label.startsWith(last));
+          return accountActions.length > 0 ? accountActions : null;
+        }
+        const subAction = rest[0]?.toLowerCase();
+        if (rest.length === 2 && (subAction === "use" || subAction === "remove")) {
+          const candidates = listAgyProfiles()
+            .filter((p) => (subAction === "remove" ? !p.isDefault : true))
+            .filter((p) => p.name.startsWith(last));
+          return candidates.length > 0
+            ? candidates.map((p) => ({
+                value: `account ${subAction} ${p.name}`,
+                label: p.name,
+                description: [p.email, p.active ? "active" : undefined].filter(Boolean).join(" · ") || undefined,
+              }))
+            : null;
+        }
+        return null;
+      }
       if (sub === "login") {
         return "--no-browser".startsWith(last)
           ? [{ value: "login --no-browser", label: "--no-browser", description: "Print sign-in URL and paste code" }]
@@ -717,6 +765,420 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     },
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       const [action = "", ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
+
+      const formatProfileChoice = (profile: AgyProfileInfo): string => {
+        const parts = [profile.name];
+        if (profile.email) parts.push(`— ${profile.email}`);
+        if (profile.active) parts.push("(active)");
+        return parts.join(" ");
+      };
+
+      const applyProfileSwitch = async (
+        targetName: string,
+        flow?: TuiFlowSession
+      ): Promise<{ detection?: AgyDetection; notice: AntigravityDialogNotice }> => {
+        const target = getAgyProfile(targetName);
+        if (!target) {
+          return {
+            notice: { text: `Antigravity profile "${targetName}" does not exist.`, level: "warning" },
+          };
+        }
+
+        const previous = getActiveAgyProfileName();
+        closePipeProcess();
+        setActiveAgyProfile(target.name);
+        syncPipeProfileChange(ctx);
+        lastDiscoveredAt = 0;
+        clearAntigravityUsageState();
+        registered = registerModelCatalog(pi, loadCachedModels() ?? [], registered);
+
+        const switchWork = async (signal?: AbortSignal) => {
+          const detection = await detectAgy(target.name);
+          if (signal?.aborted) {
+            return { cancelled: true as const, detection };
+          }
+          if (!detection.ok) {
+            loginHook.setSignedIn(false);
+            clearCachedModels();
+            registered = registerModelCatalog(pi, [], registered);
+            clearAntigravityUsageState({ signedOut: true });
+            pi.events.emit(EXTERNAL_AUTH_CHANGED, { provider: AGY_PROVIDER_ID, signedIn: false });
+            return { cancelled: false as const, detection, signedIn: false, models: [] as AgyModelEntry[] };
+          }
+          const signedIn = !detection.auth?.supported || detection.auth.signedIn;
+          loginHook.setSignedIn(signedIn);
+          if (signedIn) {
+            if (detection.auth?.supported && detection.auth.signedIn) {
+              syncPluginAfterLogin();
+            }
+            const models = await syncModelsAndUsage(ctx.cwd, signal);
+            return { cancelled: false as const, detection, signedIn: true, models };
+          }
+          clearCachedModels();
+          registered = registerModelCatalog(pi, [], registered);
+          clearAntigravityUsageState({ signedOut: true });
+          pi.events.emit(EXTERNAL_AUTH_CHANGED, { provider: AGY_PROVIDER_ID, signedIn: false });
+          return { cancelled: false as const, detection, signedIn: false, models: [] as AgyModelEntry[] };
+        };
+
+        const outcome = flow
+          ? await flow.runProgress(
+              "Switch Antigravity Account",
+              `Switching to profile "${target.name}"...`,
+              (hooks) => switchWork(hooks.signal)
+            )
+          : await switchWork();
+
+        if (outcome.cancelled) {
+          setActiveAgyProfile(previous);
+          syncPipeProfileChange(ctx);
+          registered = registerModelCatalog(pi, loadCachedModels() ?? [], registered);
+          loginHook.refreshAuthStatus(true);
+          clearAntigravityUsageState();
+          return {
+            notice: { text: "Profile switch cancelled.", level: "info" },
+          };
+        }
+
+        const refreshedTarget = getAgyProfile(target.name) ?? target;
+        const emailNote = refreshedTarget.email ? ` (${refreshedTarget.email})` : "";
+        if (!outcome.detection.ok) {
+          return {
+            detection: outcome.detection,
+            notice: {
+              text: `Switched to profile "${target.name}". ${outcome.detection.problems.join(" ")}`,
+              level: "warning",
+            },
+          };
+        }
+        if (!outcome.signedIn) {
+          return {
+            detection: outcome.detection,
+            notice: {
+              text: `Switched to profile "${target.name}" (not signed in yet — sign in to discover models).`,
+              level: "info",
+            },
+          };
+        }
+        const modelNote = outcome.models.length > 0 ? ` · ${outcome.models.length} models ready` : "";
+        return {
+          detection: outcome.detection,
+          notice: {
+            text: `Switched to profile "${target.name}"${emailNote}${modelNote}.`,
+            level: "success",
+          },
+        };
+      };
+
+      const addAndLoginProfile = async (
+        rawName: string,
+        opts: { noBrowser?: boolean; flow?: TuiFlowSession } = {}
+      ): Promise<{ detection?: AgyDetection; notice: AntigravityDialogNotice }> => {
+        const name = normalizeAgyProfileName(rawName);
+        if (!name) {
+          return {
+            notice: {
+              text: `Invalid profile name "${rawName}". Use 1-32 lowercase letters, numbers, '-' or '_' (starting with a letter or digit).`,
+              level: "warning",
+            },
+          };
+        }
+        if (getAgyProfile(name)) {
+          return {
+            notice: { text: `Antigravity profile "${name}" already exists.`, level: "warning" },
+          };
+        }
+
+        const previous = getActiveAgyProfileName();
+        closePipeProcess();
+        createAgyProfile(name);
+        setActiveAgyProfile(name);
+        syncPipeProfileChange(ctx);
+        clearAntigravityUsageState();
+
+        let models: AgyModelEntry[] = [];
+        let pluginSynced = false;
+        const result = await loginAgyCli(ctx, {
+          noBrowser: opts.noBrowser,
+          flow: opts.flow,
+          profileName: name,
+          afterAuth: createPostLoginStep(ctx.cwd, (completed) => {
+            models = completed.models;
+            pluginSynced = completed.pluginSynced;
+          }),
+        });
+
+        if (result.ok) {
+          loginHook.setSignedIn(true);
+          if (!pluginSynced) {
+            pluginSynced = syncPluginAfterLogin();
+          }
+          const created = getAgyProfile(name);
+          const emailNote = created?.email ? ` (${created.email})` : "";
+          const modelHint =
+            models.length > 0
+              ? ` ${models.length} models ready — pick one in /model.`
+              : " Run /antigravity refresh to load models.";
+          const pluginHint = pluginSynced ? " Compressor/Scout plugin synced." : "";
+          return {
+            detection: result.detection,
+            notice: {
+              text: `Added and signed in to profile "${name}"${emailNote}.${modelHint}${pluginHint}`,
+              level: "success",
+            },
+          };
+        }
+
+        if (result.cancelled) {
+          deleteAgyProfile(name);
+          setActiveAgyProfile(previous);
+          syncPipeProfileChange(ctx);
+          registered = registerModelCatalog(pi, loadCachedModels() ?? [], registered);
+          loginHook.refreshAuthStatus(true);
+          clearAntigravityUsageState();
+          return {
+            notice: { text: `Cancelled adding profile "${name}".`, level: "info" },
+          };
+        }
+
+        // Keep the profile active so the user can retry Sign in immediately.
+        lastDiscoveredAt = 0;
+        loginHook.setSignedIn(false);
+        clearCachedModels();
+        registered = registerModelCatalog(pi, [], registered);
+        clearAntigravityUsageState({ signedOut: true });
+        pi.events.emit(EXTERNAL_AUTH_CHANGED, { provider: AGY_PROVIDER_ID, signedIn: false });
+        return {
+          detection: result.detection,
+          notice: {
+            text: `Created profile "${name}", but sign-in did not complete: ${result.message.replace(/^Antigravity:\s*/i, "")}`,
+            level: result.level ?? "warning",
+          },
+        };
+      };
+
+      const removeProfile = async (
+        targetName: string,
+        opts: { skipConfirm?: boolean; flow?: TuiFlowSession } = {}
+      ): Promise<{ detection?: AgyDetection; notice: AntigravityDialogNotice; cancelled?: boolean }> => {
+        const target = getAgyProfile(targetName);
+        if (!target) {
+          return {
+            notice: { text: `Antigravity profile "${targetName}" does not exist.`, level: "warning" },
+          };
+        }
+        if (target.isDefault) {
+          return {
+            notice: { text: `Cannot remove the "${DEFAULT_AGY_PROFILE_NAME}" profile.`, level: "warning" },
+          };
+        }
+
+        if (ctx.hasUI && !opts.skipConfirm) {
+          const emailNote = target.email ? ` (${target.email})` : "";
+          const confirmContent = {
+            title: "Remove Antigravity Profile",
+            plainBody: `Sign out and delete isolated Antigravity profile "${target.name}"${emailNote}?`,
+          };
+          const confirmed = opts.flow
+            ? await opts.flow.confirm(confirmContent)
+            : await confirmAgyPrompt(ctx, confirmContent);
+          if (!confirmed) {
+            return {
+              cancelled: true,
+              notice: { text: `Kept profile "${target.name}".`, level: "info" },
+            };
+          }
+        }
+
+        const wasActive = target.active;
+        if (wasActive) {
+          closePipeProcess();
+        }
+        // Best-effort CLI logout inside the target profile before deleting its directory.
+        try {
+          await logoutAgyCli(ctx, {
+            profileName: target.name,
+            skipConfirm: true,
+            flow: opts.flow,
+          });
+        } catch {
+          // Directory cleanup proceeds even if CLI logout could not run.
+        }
+
+        deleteAgyProfile(target.name);
+        if (!wasActive) {
+          return {
+            notice: { text: `Removed profile "${target.name}".`, level: "info" },
+          };
+        }
+
+        const switched = await applyProfileSwitch(DEFAULT_AGY_PROFILE_NAME, opts.flow);
+        return {
+          detection: switched.detection,
+          notice: {
+            text: `Removed profile "${target.name}" and switched back to "${DEFAULT_AGY_PROFILE_NAME}".`,
+            level: "info",
+          },
+        };
+      };
+
+      const runAccountPicker = async (
+        flow?: TuiFlowSession
+      ): Promise<{ detection?: AgyDetection; notice?: AntigravityDialogNotice }> => {
+        const profiles = listAgyProfiles();
+        const profileChoices = profiles.map(formatProfileChoice);
+        const addChoice = "Add account profile";
+        const removeChoice = "Remove account profile";
+        const removable = profiles.filter((p) => !p.isDefault);
+        const choices = [
+          ...profileChoices,
+          addChoice,
+          ...(removable.length > 0 ? [removeChoice] : []),
+        ];
+
+        const selected = flow
+          ? await flow.select("Antigravity Account", choices)
+          : await ctx.ui.select("Antigravity Account", choices);
+        if (!selected) return {};
+
+        if (selected === addChoice) {
+          const validateName = (value: string): string | undefined => {
+            const normalized = normalizeAgyProfileName(value);
+            if (!normalized) {
+              return "Use 1-32 lowercase letters, numbers, '-' or '_' (starting with a letter or digit).";
+            }
+            if (getAgyProfile(normalized)) {
+              return `Profile "${normalized}" already exists.`;
+            }
+            return undefined;
+          };
+
+          const rawName = flow
+            ? await flow.input("New Antigravity Profile", "e.g. work or personal", {
+                description: "Creates an isolated agy profile directory and signs in via agy login.",
+                validate: validateName,
+              })
+            : await ctx.ui.input("New Antigravity profile name (e.g. work, personal):", "work");
+          if (!rawName?.trim()) {
+            return { notice: { text: "Cancelled adding profile.", level: "info" } };
+          }
+          return addAndLoginProfile(rawName, { flow });
+        }
+
+        if (selected === removeChoice) {
+          const removeChoices = removable.map(formatProfileChoice);
+          const pickRemove = flow
+            ? await flow.select("Remove Antigravity Profile", removeChoices)
+            : await ctx.ui.select("Remove Antigravity Profile", removeChoices);
+          if (!pickRemove) return {};
+          const removeIdx = removeChoices.indexOf(pickRemove);
+          const target = removable[removeIdx];
+          if (!target) return {};
+          return removeProfile(target.name, { flow });
+        }
+
+        const chosenIndex = profileChoices.indexOf(selected);
+        const chosenProfile = profiles[chosenIndex];
+        if (!chosenProfile) return {};
+        if (chosenProfile.active) {
+          return {
+            notice: {
+              text: `Already using profile "${chosenProfile.name}"${chosenProfile.email ? ` (${chosenProfile.email})` : ""}.`,
+              level: "info",
+            },
+          };
+        }
+        return applyProfileSwitch(chosenProfile.name, flow);
+      };
+
+      if (action === "account") {
+        const subAction = (rest[0] ?? "").toLowerCase();
+        if (!subAction || subAction === "list") {
+          if (!subAction && ctx.hasUI && rest.length === 0) {
+            if (rejectIfPipeBusy(ctx)) return;
+            const outcome = canUseCustomTui(ctx)
+              ? await runInTuiFlow(ctx, (flow) => runAccountPicker(flow))
+              : await runAccountPicker(undefined);
+            if (outcome.notice) {
+              notify(
+                ctx,
+                outcome.notice.text,
+                outcome.notice.level === "success" ? "info" : (outcome.notice.level ?? "info")
+              );
+            }
+            return;
+          }
+          const profiles = listAgyProfiles();
+          const lines = profiles.map((p) => {
+            const parts = [p.name];
+            if (p.email) parts.push(`(${p.email})`);
+            if (p.active) parts.push("[active]");
+            return `  ${parts.join(" ")}`;
+          });
+          notify(ctx, `Antigravity profiles:\n${lines.join("\n")}`, "info");
+          return;
+        }
+
+        if (subAction === "use" || subAction === "switch") {
+          if (rejectIfPipeBusy(ctx)) return;
+          const targetName = rest[1];
+          if (!targetName || rest.length > 2) {
+            notify(ctx, "Antigravity: Usage: /antigravity account use <name>", "warning");
+            return;
+          }
+          const outcome = await applyProfileSwitch(targetName);
+          notify(
+            ctx,
+            outcome.notice.text,
+            outcome.notice.level === "success" ? "info" : (outcome.notice.level ?? "info")
+          );
+          return;
+        }
+
+        if (subAction === "add") {
+          if (rejectIfPipeBusy(ctx)) return;
+          const targetName = rest[1];
+          const flags = parseLifecycleFlags(rest.slice(2), { noBrowser: true });
+          if (!targetName || flags.error) {
+            notify(
+              ctx,
+              `Antigravity: ${flags.error ?? "Missing profile name."} Usage: /antigravity account add <name> [--no-browser]`,
+              "warning"
+            );
+            return;
+          }
+          const outcome = await addAndLoginProfile(targetName, { noBrowser: flags.noBrowser });
+          notify(
+            ctx,
+            outcome.notice.text,
+            outcome.notice.level === "success" ? "info" : (outcome.notice.level ?? "info")
+          );
+          return;
+        }
+
+        if (subAction === "remove" || subAction === "rm" || subAction === "delete") {
+          if (rejectIfPipeBusy(ctx)) return;
+          const targetName = rest[1];
+          if (!targetName || rest.length > 2) {
+            notify(ctx, "Antigravity: Usage: /antigravity account remove <name>", "warning");
+            return;
+          }
+          const outcome = await removeProfile(targetName);
+          notify(
+            ctx,
+            outcome.notice.text,
+            outcome.notice.level === "success" ? "info" : (outcome.notice.level ?? "info")
+          );
+          return;
+        }
+
+        notify(
+          ctx,
+          "Usage: /antigravity account [list | use <name> | add <name> [--no-browser] | remove <name>]",
+          "warning"
+        );
+        return;
+      }
 
       if (action === "setup") {
         if (rejectIfPipeBusy(ctx)) return;
@@ -1067,6 +1529,8 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             };
           }
 
+          const profiles = listAgyProfiles();
+          const activeProfile = detection.profile ?? getActiveAgyProfileName();
           const pluginStatus = getAgyPluginStatus("global", ctx.cwd, readPluginFeatures(settingsStore));
           const toolPermission = settingsStore.get("antigravity.toolPermission");
           const binding = activeBinding(ctx);
@@ -1076,6 +1540,8 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             ctx,
             {
               detection,
+              activeProfile,
+              profileCount: profiles.length,
               models: loadCachedModels() ?? [],
               pluginStatus,
               toolPermission,
@@ -1136,6 +1602,21 @@ export function registerAntigravity(pi: ExtensionAPI): void {
                 level: result.cancelled ? "info" : (result.level ?? "warning"),
               };
             }
+            continue;
+          }
+
+          if (actionChoice === "account") {
+            if (isPipeRunning()) {
+              pendingDetection = detection;
+              notice = {
+                text: "Antigravity is already running a turn. Wait for it to finish or cancel it first.",
+                level: "warning",
+              };
+              continue;
+            }
+            const accountOutcome = await runAccountPicker(flow);
+            pendingDetection = accountOutcome.detection ?? (accountOutcome.notice ? undefined : detection);
+            notice = accountOutcome.notice;
             continue;
           }
 
@@ -1378,7 +1859,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       if (action !== "") {
         notify(
           ctx,
-          `Antigravity: unknown subcommand "${action}". Run /antigravity to open the dialog, or use: status, setup, install, update, login, logout, refresh, permission, plugin, compact, resume, fork, detach, sessions.`,
+          `Antigravity: unknown subcommand "${action}". Run /antigravity to open the dialog, or use: status, account, setup, install, update, login, logout, refresh, permission, plugin, compact, resume, fork, detach, sessions.`,
           "warning"
         );
         return;

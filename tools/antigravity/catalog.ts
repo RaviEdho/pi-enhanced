@@ -12,11 +12,11 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { AcpError, AcpClient } from "./acp-client.js";
-import { resolveAgyCommand } from "./detect.js";
+import { resolveAcpLaunchConfig } from "./detect.js";
+import { getAgyModelsCachePath } from "./profiles.js";
 import type { SessionNewResult } from "./types.js";
 
 export const AGY_PROVIDER_ID = "google-antigravity";
@@ -56,7 +56,7 @@ interface CacheFile {
 }
 
 function getCachePath(): string {
-  return join(homedir(), ".pi", "agent", "agy-models-cache.json");
+  return getAgyModelsCachePath();
 }
 
 const EFFORT_ORDER: AgyEffort[] = ["low", "medium", "high", "xhigh"];
@@ -150,8 +150,9 @@ export function clearCachedModels(): void {
 /** Discover selectable models via one short-lived ACP handshake. */
 export async function discoverModels(cwd: string, signal?: AbortSignal): Promise<AgyModelEntry[] | undefined> {
   if (signal?.aborted) return undefined;
-  const command = resolveAgyCommand();
-  const client = AcpClient.spawn(command);
+  const launch = await resolveAcpLaunchConfig();
+  if (signal?.aborted) return undefined;
+  const client = AcpClient.spawn(launch.command, launch.args, { env: launch.env });
   const onAbort = () => client.close();
   signal?.addEventListener("abort", onAbort, { once: true });
   try {

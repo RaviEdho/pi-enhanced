@@ -715,6 +715,78 @@ export function createAgySelectorView(
 }
 
 /**
+ * Create a single-line bordered text input view suitable for mounting inside `AgyFlowHost`.
+ */
+export function createAgyInputView(
+  tui: TUI,
+  theme: Theme,
+  title: string,
+  placeholder: string,
+  onSubmit: (value: string) => string | undefined | void,
+  onCancel: () => void,
+  opts: {
+    description?: string;
+    keybindings?: KeybindingsManager;
+  } = {}
+): AgyFlowView & Focusable {
+  const container = new Container();
+  const borderColor = (s: string) => theme.fg("accent", s);
+  container.addChild(new DynamicBorder(borderColor));
+  container.addChild(new Text(theme.fg("accent", theme.bold(title)), 1, 0));
+  if (opts.description) {
+    container.addChild(new Spacer(1));
+    container.addChild(new Text(theme.fg("muted", opts.description), 1, 0));
+  }
+  container.addChild(new Spacer(1));
+
+  const validationText = new Text("", 1, 0);
+  const input = new Input({
+    placeholder,
+    placeholderStyle: (text) => theme.fg("dim", text),
+  });
+  input.focused = true;
+  input.onSubmit = () => {
+    const error = onSubmit(input.getValue());
+    if (error) {
+      validationText.setText(theme.fg("warning", error));
+      tui.requestRender();
+    }
+  };
+  input.onEscape = () => onCancel();
+  container.addChild(input);
+  container.addChild(validationText);
+  container.addChild(new Spacer(1));
+  container.addChild(new Text(`(${keyHint("tui.select.cancel", "to cancel")})`, 1, 0));
+  container.addChild(new DynamicBorder(borderColor));
+
+  let isFocused = true;
+  return {
+    get focused(): boolean {
+      return isFocused;
+    },
+    set focused(value: boolean) {
+      isFocused = value;
+      input.focused = value;
+    },
+    render(width: number): readonly string[] {
+      return container.render(width);
+    },
+    invalidate(): void {
+      container.invalidate();
+    },
+    handleInput(data: string): void {
+      const kb = opts.keybindings ?? getKeybindings();
+      if (data === "\x03" || kb.matches(data, "app.interrupt")) {
+        onCancel();
+        return;
+      }
+      input.handleInput(data);
+      tui.requestRender();
+    },
+  };
+}
+
+/**
  * Prompt Yes/No using `ExtensionSelectorComponent` with `description` in TUI
  * mode so the heading stays in title colour (`accent` + bold) while the body
  * renders in a distinct body colour; falls back to `ctx.ui.confirm` elsewhere.

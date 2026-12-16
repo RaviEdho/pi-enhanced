@@ -247,6 +247,10 @@ export interface AgyDetection {
   supportsAcp: boolean;
   /** Whether `agy acp` advertises `--cli_dir_name` for per-profile `settings.json` overrides. */
   supportsCliDirName?: boolean;
+  /** Whether `agy acp` advertises `--gemini-dir` for profile directory isolation. */
+  supportsGeminiDir?: boolean;
+  /** Active Antigravity profile name (`default` unless switched). */
+  profile?: string;
   auth?: AgyAuthStatus;
   policy?: AgyPolicy;
   /** Pi's configured default tool permission (`antigravity.toolPermission`). */

@@ -18,6 +18,7 @@ import type { AgyDetection } from "./types.js";
 
 export type AntigravityDialogAction =
   | "login"
+  | "account"
   | "refresh"
   | "tool-permission"
   | "resume"
@@ -42,6 +43,8 @@ export interface AntigravityDialogNotice {
 
 export interface AntigravityDialogState {
   detection: AgyDetection;
+  activeProfile: string;
+  profileCount: number;
   models: AgyModelEntry[];
   pluginStatus: PluginStatus;
   toolPermission: AntigravityToolPermission;
@@ -62,7 +65,17 @@ function isKnownSignedOut(detection: AgyDetection): boolean {
 /** Build the contextual picker actions shown at the bottom of the Antigravity dialog. */
 export function buildAntigravityDialogActions(state: AntigravityDialogState): AntigravityDialogActionItem[] {
   if (isKnownSignedOut(state.detection)) {
-    return [{ value: "login", label: "Sign in", description: "Authenticate via agy login" }];
+    const signedOutActions: AntigravityDialogActionItem[] = [
+      { value: "login", label: "Sign in", description: "Authenticate via agy login" },
+    ];
+    if (state.profileCount > 1 || state.activeProfile !== "default") {
+      signedOutActions.push({
+        value: "account",
+        label: "Switch account",
+        description: `Current: ${state.activeProfile} (${state.profileCount} profiles)`,
+      });
+    }
+    return signedOutActions;
   }
 
   const actions: AntigravityDialogActionItem[] = [];
@@ -74,6 +87,15 @@ export function buildAntigravityDialogActions(state: AntigravityDialogState): An
     value: "refresh",
     label: "Refresh models",
     description: "Re-discover Antigravity models",
+  });
+
+  actions.push({
+    value: "account",
+    label: "Account",
+    description:
+      state.profileCount > 1
+        ? `Current: ${state.activeProfile} (${state.profileCount} profiles)`
+        : `Current: ${state.activeProfile} · switch or add profile`,
   });
 
   if (state.pipeArmed) {
@@ -173,6 +195,9 @@ function formatPlainSummary(state: AntigravityDialogState): string {
   }
   lines.push(`CLI: ${detection.command}${detection.version ? ` (${detection.version})` : ""}`);
   lines.push(`ACP: ${detection.supportsAcp ? "available" : "unavailable (headless fallback)"}`);
+  if (state.profileCount > 1 || state.activeProfile !== "default") {
+    lines.push(`Account: ${state.activeProfile} (${state.profileCount} profiles)`);
+  }
   if (detection.auth?.supported) {
     lines.push(`Auth: ${detection.auth.signedIn ? (detection.auth.summary ?? "signed in") : "not signed in"}`);
   }
@@ -288,6 +313,14 @@ export class AntigravityDialog implements Component {
       ? this.theme.fg("muted", "ACP available")
       : this.theme.fg("warning", "ACP unavailable (headless fallback)");
     pushStyledField("CLI", `${this.theme.fg("text", cliLabel)}${this.theme.fg("dim", " · ")}${acpStatus}`);
+
+    if (this.state.profileCount > 1 || this.state.activeProfile !== "default") {
+      pushField(
+        "Account",
+        `${this.state.activeProfile} (${this.state.profileCount} profile${this.state.profileCount === 1 ? "" : "s"})`,
+        "text"
+      );
+    }
 
     if (detection.auth?.supported) {
       if (detection.auth.signedIn) {

@@ -13,12 +13,12 @@ import { GIT_COMMAND_FINISHED } from "../../tools/git/events.js";
 import {
   AGY_FOOTER_CACHE_TTL_MS,
   AGY_QUOTA_CACHE_KEY,
-  AGY_USAGE_IDENTITY,
   AGY_USAGE_PROVIDER_ID,
   AGY_USAGE_TIMEOUT_MS,
   fetchAntigravityUsage,
   getAntigravityUsageFailure,
 } from "./antigravity.js";
+import { getActiveAgyUsageIdentity } from "../../tools/antigravity/profiles.js";
 import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.js";
 import { getOpenKodoUsageFailure } from "./openkodo.js";
 import { getSailUsageFailure } from "./sail.js";
@@ -240,10 +240,11 @@ function getFooterUsage(ctx: ExtensionContext, now: number): FooterUsage | undef
 
   if (!account) {
     if (model.provider === AGY_USAGE_PROVIDER_ID) {
+      const accountLabel = getActiveAgyUsageIdentity({ compact: true });
       const report = QuotaManager.getInstance().getReport(AGY_QUOTA_CACHE_KEY)
         ?? getAntigravityUsageFailure();
-      return report ? describeUsageReport(report, AGY_USAGE_IDENTITY, model.id)
-        : { account: AGY_USAGE_IDENTITY, message: isProviderNetworkEnabled() ? "···" : "offline" };
+      return report ? describeUsageReport(report, accountLabel, model.id)
+        : { account: accountLabel, message: isProviderNetworkEnabled() ? "···" : "offline" };
     }
     if (model.provider !== "ollama-cloud") return;
     const auth = getOllamaFallbackAuth(250);

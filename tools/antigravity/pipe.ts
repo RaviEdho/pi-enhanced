@@ -457,6 +457,21 @@ export function closePipeProcess(): void {
 }
 
 /**
+ * Reset live ACP state and rehydrate the session binding after switching
+ * Antigravity profiles so the next turn starts or resumes within the new profile.
+ */
+export function syncPipeProfileChange(ctx: ExtensionContext): void {
+  releaseConversation();
+  state.detection = undefined;
+  state.pendingResume = undefined;
+  state.stalenessChecked = false;
+  const bound = activeBinding(ctx);
+  const owned = ownsBinding(ctx, bound);
+  state.sessionBinding = owned ? bound : undefined;
+  state.pendingForkFrom = !owned && bound ? bound.sessionId : undefined;
+}
+
+/**
  * Whether pipe mode should resume rather than start on the next turn.
  * Reported by `/antigravity` so the state is never guessed at.
  */

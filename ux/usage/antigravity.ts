@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { QuotaManager } from "../../accounts/quota.js";
 import { isProviderNetworkEnabled } from "../../providers/network.js";
 import { resolveAgyCommand } from "../../tools/antigravity/detect.js";
+import { getActiveAgyUsageIdentity, getAgyCliEnv } from "../../tools/antigravity/profiles.js";
 import { clearExternalProviderTier } from "./external-stats.js";
 import type { ProviderUsageReport, QuotaBucket, QuotaGroup } from "./types.js";
 import { normalizeWindowToken, QUOTA_WINDOW, quotaWindowLabel, quotaWindowSeconds } from "./windows.js";
@@ -61,7 +62,7 @@ export function markAntigravityUsageSignedOut(): void {
   lastFailure = {
     providerId: AGY_USAGE_PROVIDER_ID,
     providerName: AGY_USAGE_PROVIDER_NAME,
-    accountEmail: AGY_USAGE_IDENTITY,
+    accountEmail: getActiveAgyUsageIdentity(),
     fetchedAt: Date.now(),
     groups: [],
     error: "Antigravity CLI is not signed in (run `agy` to authenticate).",
@@ -155,11 +156,12 @@ function parseJsonEnvelope(stdout: string): RawAgyUsageEnvelope | undefined {
 export function parseAntigravityUsagePayload(
   payload: unknown,
   fetchedAt = Date.now(),
+  accountEmail = getActiveAgyUsageIdentity(),
 ): ProviderUsageReport {
   const base: ProviderUsageReport = {
     providerId: AGY_USAGE_PROVIDER_ID,
     providerName: AGY_USAGE_PROVIDER_NAME,
-    accountEmail: AGY_USAGE_IDENTITY,
+    accountEmail,
     fetchedAt,
     groups: [],
   };
@@ -266,7 +268,10 @@ function runAgyCommand(command: string, args: string[], signal?: AbortSignal): P
 
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(command, args, {
+        env: getAgyCliEnv(),
+        stdio: ["ignore", "pipe", "pipe"],
+      });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | undefined)?.code;
       resolve({
@@ -356,7 +361,7 @@ export async function fetchAntigravityUsage(signal?: AbortSignal): Promise<Provi
   const base: ProviderUsageReport = {
     providerId: AGY_USAGE_PROVIDER_ID,
     providerName: AGY_USAGE_PROVIDER_NAME,
-    accountEmail: AGY_USAGE_IDENTITY,
+    accountEmail: getActiveAgyUsageIdentity(),
     fetchedAt: Date.now(),
     groups: [],
   };

@@ -1,7 +1,7 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getAgyGeminiDir } from "./profiles.js";
 
 export type PluginScope = "global" | "workspace";
 
@@ -47,7 +47,7 @@ function resolvePaths(): PluginPaths {
   return {
     pluginSrc: resolve(here, "plugin"),
     hookEntry: resolve(here, "agy-hook.mjs"),
-    globalTargetDir: join(homedir(), ".gemini", "config", "plugins", "pi-enhanced"),
+    globalTargetDir: join(getAgyGeminiDir(), "config", "plugins", "pi-enhanced"),
   };
 }
 

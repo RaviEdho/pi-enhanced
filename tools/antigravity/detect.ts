@@ -23,6 +23,14 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import type { AntigravityToolPermission } from "../../ux/settings/types.js";
+import {
+  getActiveAgyProfile,
+  getActiveAgyProfileName,
+  getAgyCliEnv,
+  getAgyGeminiDir,
+  parseAgyEmailFromAuthSummary,
+  updateAgyProfileEmail,
+} from "./profiles.js";
 import type { AgyAuthStatus, AgyDetection, AgyPolicy } from "./types.js";
 
 const DETECT_TIMEOUT_MS = 8000;
@@ -32,6 +40,7 @@ const PI_CLI_DIR_PREFIX = "pi-enhanced-";
 const BYPASS_PERMISSIONS = new Set(["always-proceed"]);
 
 let cachedSupportsCliDirName: { command: string; supported: boolean } | undefined;
+let cachedSupportsGeminiDir: { command: string; supported: boolean } | undefined;
 let cachedSupportsSettingsFlag: { command: string; supported: boolean } | undefined;
 
 /** Read Pi's configured default Antigravity tool permission (`request-review`, `always-proceed`, or `strict`). */
@@ -139,7 +148,8 @@ function runCapture(
   command: string,
   args: string[],
   timeoutMs = DETECT_TIMEOUT_MS,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     if (signal?.aborted) {
@@ -149,7 +159,7 @@ function runCapture(
     let stdout = "";
     let stderr = "";
     let settled = false;
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
     const onAbort = () => {
       try {
         child.kill("SIGTERM");
@@ -188,16 +198,16 @@ function runCapture(
   });
 }
 
-function getAgyAppDataDir(): string {
-  return join(homedir(), ".gemini", "antigravity-cli");
+function getAgyAppDataDir(profileName?: string): string {
+  return join(getAgyGeminiDir(profileName), "antigravity-cli");
 }
 
-function getAgySettingsPath(): string {
-  return join(getAgyAppDataDir(), "settings.json");
+function getAgySettingsPath(profileName?: string): string {
+  return join(getAgyAppDataDir(profileName), "settings.json");
 }
 
-function readRawAgySettings(): Record<string, unknown> | undefined {
-  const path = getAgySettingsPath();
+function readRawAgySettings(profileName?: string): Record<string, unknown> | undefined {
+  const path = getAgySettingsPath(profileName);
   if (!existsSync(path)) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf-8"));
@@ -210,9 +220,9 @@ function readRawAgySettings(): Record<string, unknown> | undefined {
   }
 }
 
-/** Read `agy`'s effective global policy from `~/.gemini/antigravity-cli/settings.json`. Never modifies the file. */
-export function readAgyPolicy(): AgyPolicy | undefined {
-  const parsed = readRawAgySettings();
+/** Read `agy`'s effective local policy from the active (or given) profile's `settings.json`. Never modifies the file. */
+export function readAgyPolicy(profileName?: string): AgyPolicy | undefined {
+  const parsed = readRawAgySettings(profileName);
   if (!parsed) return undefined;
   return {
     toolPermission: typeof parsed.toolPermission === "string" ? parsed.toolPermission : undefined,
@@ -284,6 +294,20 @@ export async function supportsAgyCliDirName(command: string = resolveAgyCommand(
   const helpText = `${acpHelp.stdout}\n${acpHelp.stderr}`;
   const supported = acpHelp.code === 0 && helpText.includes("--cli_dir_name");
   cachedSupportsCliDirName = { command, supported };
+  cachedSupportsGeminiDir = { command, supported: acpHelp.code === 0 && helpText.includes("--gemini-dir") };
+  return supported;
+}
+
+/** Check whether `agy acp` advertises `--gemini-dir` (cached per resolved command). */
+export async function supportsAgyGeminiDir(command: string = resolveAgyCommand()): Promise<boolean> {
+  if (cachedSupportsGeminiDir?.command === command) {
+    return cachedSupportsGeminiDir.supported;
+  }
+  const acpHelp = await runCapture(command, ["acp", "--help"]);
+  const helpText = `${acpHelp.stdout}\n${acpHelp.stderr}`;
+  const supported = acpHelp.code === 0 && helpText.includes("--gemini-dir");
+  cachedSupportsGeminiDir = { command, supported };
+  cachedSupportsCliDirName = { command, supported: acpHelp.code === 0 && helpText.includes("--cli_dir_name") };
   return supported;
 }
 
@@ -299,16 +323,53 @@ export async function supportsAgySettingsFlag(command: string = resolveAgyComman
   return supported;
 }
 
+export interface AcpLaunchConfig {
+  command: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * Resolve `agy acp` arguments and spawn environment for the active profile and
+ * configured `toolPermission`.
+ *
+ * Non-default profiles use `--gemini-dir <profile>/.gemini` while keeping real
+ * `HOME` intact so agent tools (`git`, `ssh`, `npm`) keep working normally.
+ * Falls back to `HOME` isolation only on older `agy` builds lacking `--gemini-dir`.
+ */
+export async function resolveAcpLaunchConfig(
+  toolPermission?: AntigravityToolPermission,
+  command: string = resolveAgyCommand()
+): Promise<AcpLaunchConfig> {
+  const args = ["acp"];
+  let env: NodeJS.ProcessEnv | undefined;
+  const activeProfile = getActiveAgyProfile();
+
+  if (!activeProfile.isDefault) {
+    mkdirSync(activeProfile.geminiDir, { recursive: true, mode: 0o700 });
+    if (await supportsAgyGeminiDir(command)) {
+      args.push("--gemini-dir", activeProfile.geminiDir);
+    } else {
+      env = getAgyCliEnv(activeProfile.name);
+    }
+  }
+
+  if (toolPermission !== undefined) {
+    if (await supportsAgyCliDirName(command)) {
+      const cliDirName = prepareAgyCliDir(toolPermission);
+      if (cliDirName) args.push("--cli_dir_name", cliDirName);
+    }
+  }
+
+  return { command, args, env };
+}
+
 /** Build `agy acp` spawn arguments honoring Pi's configured `toolPermission` when supported. */
 export async function resolveAcpArgsForToolPermission(
   toolPermission: AntigravityToolPermission = getConfiguredAgyToolPermission(),
   command: string = resolveAgyCommand()
 ): Promise<string[]> {
-  if (!(await supportsAgyCliDirName(command))) {
-    return ["acp"];
-  }
-  const cliDirName = prepareAgyCliDir(toolPermission);
-  return cliDirName ? ["acp", "--cli_dir_name", cliDirName] : ["acp"];
+  return (await resolveAcpLaunchConfig(toolPermission, command)).args;
 }
 
 /** Extract the version string from `agy --version` output. */
@@ -337,9 +398,17 @@ function parseAuthStatusSummary(stdout: string): string | undefined {
  */
 export async function checkAgyAuthStatus(
   command: string = resolveAgyCommand(),
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  profileName?: string
 ): Promise<AgyAuthStatus> {
-  const result = await runCapture(command, ["login", "--status"], DETECT_TIMEOUT_MS, signal);
+  const targetProfile = profileName ?? getActiveAgyProfileName();
+  const result = await runCapture(
+    command,
+    ["login", "--status"],
+    DETECT_TIMEOUT_MS,
+    signal,
+    getAgyCliEnv(targetProfile)
+  );
   if (result.code === null) {
     return { signedIn: false, supported: false };
   }
@@ -352,17 +421,21 @@ export async function checkAgyAuthStatus(
   ) {
     return { signedIn: false, supported: false };
   }
+  const summary = parseAuthStatusSummary(result.stdout);
   if (result.code === 0) {
+    const email = parseAgyEmailFromAuthSummary(summary);
+    if (email) updateAgyProfileEmail(targetProfile, email);
     return {
       signedIn: true,
       supported: true,
-      summary: parseAuthStatusSummary(result.stdout),
+      summary,
     };
   }
+  updateAgyProfileEmail(targetProfile, undefined);
   return {
     signedIn: false,
     supported: true,
-    summary: parseAuthStatusSummary(result.stdout),
+    summary,
   };
 }
 
@@ -370,11 +443,13 @@ export async function checkAgyAuthStatus(
  * Detect the CLI, its capabilities, auth status, and the local policy that
  * governs whether approval requests reach us.
  */
-export async function detectAgy(): Promise<AgyDetection> {
+export async function detectAgy(profileName?: string): Promise<AgyDetection> {
+  const targetProfile = profileName ?? getActiveAgyProfileName();
   const command = resolveAgyCommand();
   const detection: AgyDetection = {
     ok: false,
     command,
+    profile: targetProfile,
     supportsAcp: false,
     problems: [],
     warnings: [],
@@ -391,13 +466,15 @@ export async function detectAgy(): Promise<AgyDetection> {
 
   const [acpHelp, auth] = await Promise.all([
     runCapture(command, ["acp", "--help"]),
-    checkAgyAuthStatus(command),
+    checkAgyAuthStatus(command, undefined, targetProfile),
   ]);
 
   const helpText = `${acpHelp.stdout}\n${acpHelp.stderr}`;
   detection.supportsAcp = acpHelp.code === 0 && helpText.includes("Agent Client Protocol");
   detection.supportsCliDirName = acpHelp.code === 0 && helpText.includes("--cli_dir_name");
+  detection.supportsGeminiDir = acpHelp.code === 0 && helpText.includes("--gemini-dir");
   cachedSupportsCliDirName = { command, supported: detection.supportsCliDirName };
+  cachedSupportsGeminiDir = { command, supported: detection.supportsGeminiDir };
   if (!detection.supportsAcp) {
     detection.warnings.push(
       "This Antigravity CLI does not advertise the ACP server; falling back to headless print mode."
@@ -411,7 +488,7 @@ export async function detectAgy(): Promise<AgyDetection> {
     );
   }
 
-  detection.policy = readAgyPolicy();
+  detection.policy = readAgyPolicy(targetProfile);
   const configuredToolPermission = getConfiguredAgyToolPermission();
   detection.configuredToolPermission = configuredToolPermission;
   const globalToolPermission = detection.policy?.toolPermission ?? "request-review";

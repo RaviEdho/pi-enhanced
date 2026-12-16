@@ -18,6 +18,8 @@ import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-wor
 import { AcpClient } from "./acp-client.js";
 import { type Conversation, type ConversationConfig, forkConversation, resumeConversation } from "./acp-session.js";
 import { AGY_PROVIDER_ID, isAgyModel } from "./catalog.js";
+import { resolveAcpLaunchConfig } from "./detect.js";
+import { DEFAULT_AGY_PROFILE_NAME, getActiveAgyProfileName } from "./profiles.js";
 
 /** Custom entry name carrying this Pi session's Antigravity binding. */
 export const AGY_SESSION_ENTRY_TYPE = "antigravity-session";
@@ -34,6 +36,10 @@ export interface AgySessionBinding {
   /** When this Pi session last attached to it. */
   attachedAt: number;
   /**
+   * Antigravity profile that owns this session (`"default"` if omitted).
+   */
+  profile?: string;
+  /**
    * Pi session id this binding was written for.
    *
    * A fork copies its parent's transcript, so this is what separates "my
@@ -49,6 +55,7 @@ interface BindingEntryData {
   model?: unknown;
   cwd?: unknown;
   attachedAt?: unknown;
+  profile?: unknown;
   ownerSessionId?: unknown;
   /** Explicit detach marker: the next turn must start a fresh session. */
   cleared?: unknown;
@@ -70,6 +77,10 @@ export function looksLikeSessionId(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
+function parseBindingProfile(rawProfile: unknown): string {
+  return typeof rawProfile === "string" && rawProfile.trim() ? rawProfile.trim() : DEFAULT_AGY_PROFILE_NAME;
+}
+
 function parseBinding(entry: unknown): AgySessionBinding | undefined {
   if (!entry || typeof entry !== "object") return undefined;
   const raw = entry as BindingEntryData;
@@ -79,24 +90,33 @@ function parseBinding(entry: unknown): AgySessionBinding | undefined {
     model: typeof raw.model === "string" ? raw.model : undefined,
     cwd: typeof raw.cwd === "string" ? raw.cwd : process.cwd(),
     attachedAt: typeof raw.attachedAt === "number" ? raw.attachedAt : 0,
+    profile: parseBindingProfile(raw.profile),
     ownerSessionId: typeof raw.ownerSessionId === "string" ? raw.ownerSessionId : undefined,
   };
 }
 
 /**
- * The binding recorded on the active branch.
+ * The binding recorded on the active branch for the active (or given) profile.
  *
  * Only the leaf path counts: a fork that branched before the binding was
  * written must not inherit a sibling's session. `undefined` means either "never
  * had one" or "explicitly detached" — both start a fresh Antigravity session.
  */
-export function activeBinding(ctx: ExtensionContext): AgySessionBinding | undefined {
+export function activeBinding(
+  ctx: ExtensionContext,
+  profileName: string = getActiveAgyProfileName()
+): AgySessionBinding | undefined {
   const entries = ctx.sessionManager.getBranch();
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index]!;
     if (entry.type !== "custom" || entry.customType !== AGY_SESSION_ENTRY_TYPE) continue;
     const data = entry.data as BindingEntryData | undefined;
-    if (data?.cleared === true) return undefined;
+    const entryProfile = parseBindingProfile(data?.profile);
+    if (data?.cleared === true) {
+      if (data.profile === undefined || entryProfile === profileName) return undefined;
+      continue;
+    }
+    if (entryProfile !== profileName) continue;
     return parseBinding(data);
   }
   return undefined;
@@ -106,7 +126,7 @@ export function activeBinding(ctx: ExtensionContext): AgySessionBinding | undefi
 export function persistBinding(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
-  binding: { sessionId: string; model?: string; cwd: string }
+  binding: { sessionId: string; model?: string; cwd: string; profile?: string }
 ): void {
   ensurePiSessionPersisted(ctx);
   pi.appendEntry(AGY_SESSION_ENTRY_TYPE, {
@@ -114,6 +134,7 @@ export function persistBinding(
     model: binding.model,
     cwd: binding.cwd,
     attachedAt: Date.now(),
+    profile: binding.profile ?? getActiveAgyProfileName(),
     ownerSessionId: piSessionId(ctx),
   } satisfies BindingEntryData);
 }
@@ -357,8 +378,11 @@ export function piSessionId(ctx: ExtensionContext): string | undefined {
  * The marker is appended rather than the entry removed, because Pi sessions are
  * append-only and a fork may copy an older binding.
  */
-export function clearBinding(pi: ExtensionAPI): void {
-  pi.appendEntry(AGY_SESSION_ENTRY_TYPE, { cleared: true } satisfies BindingEntryData);
+export function clearBinding(pi: ExtensionAPI, profileName: string = getActiveAgyProfileName()): void {
+  pi.appendEntry(AGY_SESSION_ENTRY_TYPE, {
+    cleared: true,
+    profile: profileName,
+  } satisfies BindingEntryData);
 }
 
 /**
@@ -395,7 +419,9 @@ export function isForkedSession(ctx: ExtensionContext): boolean {
 /** Sessions `agy` remembers for the current workspace, newest first. */
 export async function listAgySessions(cwd: string, signal?: AbortSignal): Promise<AgySessionSummary[]> {
   if (signal?.aborted) return [];
-  const client = AcpClient.spawn();
+  const launch = await resolveAcpLaunchConfig();
+  if (signal?.aborted) return [];
+  const client = AcpClient.spawn(launch.command, launch.args, { env: launch.env });
   const onAbort = () => client.close();
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
@@ -444,7 +470,8 @@ export async function lastAgyActivity(
   /** Called with the Pi clock's reading of the response, to detect clock skew. */
   observe?: (serverNow: Date) => void
 ): Promise<Date | undefined> {
-  const client = AcpClient.spawn();
+  const launch = await resolveAcpLaunchConfig();
+  const client = AcpClient.spawn(launch.command, launch.args, { env: launch.env });
   try {
     await client.request(
       "initialize",

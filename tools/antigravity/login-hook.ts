@@ -37,6 +37,7 @@ import {
 } from "./detect.js";
 import { loginAgyCli, logoutAgyCli, setupAgyCli } from "./lifecycle.js";
 import { isPipeRunning } from "./pipe.js";
+import { getActiveAgyProfile } from "./profiles.js";
 
 const AUTH_PROBE_TTL_MS = 5_000;
 
@@ -292,7 +293,9 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
         return nativeGetProviderAuthStatus.call(runtime, providerId);
       }
       if (isSignedIn()) {
-        return { configured: true, source: "environment", label: "agy CLI" };
+        const profile = getActiveAgyProfile();
+        const label = profile.isDefault ? "agy CLI" : `agy CLI (${profile.name})`;
+        return { configured: true, source: "environment", label };
       }
       return { configured: false };
     };

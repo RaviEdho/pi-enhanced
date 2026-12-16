@@ -32,6 +32,12 @@ export async function runAntigravityTask(options: AntigravityTaskOptions): Promi
   if (!detection.ok) {
     return { detection, error: detection.problems.join(" ") };
   }
+  if (!detection.supportsAcp && detection.auth?.supported && !detection.auth.signedIn) {
+    return {
+      detection,
+      error: "Antigravity CLI is not signed in. Run /antigravity login to authenticate.",
+    };
+  }
   const effectiveOptions: AntigravityTaskOptions = {
     ...options,
     toolPermission: options.toolPermission ?? getConfiguredAgyToolPermission(),

@@ -50,7 +50,7 @@ The single most important rule, and the one a naive port violates:
 |---|---|
 | Antigravity models selectable in `/model` | Not a provider; a tool |
 | Pi's tool loop drives Gemini/Claude through Antigravity entitlements | Antigravity's own loop runs the task |
-| `/usage` via direct scraper; multi-account failover | `/usage` retained via `agy -p "/usage"`; failover removed (single identity) |
+| `/usage` via direct scraper; multi-account failover | `/usage` retained via `agy usage --json` / `agy -p "/usage"` for the active profile; multi-account pooling/failover removed (manual profile switching only) |
 
 This is a real downgrade in integration depth and no implementation removes it.
 
@@ -286,7 +286,8 @@ tools/antigravity/
   run.ts              delegation facade choosing ACP or headless fallback (used by `tools/subagent/`)
   pipe.ts             pipe-mode lifecycle, multi-turn `Conversation` orchestration, `input` hook, telemetry
   pricing.ts          API-equivalent USD cost estimation from `@earendil-works/pi-ai` built-in catalogs
-  session-bindings.ts persists which Antigravity session a Pi transcript continues; resume, list, picker labels
+  profiles.ts         isolated manual profile store (`default` + named profiles under `~/.pi/agent/antigravity-profiles/<name>/`), CLI `HOME` env and `--gemini-dir` isolation without reading/swapping tokens
+  session-bindings.ts persists which Antigravity session a Pi transcript continues (scoped per profile); resume, list, picker labels
   entry-renderer.ts   TUI entry renderers for `antigravity-user`, `antigravity-thinking`, `antigravity-stream`, `antigravity-tool`, `antigravity-turn`
   thinking-block.ts   live mutable Markdown thinking blocks per reasoning segment (never truncated)
   stream-block.ts     live mutable Markdown response segments updated in place as `agent_message_chunk` streams
@@ -517,9 +518,10 @@ User-initiated lifecycle commands (`tools/antigravity/lifecycle.ts`, `tools/anti
 
 - `/antigravity` — interactive hub (`tools/antigravity/dialog.ts`):
   - If `agy` is not installed, walks directly through `setupAgyCli` (Terms confirmation → in-Pi progress dialog for the official installer → in-Pi Codex-style login dialog for `agy login` → model discovery) and then opens the main Antigravity dialog.
-  - If `agy` is installed but not signed in, opens the Antigravity dialog showing `Auth: not signed in` with a single **Sign in** action, returning to the main dialog after sign-in completes.
-  - If `agy` is installed and signed in, opens the interactive status and action dialog (refresh models, session resume/fork/detach/compact, plugin install/reinstall, CLI update, sign out) without printing to the transcript.
+  - If `agy` is installed but not signed in, opens the Antigravity dialog showing `Auth: not signed in` with a **Sign in** action (plus **Switch account** when other profiles exist), returning to the main dialog after sign-in completes.
+  - If `agy` is installed and signed in, opens the interactive status and action dialog (refresh models, account switching, session resume/fork/detach/compact, plugin install/reinstall, CLI update, sign out) without printing to the transcript.
   - Outside interactive UI (headless) or via `/antigravity status`, prints the plain-text status report.
+- `/antigravity account [list | use <name> | add <name> [--no-browser] | remove <name>]` — strictly manual profile switcher (also reachable via **Account** in `/antigravity`). `default` uses normal `~/.gemini/`; named profiles live under `~/.pi/agent/antigravity-profiles/<name>/.gemini/` (isolated via `HOME`/`USERPROFILE` for `agy` CLI subcommands and `--gemini-dir` for `agy acp`, keeping real `HOME` intact for tools). Never pools, auto-rotates, or polls inactive profiles.
 - `/antigravity setup [--no-browser] [--dir <path>]` — direct guided onboarding: installs `agy` if missing, signs in if unauthenticated, syncs the global Compressor/Scout plugin (`~/.gemini/config/plugins/pi-enhanced`), and refreshes virtual models.
 - `/antigravity install [--dir <path>] [--accept-terms]` — requires explicit user confirmation referencing <https://antigravity.google/terms/> before fetching and running Google's official installer (`install.sh` / `install.ps1`) inside an in-Pi progress dialog.
 - `/antigravity update` — closes any idle ACP process, runs `agy update` inside an in-Pi progress dialog, and refreshes models.

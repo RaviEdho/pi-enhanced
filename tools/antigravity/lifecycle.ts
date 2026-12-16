@@ -36,6 +36,7 @@ import {
   AgyLoginDialog,
   AgyProgressDialog,
   confirmAgyPrompt,
+  createAgyInputView,
   createAgySelectorView,
   extractInstallerError,
   formatInstallPromptBody,
@@ -46,6 +47,7 @@ import {
   type AgyProgressDialogOptions,
 } from "./lifecycle-ui.js";
 import { closePipeProcess } from "./pipe.js";
+import { getActiveAgyProfileName, getAgyCliEnv, updateAgyProfileEmail } from "./profiles.js";
 import type { AgyAuthStatus, AgyDetection } from "./types.js";
 
 export const AGY_TERMS_URL = "https://antigravity.google/terms/";
@@ -143,7 +145,12 @@ function terminateChild(
   child.once("close", () => clearTimeout(timer));
 }
 
-function spawnInherited(command: string, args: string[], cwd?: string): Promise<ChildExitResult> {
+function spawnInherited(
+  command: string,
+  args: string[],
+  cwd?: string,
+  env?: NodeJS.ProcessEnv
+): Promise<ChildExitResult> {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (result: ChildExitResult) => {
@@ -153,6 +160,7 @@ function spawnInherited(command: string, args: string[], cwd?: string): Promise<
     };
     const child = spawn(command, args, {
       cwd,
+      env,
       stdio: "inherit",
     });
     child.on("error", (error) => {
@@ -239,7 +247,8 @@ function runCaptured(
   command: string,
   args: string[],
   timeoutMs: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv
 ): Promise<{
   code: number | null;
   stdout: string;
@@ -255,7 +264,7 @@ function runCaptured(
     let stdout = "";
     let stderr = "";
     let settled = false;
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
     const onAbort = () => {
       terminateChild(child);
       finish({ code: null, stdout, stderr, cancelled: true });
@@ -308,6 +317,7 @@ export interface ProgressHooks {
 interface TuiFlowLoginOptions {
   afterAuth?: PostAuthStep;
   completedSteps?: string[];
+  profileName?: string;
 }
 
 /**
@@ -329,6 +339,14 @@ export interface TuiFlowSession {
     title: string,
     options: string[],
     renderDescription?: (theme: Theme) => string
+  ): Promise<string | undefined>;
+  input(
+    title: string,
+    placeholder: string,
+    options?: {
+      description?: string;
+      validate?: (value: string) => string | undefined;
+    }
   ): Promise<string | undefined>;
   runProgress<R>(
     title: string,
@@ -462,6 +480,26 @@ export async function runInTuiFlow<T>(
           const description = renderDescription ? renderDescription(theme) : undefined;
           return runSelectorStep(title, choices, (choice) => choice, undefined, description);
         },
+        input(title, placeholder, inputOptions) {
+          return showView<string | undefined>(
+            (finish) =>
+              createAgyInputView(
+                tui,
+                theme,
+                title,
+                placeholder,
+                (value) => {
+                  const err = inputOptions?.validate?.(value);
+                  if (err) return err;
+                  finish(value);
+                  return undefined;
+                },
+                () => finish(undefined),
+                { description: inputOptions?.description, keybindings }
+              ),
+            undefined
+          );
+        },
         async runProgress(title, initialMessage, task, dialogOptions) {
           const controller = new AbortController();
           if (flowAborted) {
@@ -508,6 +546,7 @@ export async function runInTuiFlow<T>(
 
             const child = spawn(command, loginArgs, {
               cwd: ctx.cwd,
+              env: getAgyCliEnv(loginOpts.profileName),
               stdio: ["pipe", "pipe", "pipe"],
             });
 
@@ -610,7 +649,7 @@ export async function runInTuiFlow<T>(
               dialog.showSubmitting("Completing Antigravity sign-in...");
 
               void (async () => {
-                const authStatus = await checkAgyAuthStatus(command);
+                const authStatus = await checkAgyAuthStatus(command, undefined, loginOpts.profileName);
                 if (settled || cancelled) return;
                 if (authStatus.supported && !authStatus.signedIn) {
                   finish({ code, signal, authStatus, afterAuthRan: false });
@@ -1272,7 +1311,8 @@ async function runGenericUiLogin(
   ctx: ExtensionContext,
   command: string,
   loginArgs: string[],
-  expectManual: boolean
+  expectManual: boolean,
+  profileName?: string
 ): Promise<LoginProcessResult> {
   return new Promise((resolve) => {
     let settled = false;
@@ -1284,6 +1324,7 @@ async function runGenericUiLogin(
 
     const child = spawn(command, loginArgs, {
       cwd: ctx.cwd,
+      env: getAgyCliEnv(profileName),
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -1373,6 +1414,8 @@ export interface LoginOptions {
   flow?: TuiFlowSession;
   /** Optional external abort signal (e.g. from `/login`). */
   signal?: AbortSignal;
+  /** Target Antigravity profile name (defaults to the active profile). */
+  profileName?: string;
 }
 
 async function runLoginCore(
@@ -1422,6 +1465,7 @@ async function runLoginCore(
   // Ensure any existing ACP process restarts with the new auth state.
   closePipeProcess();
 
+  const targetProfile = options.profileName ?? getActiveAgyProfileName();
   const command = detection.command || resolveAgyCommand();
   const loginArgs = useNoBrowser ? ["login", "--no-browser"] : ["login"];
 
@@ -1430,11 +1474,12 @@ async function runLoginCore(
     exit = await flow.runLogin(command, loginArgs, useNoBrowser, {
       afterAuth: options.afterAuth,
       completedSteps,
+      profileName: targetProfile,
     });
   } else if (ctx.hasUI) {
-    exit = await runGenericUiLogin(ctx, command, loginArgs, useNoBrowser);
+    exit = await runGenericUiLogin(ctx, command, loginArgs, useNoBrowser, targetProfile);
   } else {
-    exit = await spawnInherited(command, loginArgs, ctx.cwd);
+    exit = await spawnInherited(command, loginArgs, ctx.cwd, getAgyCliEnv(targetProfile));
   }
 
   if (exit.cancelled) {
@@ -1460,7 +1505,7 @@ async function runLoginCore(
     };
   }
 
-  const status = exit.authStatus ?? (await checkAgyAuthStatus(command));
+  const status = exit.authStatus ?? (await checkAgyAuthStatus(command, undefined, targetProfile));
   const updatedDetection = withUpdatedAuth(detection, status);
   if (status.supported && !status.signedIn) {
     return {
@@ -1517,7 +1562,8 @@ export async function loginAgyCli(
     };
   }
 
-  const detection = options.initialDetection ?? (await detectAgy());
+  const targetProfile = options.profileName ?? getActiveAgyProfileName();
+  const detection = options.initialDetection ?? (await detectAgy(targetProfile));
   if (!detection.ok) {
     return {
       ok: false,
@@ -1617,6 +1663,8 @@ export interface LogoutOptions {
   flow?: TuiFlowSession;
   /** Optional external abort signal (e.g. from `/logout`). */
   signal?: AbortSignal;
+  /** Target Antigravity profile name (defaults to the active profile). */
+  profileName?: string;
 }
 
 async function runLogoutCore(
@@ -1624,6 +1672,7 @@ async function runLogoutCore(
   options: LogoutOptions,
   flow?: TuiFlowSession
 ): Promise<LifecycleResult> {
+  const targetProfile = options.profileName ?? getActiveAgyProfileName();
   const detectWithSignal = (signal?: AbortSignal): Promise<AgyDetection | undefined> =>
     new Promise<AgyDetection | undefined>((resolve) => {
       if (signal?.aborted) {
@@ -1632,7 +1681,7 @@ async function runLogoutCore(
       }
       const onAbort = () => resolve(undefined);
       signal?.addEventListener("abort", onAbort, { once: true });
-      detectAgy().then(
+      detectAgy(targetProfile).then(
         (value) => {
           signal?.removeEventListener("abort", onAbort);
           resolve(value);
@@ -1709,12 +1758,18 @@ async function runLogoutCore(
       signal && options.signal
         ? AbortSignal.any([signal, options.signal])
         : (signal ?? options.signal);
-    const result = await runCaptured(command, ["logout"], LOGOUT_TIMEOUT_MS, combinedSignal);
+    const result = await runCaptured(
+      command,
+      ["logout"],
+      LOGOUT_TIMEOUT_MS,
+      combinedSignal,
+      getAgyCliEnv(targetProfile)
+    );
     if (result.cancelled || combinedSignal?.aborted) {
       return { cancelled: true as const };
     }
     if (result.code !== 0 && !result.spawnError) {
-      const postAuth = await checkAgyAuthStatus(command, combinedSignal);
+      const postAuth = await checkAgyAuthStatus(command, combinedSignal, targetProfile);
       if (combinedSignal?.aborted) {
         return { cancelled: true as const };
       }
@@ -1787,6 +1842,7 @@ async function runLogoutCore(
     };
   }
 
+  updateAgyProfileEmail(targetProfile, undefined);
   const signedOutDetection = detection.auth?.supported
     ? withUpdatedAuth(detection, { supported: true, signedIn: false })
     : detection;
