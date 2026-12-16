@@ -12,6 +12,10 @@ export interface DiscordChannelReplies {
   contextMessages?: number;
   /** Log redacted router context excerpts and metadata; off by default. */
   logContext?: boolean;
+  /** Maximum wait per routing decision in seconds (1–60; defaults to 10). */
+  timeoutSeconds?: number;
+  /** Reasoning effort for the routing classifier ("off", "minimal", or "low"; defaults to "off"). */
+  routerReasoning?: "off" | "minimal" | "low";
   /** Escalate a channel reply that used editing, shell, or delegation tools. */
   escalate: boolean;
   /** Escalate a repeat mention from the same participant in the same channel. */
@@ -209,6 +213,10 @@ function isValidChannelReplies(value: unknown): boolean {
   if (entry.logContext !== undefined && typeof entry.logContext !== "boolean") return false;
   if (entry.contextMessages !== undefined &&
       (!Number.isInteger(entry.contextMessages) || entry.contextMessages < 0 || entry.contextMessages > 25)) return false;
+  if (entry.timeoutSeconds !== undefined &&
+      (!Number.isInteger(entry.timeoutSeconds) || entry.timeoutSeconds < 1 || entry.timeoutSeconds > 60)) return false;
+  if (entry.routerReasoning !== undefined &&
+      entry.routerReasoning !== "off" && entry.routerReasoning !== "minimal" && entry.routerReasoning !== "low") return false;
   if (entry.routerModel !== undefined && entry.routerModel !== "pi-default" &&
       entry.routerModel !== "gateway-default" && !isModelChoice(entry.routerModel)) return false;
   return true;
@@ -226,6 +234,8 @@ function readChannelReplies(value: unknown): DiscordChannelReplies {
     mode: entry.mode ?? "always-thread",
     contextMessages: entry.contextMessages ?? 5,
     logContext: entry.logContext === true,
+    timeoutSeconds: entry.timeoutSeconds ?? 10,
+    routerReasoning: entry.routerReasoning ?? "off",
     ...(entry.routerModel === "pi-default" || entry.routerModel === "gateway-default" || isModelChoice(entry.routerModel)
       ? { routerModel: entry.routerModel } : {}),
     escalate: entry.escalate !== false,

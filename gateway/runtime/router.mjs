@@ -8,13 +8,13 @@ import { sendAgentReply } from "./agent-replies.mjs";
 import { getThreadSessionKey, makeThreadName } from "./threads.mjs";
 import { log, safeErrorName, summarizeDiscordError } from "./logging.mjs";
 import { getChannelSessionKey, trackChannelReplies } from "./channel-sessions.mjs";
-import { DECISION_TIMEOUT_MS } from "./route-decider.mjs";
+import { resolveDecisionTimeoutMs } from "./route-decider.mjs";
 import { isLegacyScheduledAgentResult } from "./scheduled-replies.mjs";
 export { getChannelSessionKey } from "./channel-sessions.mjs";
 
 /** Tools that mean a channel reply did real work, so the topic needs a thread. */
 const ESCALATING_TOOLS = new Set([
-  "bash", "discord_gateway_restart", "edit", "set_working_directory",
+  "bash", "discord_gateway_restart", "discord_schedule", "edit", "set_working_directory",
   "subagent", "subagent_status", "write",
 ]);
 /** A second mention this soon after a channel reply continues the same topic. */
@@ -257,7 +257,7 @@ export function createMessageRouter({ client, config, allowedUsers, allowedChann
           let timer;
           try {
             await Promise.race([getReplyContext(), new Promise((resolve) => {
-              timer = setTimeout(resolve, Math.max(0, DECISION_TIMEOUT_MS - (Date.now() - startedAt)));
+              timer = setTimeout(resolve, Math.max(0, resolveDecisionTimeoutMs(turnConfig) - (Date.now() - startedAt)));
               timer.unref?.();
             })]);
           } finally { clearTimeout(timer); }

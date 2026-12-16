@@ -82,7 +82,7 @@ export function readGatewayConfig(configPath) {
     toolCallVisibility: withDefaults({ channels: false, threads: true, dms: true }, config.toolCallVisibility),
     tableRendering: withDefaults({ enabled: false, showTitleFooter: false, attachMarkdown: false }, config.tableRendering),
     channelReplies: {
-      ...withDefaults({ mode: "always-thread", escalate: true, followUp: true, contextMessages: 5, logContext: false }, config.channelReplies),
+      ...withDefaults({ mode: "always-thread", escalate: true, followUp: true, contextMessages: 5, logContext: false, timeoutSeconds: 10, routerReasoning: "off" }, config.channelReplies),
       routerModel: isModelChoice(config.channelReplies?.routerModel)
         ? { provider: config.channelReplies.routerModel.provider, id: config.channelReplies.routerModel.id }
         : config.channelReplies?.routerModel,
@@ -209,6 +209,9 @@ export function isValidChannelReplies(value) {
   if (value.logContext !== undefined && typeof value.logContext !== "boolean") return false;
   if (value.contextMessages !== undefined &&
       (!Number.isInteger(value.contextMessages) || value.contextMessages < 0 || value.contextMessages > 25)) return false;
+  if (value.timeoutSeconds !== undefined &&
+      (!Number.isInteger(value.timeoutSeconds) || value.timeoutSeconds < 1 || value.timeoutSeconds > 60)) return false;
+  if (value.routerReasoning !== undefined && !["off", "minimal", "low"].includes(value.routerReasoning)) return false;
   if (value.routerModel !== undefined && value.routerModel !== "pi-default" && value.routerModel !== "gateway-default") {
     if (!isModelChoice(value.routerModel)) return false;
   }

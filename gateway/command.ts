@@ -13,9 +13,11 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
 import { refreshProviderCatalogs } from "../providers/refresh.js";
 import { isAgyModel } from "../tools/antigravity/catalog.js";
 import { getAvailablePickerModels } from "../ux/available-models.js";
+import { formatThinkingOverride } from "../ux/thinking-levels.js";
 import { DiscordConfirmationDialog, type DiscordConfirmationDialogOptions } from "./confirm-dialog.js";
 import { defaultThinkingSetting } from "./default-thinking.js";
 import { DiscordInputDialog } from "./input-dialog.js";
@@ -356,8 +358,12 @@ async function showConfigureMenu(ctx: ExtensionCommandContext): Promise<void> {
       contextSetting(ctx, config),
       ...(replies.mode === "auto" ? [
         openSetting("picker", "routing-model", "Routing model", routingModelLabel(replies.routerModel),
-          "Use the cheapest authenticated model, Pi's default, the gateway's default, or a specific model. Each routing decision costs one model call; failures start a thread.",
+          (replies.routerReasoning ?? "off") !== "off"
+            ? "Filtered to minimal/low thinking models while routing reasoning is enabled. Each routing decision costs one model call; failures start a thread."
+            : "Use the cheapest authenticated model, Pi's default, the gateway's default, or a specific model. Each routing decision costs one model call; failures start a thread.",
           () => configureRoutingModel(ctx, config)),
+        routingReasoningSetting(ctx, config),
+        routingTimeoutSetting(ctx, config),
         contextSetting(ctx, config, true),
         toggleSetting("routing-context-logs", "Routing context logs", replies.logContext === true,
           "Save redacted excerpts of quoted Discord history and routing metadata to the local gateway log. Redaction is best effort; turn it off after troubleshooting.",
@@ -838,6 +844,57 @@ function channelReplyModeLabel(mode: DiscordChannelReplyMode): string {
   return mode === "always-thread" ? "always thread" : mode === "channel" ? "channel only" : "model decides";
 }
 
+function supportsRoutingReasoning(model: Model<Api>): boolean {
+  const levels = getSupportedThinkingLevels(model);
+  return levels.includes("minimal") || levels.includes("low");
+}
+
+function routingReasoningSetting(ctx: ExtensionCommandContext, config: DiscordGatewayConfig): DiscordSettingRow {
+  const current = config.channelReplies.routerReasoning ?? "off";
+  return cycleSetting<"off" | "minimal" | "low">(
+    "routing-reasoning",
+    "Routing reasoning",
+    current,
+    "Thinking effort for the routing classifier. Off is fastest; minimal or low can improve tricky classifications and filters Routing model to minimal/low thinking models.",
+    ["off", "minimal", "low"],
+    (value) => value,
+    (value) => {
+      const explicit = typeof config.channelReplies.routerModel === "object" ? config.channelReplies.routerModel : undefined;
+      const explicitModel = explicit
+        ? ctx.modelRegistry.getAll().find((m) => m.provider === explicit.provider && m.id === explicit.id)
+        : undefined;
+      const incompatibleHint = value !== "off" && explicitModel && !supportsRoutingReasoning(explicitModel)
+        ? ` Current routing model (${explicitModel.provider}/${explicitModel.id}) does not support minimal/low thinking; open Routing model to choose a supported model.`
+        : "";
+      saveGatewayConfig(
+        ctx,
+        config,
+        { channelReplies: { ...config.channelReplies, routerReasoning: value } },
+        `Routing reasoning set to ${value}.${incompatibleHint}`,
+      );
+    },
+  );
+}
+
+function routingTimeoutSetting(ctx: ExtensionCommandContext, config: DiscordGatewayConfig): DiscordSettingRow {
+  const current = config.channelReplies.timeoutSeconds ?? 10;
+  const values = [...new Set([6, 8, 10, 12, 15, 20, current])].sort((a, b) => a - b);
+  return cycleSetting(
+    "routing-timeout",
+    "Routing timeout",
+    current,
+    "Maximum time waited for context fetch and the routing model before falling back to a thread (default 10s). Increase if using reasoning or slower providers.",
+    values,
+    (seconds) => `${seconds}s`,
+    (seconds) => saveGatewayConfig(
+      ctx,
+      config,
+      { channelReplies: { ...config.channelReplies, timeoutSeconds: seconds } },
+      `Routing timeout set to ${seconds}s.`,
+    ),
+  );
+}
+
 function routingModelLabel(model: DiscordGatewayConfig["channelReplies"]["routerModel"]): string {
   if (model === "pi-default") return "Pi default";
   if (model === "gateway-default") return "Gateway default";
@@ -851,36 +908,49 @@ function contextMessagesLabel(count: number): string {
 async function configureRoutingModel(ctx: ExtensionCommandContext, config: DiscordGatewayConfig): Promise<void> {
   const refresh = refreshProviderCatalogs(ctx);
   const routerModel = config.channelReplies.routerModel;
+  const routerReasoning = config.channelReplies.routerReasoning ?? "off";
+  const reasoningEnabled = routerReasoning !== "off";
   const currentValue = typeof routerModel === "string" ? routerModel : routerModel ? `${routerModel.provider}/${routerModel.id}` : "";
   const models = (await getAvailablePickerModels(ctx))
-    .filter((model) => !isAgyModel(model))
+    .filter((model) => !isAgyModel(model) && (!reasoningEnabled || supportsRoutingReasoning(model)))
     .map((model) => ({ value: `${model.provider}/${model.id}`, model }))
     .sort((a, b) => a.value.localeCompare(b.value));
   const choices = [
     {
       value: "",
       label: "Cheapest available",
-      description: "Use the lowest-cost authenticated chat model at decision time",
+      description: reasoningEnabled
+        ? "Use the lowest-cost authenticated minimal/low-thinking chat model at decision time"
+        : "Use the lowest-cost authenticated chat model at decision time",
     },
     {
       value: "pi-default",
       label: "Pi default",
-      description: "Follow Pi's global saved default at each decision; missing/unavailable defaults start a thread",
+      description: reasoningEnabled
+        ? "Follow Pi's global saved default (must support minimal/low thinking); missing/incompatible defaults start a thread"
+        : "Follow Pi's global saved default at each decision; missing/unavailable defaults start a thread",
     },
     {
       value: "gateway-default",
       label: "Gateway default",
-      description: "Follow the gateway's configured default; use the cheapest authenticated model when unset",
+      description: reasoningEnabled
+        ? "Follow the gateway's configured default (must support minimal/low thinking); fallback uses cheapest supported model"
+        : "Follow the gateway's configured default; use the cheapest authenticated model when unset",
     },
-    ...models.map(({ value, model }) => ({
-      value,
-      label: value,
-      description: model.name,
-    })),
+    ...models.map(({ value, model }) => {
+      const effective = reasoningEnabled ? formatThinkingOverride(routerReasoning, model) : undefined;
+      return {
+        value,
+        label: value,
+        description: effective && effective !== routerReasoning ? `${model.name} (${effective})` : model.name,
+      };
+    }),
   ];
   const selected = await selectDiscordModel(ctx, choices, currentValue, refresh, {
     title: "Discord Routing Model",
-    description: "Chooses channel or thread replies. Defaults are followed at decision time.",
+    description: reasoningEnabled
+      ? "Chooses channel or thread replies (filtered to minimal/low thinking models). Defaults are followed at decision time."
+      : "Chooses channel or thread replies. Defaults are followed at decision time.",
   });
   if (selected === undefined) return;
   if (selected === currentValue) {

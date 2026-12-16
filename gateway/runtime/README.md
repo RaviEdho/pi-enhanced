@@ -297,9 +297,11 @@ callbacks where commands and lifecycle depend on each other.
   gateway model falls back to cheapest. Resolve both default-following choices at
   every decision, including after warming, so changes are not pinned in the model
   registry cache. Unavailable configured targets still fall back to a thread.
-  The six-second deadline bounds context reads,
+  The configured timeout deadline (`channelReplies.timeoutSeconds`, default 10s) bounds context reads,
   model loading, and completion even if a provider ignores cancellation; also pass its abort signal to the
-  request. Never reuse a conversation child, because overlapping prompts are refused.
+  request. `channelReplies.routerReasoning` (`"off"` default, `"minimal"`, or `"low"`) controls classifier
+  thinking effort and filters available/cheapest models to minimal/low-thinking-capable models when enabled.
+  Never reuse a conversation child, because overlapping prompts are refused.
   Keep the task framing in the user turn, not the system prompt, omit `temperature`
   (subscription transports reject it),
   cap output tokens, and never log the returned prose or the current message body.
@@ -458,7 +460,7 @@ callbacks where commands and lifecycle depend on each other.
   error, or an unlabeled response. Never block or drop a reply on the decision.
 - With escalation enabled in `auto` mode, a channel reply can escalate deterministically. Two
   independent switches: `escalate` moves a channel run that used `bash`, `edit`, `write`,
-  `subagent`, `set_working_directory`, or `discord_gateway_restart` into a thread after its
+  `subagent`, `set_working_directory`, `discord_schedule`, or `discord_gateway_restart` into a thread after its
   reply is delivered (read-only channel replies stay put); `followUp` sends the same user's
   repeat mention in that channel within ten minutes straight to a thread without asking the
   model. Disable `followUp` to let the routing model decide every mention. Escalation registers
