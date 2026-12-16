@@ -225,7 +225,7 @@ export class QuotaManager {
     maxAgeMs: number = DEFAULT_CACHE_TTL_MS
   ): Promise<ProviderUsageReport | null> {
     const entry = this.cache.get(account.id);
-    const age = account.provider === "ollama-cloud" || account.provider === "tokenharbor" || account.provider === "openkodo" || account.provider === OPENCODE_GO_ID
+    const age = account.provider === "ollama-cloud" || account.provider === "tokenharbor" || account.provider === "openkodo" || account.provider === "sail" || account.provider === OPENCODE_GO_ID
       ? Math.max(maxAgeMs, 60_000) : maxAgeMs;
     try {
       const report = await this.refreshReport(account.id, async (): Promise<ProviderUsageReport> => {
@@ -256,6 +256,9 @@ export class QuotaManager {
         } else if (account.provider === "openkodo") {
           const { fetchOpenKodoUsage } = await import("../ux/usage/openkodo.js");
           report = await fetchOpenKodoUsage(token, usageAccountIdentity(account), signal);
+        } else if (account.provider === "sail") {
+          const { fetchSailUsage } = await import("../ux/usage/sail.js");
+          report = await fetchSailUsage(token, usageAccountIdentity(account), signal);
         } else if (account.provider === "tokenharbor") {
           const { fetchTokenHarborUsage } = await import("../ux/usage/tokenharbor.js");
           report = await fetchTokenHarborUsage(token, usageAccountIdentity(account), signal, account.planType);

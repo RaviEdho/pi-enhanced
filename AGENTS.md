@@ -15,6 +15,7 @@ Upstream review checkpoints for the RTK-inspired compressor and FFF-inspired Sco
   - **Command Code**: `https://api.commandcode.ai/provider/v1`, loopback OAuth (`/login commandcode`) or `COMMANDCODE_API_KEY`, dynamic models, Anthropic/OpenAI protocol routing, plan gating/credit bypass, and quota monitoring (`/alpha/billing/credits`).
   - **Kenari**: `https://kenari.id/v1`, loopback OAuth PKCE (`/login kenari`) or `KENARI_API_KEY`, dynamic models/pricing, plan gating (`/api/plans`), prepaid IDR bypass/balance (`/v1/account/balance`), reasoning translation, multi-account failover, and quotas (`/v1/account/quota`).
   - **OpenKodo**: Experimental subscription integration (`https://api.openkodo.dev/v1`), `/login openkodo` or `OPENKODO_API_KEY`, authenticated key-scoped discovery with last-verified cache fallback, exact reasoning tiers (DeepSeek/GLM `off` via thinking-disabled), 429/402-only multi-account failover, and read-only rolling-window usage from `/api/plugin/usage`. No OAuth minting, static catalog, or wallet reporting.
+  - **Sail Research**: Inference integration (`https://api.sailresearch.com/v1`), `/login sail` or `SAIL_API_KEY`, authenticated `/v1/models` discovery strictly intersected with `docs.sailresearch.com/models` and `docs.sailresearch.com/pricing.md` (with last-verified cache fallback and unpublished output caps omitted via `maxTokens: 0`), ASAP and Balanced service tiers over Chat Completions (`max_completion_tokens`, `store` omitted, always-on reasoning models omitting `reasoning_effort: none`), Flex tier over background Responses polling (`background: true` + `GET /v1/responses/{id}`), 429/402/503 multi-account failover, and prepaid credit balance + inference spend from `GET /v2/usage/summary`.
   - **Codex**: Account model discovery and usage reporting; the managed OpenAI ChatGPT provider was retired.
   - **Ollama**: Model discovery and integration.
   - **OpenCode Go**: Native Pi catalog and inference, saved-key failover with session affinity, and read-only `/zen/go/v1/usage` reporting.
@@ -92,6 +93,7 @@ README.md                    User documentation
   - Command Code: `https://api.commandcode.ai/provider/v1/models`.
   - Command Code: `https://api.commandcode.ai/provider/v1/models`.
   - Kenari: `https://kenari.id/v1/models` and `https://kenari.id/api/public/pricing`.
+  - Sail Research: `https://api.sailresearch.com/v1/models` strictly intersected with `https://docs.sailresearch.com/models` and `https://docs.sailresearch.com/pricing.md`.
   - Codex: its documented catalog and verified entitlement data; never invent plan access.
 
 ### New provider / endpoint integrations

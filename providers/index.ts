@@ -4,6 +4,7 @@ import { registerCommandCodeProvider } from "./commandcode/register.js";
 import { registerKenariProvider } from "./kenari/register.js";
 import { registerTokenHarborProvider } from "./tokenharbor/register.js";
 import { registerOpenKodoProvider } from "./openkodo/register.js";
+import { registerSailProvider } from "./sail/register.js";
 import { registerOllamaProvider } from "./ollama/index.js";
 import { registerOpenCodeGoProvider } from "./opencode-go/register.js";
 
@@ -13,6 +14,7 @@ import { registerOpenCodeGoProvider } from "./opencode-go/register.js";
  * - Kenari (kenari.id)
  * - Token Harbor (tokenharbor.ai)
  * - OpenKodo subscription (openkodo.dev)
+ * - Sail Research (api.sailresearch.com)
  * - OpenAI Codex dynamic plan filter
  * - OpenCode Go native-provider account support
  */
@@ -21,6 +23,7 @@ export async function registerProviders(pi: ExtensionAPI): Promise<void> {
   await registerKenariProvider(pi);
   registerTokenHarborProvider(pi);
   registerOpenKodoProvider(pi);
+  registerSailProvider(pi);
   registerOpenCodeGoProvider(pi);
   await registerOllamaProvider(pi);
   await registerCodexFilter(pi);
@@ -37,5 +40,6 @@ export {
   registerKenariProvider,
   registerTokenHarborProvider,
   registerOpenKodoProvider,
+  registerSailProvider,
   registerOllamaProvider,
 };

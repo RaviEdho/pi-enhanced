@@ -31,9 +31,11 @@ import { fetchCommandCodeUsage } from "./commandcode.js";
 import { fetchKenariUsage } from "./kenari.js";
 import { fetchTokenHarborUsage } from "./tokenharbor.js";
 import { fetchOpenKodoUsage } from "./openkodo.js";
+import { fetchSailUsage } from "./sail.js";
 import { getOpenCodeGoEnvAccount, OPENCODE_GO_ID, OPENCODE_GO_NAME } from "../../providers/opencode-go/credentials.js";
 import { fetchOpenCodeGoUsage } from "./opencode-go.js";
 import { USAGE_TTL_MS as OPENKODO_USAGE_TTL_MS } from "../../providers/openkodo/constants.js";
+import { USAGE_TTL_MS as SAIL_USAGE_TTL_MS } from "../../providers/sail/constants.js";
 import { ALLOWANCE_TTL_MS } from "../../providers/tokenharbor/constants.js";
 import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.js";
 import { fallbackUsageIdentity, usageAccountIdentity } from "./identity.js";
@@ -452,6 +454,32 @@ export async function collectUsageReports(
     })());
   }
 
+  const sailSession = options?.currentProvider === "sail"
+    ? balancer.getSessionAccount("sail", options.sessionId, options.currentModelId) : undefined;
+  const sailPromises: Promise<ProviderUsageReport>[] = [];
+  for (const account of store.list("sail")) {
+    if (signal?.aborted) break;
+    sailPromises.push((async (): Promise<ProviderUsageReport> => {
+      const base = {
+        providerId: "sail",
+        providerName: "Sail Research",
+        accountId: account.id,
+        accountEmail: usageAccountIdentity(account),
+        isSessionAccount: account.id === sailSession?.id,
+        isActiveAccount: account.id === store.getActive("sail")?.id,
+        cooldownMinutes: account.blockedUntil && account.blockedUntil > Date.now()
+          ? Math.max(1, Math.ceil((account.blockedUntil - Date.now()) / 60_000)) : undefined,
+      };
+      if (account.disabledCause) return { ...base, fetchedAt: Date.now(), groups: [], error: account.disabledCause };
+      const report = await QuotaManager.getInstance().refreshReport(
+        account.id,
+        () => fetchSailUsage(account.apiKey || "", base.accountEmail, signal),
+        SAIL_USAGE_TTL_MS,
+      );
+      return { ...report, ...base };
+    })());
+  }
+
   const openCodeGoAccounts = store.list(OPENCODE_GO_ID);
   const openCodeGoActive = store.getActive(OPENCODE_GO_ID) ?? getOpenCodeGoEnvAccount();
   if (openCodeGoAccounts.length === 0 && openCodeGoActive) openCodeGoAccounts.push(openCodeGoActive);
@@ -539,6 +567,7 @@ export async function collectUsageReports(
     ...kenariPromises,
     ...tokenHarborPromises,
     ...openKodoPromises,
+    ...sailPromises,
     ...openCodeGoPromises,
     ...ollamaPromises,
   ]);

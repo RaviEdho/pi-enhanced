@@ -9,6 +9,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   kenari: "Kenari",
   tokenharbor: "Token Harbor",
   openkodo: "OpenKodo",
+  sail: "Sail Research",
   "openai-codex": "OpenAI Codex",
   [OPENCODE_GO_ID]: OPENCODE_GO_NAME,
 };
@@ -83,7 +84,7 @@ export function installLogoutHook(ctx: ExtensionContext): () => void {
     const optionsList: string[] = [];
     const accountMap = new Map<string, AccountCredential>();
 
-    const accountIdentity = (acc: AccountCredential) => providerId === OPENCODE_GO_ID
+    const accountIdentity = (acc: AccountCredential) => (providerId === OPENCODE_GO_ID || providerId === "sail")
       ? usageAccountIdentity(acc) : acc.email || acc.orgName || acc.id;
     const identities = accounts.map(accountIdentity);
     for (const [index, acc] of accounts.entries()) {

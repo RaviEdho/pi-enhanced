@@ -21,6 +21,7 @@ import {
 } from "./antigravity.js";
 import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.js";
 import { getOpenKodoUsageFailure } from "./openkodo.js";
+import { getSailUsageFailure } from "./sail.js";
 import { getOpenCodeGoEnvAccount, isOpenCodeGoEndpoint, OPENCODE_GO_ID } from "../../providers/opencode-go/credentials.js";
 import { getOpenCodeGoUsageFailure } from "./opencode-go.js";
 import { PlanModeManager } from "../plan/manager.js";
@@ -87,7 +88,10 @@ function quotaWindowSeconds(bucket: QuotaBucket): number {
 
 function extractKeyBuckets(report: ProviderUsageReport, modelId?: string): KeyBuckets {
   const all = report.groups.flatMap((group) => group.buckets);
-  const balances = all.filter((bucket) => isValueBucket(bucket) && (bucket.balanceAmount ?? bucket.balanceUsd) !== 0);
+  let balances = all.filter((bucket) => isValueBucket(bucket) && (bucket.balanceAmount ?? bucket.balanceUsd) !== 0);
+  if (report.providerId === "sail") {
+    balances = balances.filter((bucket) => bucket.bucketId === "sail-credits");
+  }
   let windows = all.filter((bucket) => !isValueBucket(bucket));
 
   if (report.providerId === AGY_USAGE_PROVIDER_ID) {
@@ -263,6 +267,7 @@ function getFooterUsage(ctx: ExtensionContext, now: number): FooterUsage | undef
 
   const report = QuotaManager.getInstance().getReport(account.id)
     ?? (account.provider === "openkodo" && account.apiKey ? getOpenKodoUsageFailure(account.apiKey) : undefined)
+    ?? (account.provider === "sail" && account.apiKey ? getSailUsageFailure(account.apiKey) : undefined)
     ?? (isGo && account.apiKey ? getOpenCodeGoUsageFailure(account.apiKey) : undefined);
   return report ? describeUsageReport(report, prefix, model.id)
     : { account: prefix, message: isProviderNetworkEnabled() ? "···" : "offline" };

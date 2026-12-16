@@ -11,6 +11,9 @@
 # Or log in to OpenKodo with an API key:
 /login openkodo
 
+# Or log in to Sail Research with an API key:
+/login sail
+
 # Or login to Kenari:
 /login kenari
 
@@ -21,7 +24,7 @@
 /login ollama-cloud
 ```
 
-Credentials and tokens are stored in `~/.pi/agent/auth.json` and refreshed automatically where supported. You can also export `COMMANDCODE_API_KEY="sk-cmd-..."`, `KENARI_API_KEY="kn-..."`, `TOKENHARBOR_API_KEY`, `OPENKODO_API_KEY`, or `OLLAMA_API_KEY` directly.
+Credentials and tokens are stored in `~/.pi/agent/auth.json` and refreshed automatically where supported. You can also export `COMMANDCODE_API_KEY="sk-cmd-..."`, `KENARI_API_KEY="kn-..."`, `TOKENHARBOR_API_KEY`, `OPENKODO_API_KEY`, `SAIL_API_KEY`, or `OLLAMA_API_KEY` directly.
 
 ## Run a model
 
@@ -40,9 +43,27 @@ pi --model kenari/claude-haiku-5-5
 # Token Harbor: use the exact ID discovered for your key
 pi --model tokenharbor/deepseek-v4.1-flash:free
 
+# Sail Research: default (ASAP), Balanced, or Flex service tiers
+pi --model sail/zai-org/GLM-5.3
+pi --model sail/zai-org/GLM-5.3:balanced
+pi --model sail/zai-org/GLM-5.3:flex
+
 # Non-interactive query
 pi --model kenari/claude-haiku-5-5 -p "Summarize git status"
 ```
+
+## Sail Research Provider
+
+- Sign in with `/login sail` using a Sail API key (`sk_…`), or set `SAIL_API_KEY`. Repeated logins add credentials to the multi-account pool; `/logout` uses the native-style account selector.
+- Authenticated `GET /v1/models` discovery is strictly intersected with Sail's official [Models](https://docs.sailresearch.com/models) and [Pricing](https://docs.sailresearch.com/pricing) pages (no static catalog is bundled; offline startup and transient errors reuse the last-verified snapshot, and `401`/`403` clears it). Models not listed on the Sail models page are skipped. Per-model output token caps are not published by Sail, so Pi omits `max_completion_tokens` unless explicitly specified.
+- Exposes all supported service tiers per model:
+  - **ASAP (default):** `<model>` (e.g. `sail/zai-org/GLM-5.3`) — low-latency foreground streaming via OpenAI Chat Completions (`max_completion_tokens`, automatic 1h prefix caching via `prompt_cache_key`, `store` omitted).
+  - **Balanced:** `<model>:balanced` — lower-cost foreground streaming via Chat Completions with `service_tier: "balanced"` (up to 5 min first-turn queue, seconds on follow-up turns).
+  - **Flex:** `<model>:flex` (including Flex-only models such as `Qwen/Qwen3.6-35B-A3B:flex`) — lowest-cost background mode via `POST /v1/responses` (`background: true`, `service_tier: "flex"`) and `GET /v1/responses/{id}` polling (up to 1h first-turn queue, seconds on follow-up turns; cancellable with `Esc` / abort signal).
+- Models with always-on reasoning (`zai-org/GLM-5.3`, `thinkingmachines/Inkling-2-Mini`, `Amazon-FMR/Ergo`) omit `reasoning_effort` when thinking is `off` rather than sending `none` (which returns HTTP `400`).
+- Multi-account failover rotates on `429` (`rate_limited`), `402` (`credits_exhausted`), and `503` (`model_capacity_unavailable` / `service_overloaded`); keys within the same Sail organization share org-level rate limits and balance.
+- `/usage` and the footer read prepaid credit balance and inference-only spend from `GET /v2/usage/summary?range=30d` (cached for 60s). Unknown or unavailable balances are never coerced to `$0.00`, and plan names are not inferred from history clamping.
+- Sources audited December 16, 2026: [docs](https://docs.sailresearch.com/), [models](https://docs.sailresearch.com/models), [pricing](https://docs.sailresearch.com/pricing), [service tiers](https://docs.sailresearch.com/service-tiers), [API support matrix](https://docs.sailresearch.com/support), [usage API](https://docs.sailresearch.com/usage-endpoints), [OpenAPI spec](https://docs.sailresearch.com/openapi.json) (`2026-02-18`), and [Terms of Service](https://www.sailresearch.com/terms) (updated October 29, 2026). Live unauthenticated probe confirmed `GET /v1/models` returns `401`; authenticated inference and usage have not been verified live without an API key.
 
 ## OpenKodo Provider (experimental)
 
