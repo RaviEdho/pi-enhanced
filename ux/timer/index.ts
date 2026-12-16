@@ -108,9 +108,11 @@ export interface RunMetrics {
   validDecodeTokens: number;
   /** Total wall-clock duration waiting for provider responses across all calls. */
   totalModelMs: number;
-  /** Sum of every per-call time-to-first-token measurement. */
+  /** Sum of every per-call time-to-first-token measurement from streaming turns. */
   ttftSumMs: number;
-  /** Number of calls that produced a first token (TTFT samples). */
+  /** Number of valid streaming TTFT samples accumulated in `ttftSumMs`. */
+  ttftCount?: number;
+  /** Number of assistant model calls observed in this run. */
   callCount: number;
   /** Most recently measured time-to-first-token. */
   ttftMs?: number;
@@ -164,6 +166,7 @@ function createRunMetrics(now: number): RunMetrics {
     validDecodeTokens: 0,
     totalModelMs: 0,
     ttftSumMs: 0,
+    ttftCount: 0,
     callCount: 0,
     turn: createTurnMetrics(now),
   };
@@ -222,8 +225,8 @@ export function buildWorkingMessage(run: RunMetrics, now: number): string {
   if (liveDecodeMs > 0 && liveTokens > 0) {
     parts.push(`${formatTokenRate((liveTokens / liveDecodeMs) * 1000)} tps`);
   } else if (run.totalModelMs >= 200 && run.output > 0) {
-    // Non-streaming / fallback turnaround rate
-    parts.push(`${formatTokenRate((run.output / run.totalModelMs) * 1000)} tps`);
+    // Non-streaming / fallback end-to-end turnaround rate
+    parts.push(`${formatTokenRate((run.output / run.totalModelMs) * 1000)} tps e2e`);
   }
 
   return `Working (${parts.join(" · ")})`;
@@ -231,18 +234,19 @@ export function buildWorkingMessage(run: RunMetrics, now: number): string {
 
 /**
  * Builds the settled-run telemetry summary from accumulated run metrics:
- * total elapsed time, total tokens in/out, average TTFT across every call, and
- * average decode throughput.
+ * total elapsed time, total tokens in/out, average TTFT across streaming calls,
+ * and average decode or end-to-end throughput.
  */
 export function buildTurnSummary(run: RunMetrics, now: number): TurnSummary {
   const elapsedMs = Math.max(0, now - run.startedAtMs);
-  const avgTtftMs = run.callCount > 0 ? run.ttftSumMs / run.callCount : undefined;
+  const ttftSamples = run.ttftCount ?? run.callCount;
+  const avgTtftMs = ttftSamples > 0 ? run.ttftSumMs / ttftSamples : undefined;
 
   // 1. Generation TPS: pure decoding throughput from valid streaming windows
   let genTps: number | undefined;
   if (run.validDecodeMs > 0 && run.validDecodeTokens > 0) {
     genTps = (run.validDecodeTokens / run.validDecodeMs) * 1000;
-  } else if (run.decodeMs > 0 && run.output > 0) {
+  } else if (run.decodeMs >= 80 && run.output > 0) {
     // Fallback for tests or synthetic runs where decodeMs was provided directly
     genTps = (run.output / run.decodeMs) * 1000;
   }
@@ -279,7 +283,8 @@ export function formatTurnSummary(summary: TurnSummary): string {
     parts.push(`TTFT avg ${formatLatency(summary.avgTtftMs)}`);
   }
   if (summary.avgTps !== undefined) {
-    parts.push(`${formatTokenRate(summary.avgTps)} tps avg`);
+    const rateLabel = summary.tpsKind === "e2e" ? "tps e2e avg" : "tps avg";
+    parts.push(`${formatTokenRate(summary.avgTps)} ${rateLabel}`);
   }
 
   return parts.join(" · ");
@@ -303,7 +308,9 @@ export function registerTurnSummaryRenderer(pi: ExtensionAPI): void {
       const details: string[] = [
         `${summary.calls} model call${summary.calls === 1 ? "" : "s"}`,
       ];
-      if (
+      if (summary.tpsKind === "e2e" && summary.avgTps !== undefined) {
+        details.push(`e2e: ${formatTokenRate(summary.avgTps)} tps (non-streaming)`);
+      } else if (
         summary.avgTps !== undefined &&
         summary.e2eTps !== undefined &&
         Math.abs(summary.e2eTps - summary.avgTps) >= 1
@@ -467,8 +474,6 @@ export function registerWorkingTimer(pi: ExtensionAPI): void {
       const now = Date.now();
       turn.firstTokenMs = now;
       run.ttftMs = Math.max(0, now - turn.requestStartMs);
-      run.ttftSumMs += run.ttftMs;
-      run.callCount += 1;
       updateMessage(ctx);
     }
 
@@ -537,36 +542,49 @@ export function registerWorkingTimer(pi: ExtensionAPI): void {
     run.input += turnInput;
     run.output += turnOutput;
 
-    const requestDurationMs = Math.max(0, now - turn.requestStartMs);
+    run.callCount += 1;
+
+    const rawRequestDurationMs = Math.max(0, now - turn.requestStartMs);
+    const requestDurationMs = rawRequestDurationMs > 0
+      ? rawRequestDurationMs
+      : typeof message.durationMs === "number" && Number.isFinite(message.durationMs) && message.durationMs > 0
+        ? message.durationMs
+        : 0;
     run.totalModelMs += requestDurationMs;
 
     const decodeMs = turn.firstTokenMs !== undefined ? Math.max(0, now - turn.firstTokenMs) : 0;
-    run.decodeMs += decodeMs;
-
-    if (turn.firstTokenMs !== undefined) {
-      run.ttftMs = Math.max(0, turn.firstTokenMs - turn.requestStartMs);
-    }
 
     // Determine whether this turn was a valid multi-chunk streaming decode window.
     // Filter out:
     // 1. Instant tool calls: e.g. Gemini emitting complete functionCall in ~5ms without streaming tokens
-    // 2. Non-streaming / single-chunk responses: all output delivered in <= 1 chunk with negligible decode duration
+    // 2. Non-streaming / single-burst responses: all output delivered synchronously at completion
     const isInstantToolCall =
       turn.hasToolCalls && !turn.hasText && (decodeMs < 80 || turn.chunkCount <= 1);
     const isSingleChunkOrNonStreaming =
-      turn.firstTokenMs === undefined || (decodeMs < 30 && turn.chunkCount <= 1);
+      turn.firstTokenMs === undefined || decodeMs < 30 || turn.chunkCount <= 1;
 
     const isValidStreamingTurn =
       !isInstantToolCall && !isSingleChunkOrNonStreaming && decodeMs >= 80 && turn.chunkCount >= 2;
 
-    if (isValidStreamingTurn && turnOutput > 0) {
-      let firstChunkTokens = 0;
-      if (turn.chars > 0 && turn.firstChunkChars > 0 && turn.firstChunkChars < turn.chars) {
-        firstChunkTokens = Math.round((turn.firstChunkChars / turn.chars) * turnOutput);
+    if (isValidStreamingTurn) {
+      const ttft = Math.max(0, turn.firstTokenMs! - turn.requestStartMs);
+      run.ttftMs = ttft;
+      run.ttftSumMs += ttft;
+      run.ttftCount = (run.ttftCount ?? 0) + 1;
+      run.decodeMs += decodeMs;
+
+      if (turnOutput > 0) {
+        let firstChunkTokens = 0;
+        if (turn.chars > 0 && turn.firstChunkChars > 0 && turn.firstChunkChars < turn.chars) {
+          firstChunkTokens = Math.round((turn.firstChunkChars / turn.chars) * turnOutput);
+        }
+        const netTokens = Math.max(1, turnOutput - firstChunkTokens);
+        run.validDecodeMs += decodeMs;
+        run.validDecodeTokens += netTokens;
       }
-      const netTokens = Math.max(1, turnOutput - firstChunkTokens);
-      run.validDecodeMs += decodeMs;
-      run.validDecodeTokens += netTokens;
+    } else if ((run.ttftCount ?? 0) === 0) {
+      // Non-streaming completion timestamps reflect total turnaround, not TTFT.
+      run.ttftMs = undefined;
     }
 
     // Finalize this turn; the next `turn_start` begins a fresh live window.

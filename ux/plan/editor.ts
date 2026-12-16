@@ -22,7 +22,7 @@ const STATUS_BORDER_WIDTH = STATUS_PREFIX.length + " ──".length;
 /** Compact only Pi Enhanced's known telemetry format, not arbitrary loader messages. */
 function workingVariants(message: string): string[] | undefined {
   if (message === "Working") return [""];
-  const match = /^Working \((\d+[hms](?: \d+[ms])*)(?: · (↑[\d.kM]+(?: ↓[\d.kM]+)?|↓[\d.kM]+))?(?: · (TTFT [\d.]+m?s))?(?: · ([\d.]+ tps))?\)$/.exec(message);
+  const match = /^Working \((\d+[hms](?: \d+[ms])*)(?: · (↑[\d.kM]+(?: ↓[\d.kM]+)?|↓[\d.kM]+))?(?: · (TTFT [\d.]+m?s))?(?: · ([\d.]+ tps(?: e2e)?))?\)$/.exec(message);
   if (!match) return;
   const [, elapsed, tokens = "", ttft, rate] = match;
   const output = tokens.startsWith("↓") ? tokens : tokens.split(" ")[1];

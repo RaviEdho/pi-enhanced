@@ -47,19 +47,27 @@ export function buildSummary(entry: PipeTurnEntry): TurnSummary {
   // so throughput must not add them again.
   const output = entry.usage?.outputTokens ?? 0;
   const decodeMs = entry.decodeMs;
-  const avgTps =
+  const genTps =
     decodeMs !== undefined && decodeMs >= 100 && output > 0
       ? (output / decodeMs) * 1000
       : undefined;
+  const e2eTps =
+    entry.durationMs >= 100 && output > 0
+      ? (output / entry.durationMs) * 1000
+      : undefined;
+  const avgTps = genTps ?? e2eTps;
+  const tpsKind: "gen" | "e2e" | undefined =
+    genTps !== undefined ? "gen" : e2eTps !== undefined ? "e2e" : undefined;
 
   return {
     elapsedMs: entry.durationMs,
     input: entry.usage?.inputTokens ?? 0,
     output,
-    avgTtftMs: entry.ttftMs,
+    avgTtftMs: genTps !== undefined ? entry.ttftMs : undefined,
     avgTps,
     calls: 1,
-    tpsKind: avgTps !== undefined ? "gen" : undefined,
+    tpsKind,
+    e2eTps,
   };
 }
 
