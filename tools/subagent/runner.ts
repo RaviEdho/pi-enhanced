@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { PlanModeManager } from "../../ux/plan/manager.js";
-import { buildNonhumanPrompt } from "../../ux/prompt/nonhuman.js";
+import { buildNonhumanPrompt, buildRuntimeMechanicsGuidelines } from "../../ux/prompt/nonhuman.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { clampEffort, isAgyModel, isGatewayChildProcess, loadCachedModels } from "../antigravity/catalog.js";
 import { handleElicitationRequest } from "../antigravity/elicitation.js";
@@ -39,8 +39,8 @@ AUTONOMY & HEADLESS ENVIRONMENT:
 - If you encounter a fundamental blocker, missing permission, dangerous/destructive action (e.g. git reset --hard, database drops), or a major architectural fork that genuinely requires higher-level decision-making from the main agent, call the 'escalate' tool to cleanly hand off control with your partial findings and recommended options.
 
 TOOL USAGE:
-- Use web tools ('web_search', 'web_fetch') when external research is needed; standard shell search commands ('rg', 'grep', 'find', 'fd') are transparently accelerated by Scout.
-- Keep your final output informative but concise so it integrates cleanly back into the parent conversation.`;
+- Prefer 'web_search' and 'web_fetch' over 'curl' when external research is needed.
+- Return a structured, concise handoff with exact file paths, line ranges, symbols, and verified results so it integrates cleanly back into the parent conversation.`;
 
 const ALL_SUBAGENT_TOOL_NAMES = [
   "read",
@@ -290,13 +290,31 @@ export async function runSubagent(options: SubagentRunOptions): Promise<Subagent
   ];
 
   const baseSystemPrompt = options.systemPrompt || DEFAULT_SUBAGENT_SYSTEM_PROMPT;
-  const systemPrompt = settings["prompt.nonhuman"]
-    ? `${baseSystemPrompt}\n\n<nonhuman>\n${buildNonhumanPrompt({
-        scoutInterceptShell: settings["scout.interceptShell"],
-        compressorEnabled: settings["compressor.enabled"],
+  const scoutInterceptShell = settings["scout.interceptShell"];
+  const compressorEnabled =
+    settings["compressor.enabled"] &&
+    process.env.PI_COMPRESSOR_DISABLED !== "1" &&
+    process.env.PI_FILTER_DISABLED !== "1";
+  const runtimeGuidelines = buildRuntimeMechanicsGuidelines({
+    scoutInterceptShell,
+    compressorEnabled,
+    surface: "subagent",
+  });
+  const promptParts = [baseSystemPrompt];
+  if (runtimeGuidelines.length > 0) {
+    promptParts.push(runtimeGuidelines.map((rule) => `- ${rule}`).join("\n"));
+  }
+  if (settings["prompt.nonhuman"]) {
+    promptParts.push(
+      `<nonhuman>\n${buildNonhumanPrompt({
+        scoutInterceptShell,
+        compressorEnabled,
         surface: "subagent",
+        includeRuntimeMechanics: false,
       })}\n</nonhuman>`
-    : baseSystemPrompt;
+    );
+  }
+  const systemPrompt = promptParts.join("\n\n");
 
   const settingsManager = SettingsManager.create(cwd, agentDir);
   const resourceLoader = new DefaultResourceLoader({

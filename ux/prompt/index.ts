@@ -1,19 +1,45 @@
 import type { BeforeAgentStartEvent, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { EnhancedSettingsStore } from "../settings/store.js";
-import { buildNonhumanPrompt } from "./nonhuman.js";
+import { buildNonhumanPrompt, buildRuntimeMechanicsGuidelines } from "./nonhuman.js";
 
-export { buildNonhumanPrompt, type NonhumanPromptOptions, type NonhumanSurface } from "./nonhuman.js";
+export {
+  buildNonhumanPrompt,
+  buildRuntimeMechanicsGuidelines,
+  type NonhumanPromptOptions,
+  type NonhumanSurface,
+} from "./nonhuman.js";
 
 /**
- * Registers the toggleable Scout/Compressor-aware agent-first coding prompt
- * (`prompt.nonhuman`) in Pi's structured system prompt sections.
+ * Registers always-on Scout/Compressor runtime tool guidelines and the
+ * toggleable agent-first coding prompt (`prompt.nonhuman`) in Pi's structured
+ * system prompt sections without modifying Pi's base prompt.
  */
 export function registerNonhumanPrompt(pi: ExtensionAPI): void {
   const settingsStore = EnhancedSettingsStore.getInstance();
 
   pi.on("before_agent_start", (event: BeforeAgentStartEvent) => {
+    if (!event.systemPromptOptions) {
+      return;
+    }
+
     const settings = settingsStore.getAll();
-    if (!settings["prompt.nonhuman"] || !event.systemPromptOptions) {
+    const scoutInterceptShell = settings["scout.interceptShell"];
+    const compressorEnabled =
+      settings["compressor.enabled"] &&
+      process.env.PI_COMPRESSOR_DISABLED !== "1" &&
+      process.env.PI_FILTER_DISABLED !== "1";
+
+    const runtimeGuidelines = buildRuntimeMechanicsGuidelines({
+      scoutInterceptShell,
+      compressorEnabled,
+      surface: "main",
+    });
+    if (runtimeGuidelines.length > 0) {
+      const guidelines = (event.systemPromptOptions.promptGuidelines ??= []);
+      guidelines.push(...runtimeGuidelines);
+    }
+
+    if (!settings["prompt.nonhuman"]) {
       return;
     }
 
@@ -22,9 +48,10 @@ export function registerNonhumanPrompt(pi: ExtensionAPI): void {
     }
 
     event.systemPromptOptions.sections.nonhuman = buildNonhumanPrompt({
-      scoutInterceptShell: settings["scout.interceptShell"],
-      compressorEnabled: settings["compressor.enabled"],
+      scoutInterceptShell,
+      compressorEnabled,
       surface: "main",
+      includeRuntimeMechanics: false,
     });
   });
 }

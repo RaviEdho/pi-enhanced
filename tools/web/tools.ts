@@ -75,6 +75,10 @@ export function createWebSearchToolDefinition(): ToolDefinition<typeof WebSearch
     label: "Web Search",
     description:
       "Search the live web for up-to-date documentation, APIs, code samples, and current events beyond training cutoff. Supports Google operators (site:, after:, before:, \"quotes\", -exclusions). Automatically fails over across configured search engines (Brave, Tavily, TinyFish, Exa, Parallel).",
+    promptSnippet: "Search the live web for docs, APIs, code examples, and current information",
+    promptGuidelines: [
+      "Prefer 'web_search' and 'web_fetch' over 'curl' via bash for live web lookup, documentation, and web pages.",
+    ],
     parameters: WebSearchParametersSchema,
     execute: async (toolCallId, params, signal, onUpdate) => {
       if (!isWebActive()) {
@@ -234,6 +238,7 @@ export function createWebFetchToolDefinition(): ToolDefinition<typeof WebFetchPa
     label: "Web Fetch",
     description:
       "Fetch and extract clean Markdown content from any web page, documentation article, or blog post. Automatically handles JavaScript-rendered SPAs and anti-bot challenges with multi-provider failover (TinyFish, Parallel, Exa, Tavily, Jina Reader).",
+    promptSnippet: "Fetch and extract clean Markdown from a web page (handles SPAs and failover)",
     parameters: WebFetchParametersSchema,
     execute: async (toolCallId, params, signal, onUpdate) => {
       if (!isWebActive()) {

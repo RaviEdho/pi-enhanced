@@ -30,13 +30,13 @@ const SubagentParametersSchema = Type.Object({
   maxTurns: Type.Optional(
     Type.Number({
       description:
-        "Maximum model turns before stopping. If omitted, uses the default from /settings-enhanced (initially 25). Set 0 for no turn limit.",
+        "Maximum model turns before stopping. If omitted, uses the configured default from /settings-enhanced. Set 0 for no turn limit.",
     })
   ),
   timeoutMs: Type.Optional(
     Type.Number({
       description:
-        "Timeout in milliseconds before stopping. If omitted, uses the default from /settings-enhanced (initially 300000 = 5m). Set 0 for no timeout.",
+        "Timeout in milliseconds before stopping. If omitted, uses the configured default from /settings-enhanced. Set 0 for no timeout.",
     })
   ),
   background: Type.Optional(
@@ -54,6 +54,11 @@ export function createSubagentToolDefinition(): ToolDefinition<typeof SubagentPa
     label: "subagent",
     description:
       "Delegate a task to an isolated subagent with its own clean context window. Uses the configured subagent model (the parent session model by default) and thinking level (inherits the parent's effort by default). When configured with a google-antigravity/* model, delegates to Antigravity's own agent loop via 'agy'. Runs in the background by default (non-blocking, returns jobId) or synchronously (blocking with background: false; Antigravity 'request-review'/'strict' policy always runs in foreground).",
+    promptSnippet: "Delegate an independent task to an isolated subagent (background by default, or background: false to block)",
+    promptGuidelines: [
+      "Use 'subagent' for broad exploration or independent parallelizable tasks that would bloat the main context—not for trivial single-file lookups.",
+      "Background subagents auto-deliver results as a follow-up message; continue other work and do not poll 'subagent_status' in a loop.",
+    ],
     parameters: SubagentParametersSchema,
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       if (!isSubagentActive()) {
@@ -276,6 +281,7 @@ export function createSubagentStatusToolDefinition(): ToolDefinition<typeof Suba
     name: "subagent_status",
     label: "subagent_status",
     description: "Check the progress or output of a running or completed background subagent by its jobId.",
+    promptSnippet: "Check progress or output of a background subagent by jobId",
     parameters: SubagentStatusParametersSchema,
     async execute(_toolCallId, params, signal, onUpdate) {
       if (!isSubagentActive()) {
@@ -542,6 +548,7 @@ export function createSubagentCancelToolDefinition(): ToolDefinition<typeof Suba
     name: "subagent_cancel",
     label: "subagent_cancel",
     description: "Cancel a running background subagent job.",
+    promptSnippet: "Cancel a running background subagent job",
     parameters: SubagentCancelParametersSchema,
     async execute(_toolCallId, params) {
       if (!isSubagentActive()) {
@@ -625,6 +632,7 @@ export function createSubagentListToolDefinition(): ToolDefinition<typeof Subage
     label: "subagent_list",
     description:
       "List all active and recent background subagent jobs with their status, turn count, duration, and current activity.",
+    promptSnippet: "List active and recent background subagent jobs",
     parameters: SubagentListParametersSchema,
     async execute(_toolCallId, params) {
       if (!isSubagentActive()) {

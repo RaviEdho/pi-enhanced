@@ -1,7 +1,7 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildNonhumanPrompt } from "../../ux/prompt/nonhuman.js";
+import { buildNonhumanPrompt, buildRuntimeMechanicsGuidelines } from "../../ux/prompt/nonhuman.js";
 import { getAgyGeminiDir } from "./profiles.js";
 
 export type PluginScope = "global" | "workspace";
@@ -56,12 +56,21 @@ function buildPluginAgentsRule(pluginSrc: string, features: NormalizedPluginFeat
       if (scoutRule) sections.push(scoutRule);
     }
   }
+  if (features.compressorEnabled) {
+    const compressorRules = buildRuntimeMechanicsGuidelines({
+      scoutInterceptShell: false,
+      compressorEnabled: true,
+      surface: "agy",
+    });
+    if (compressorRules.length > 0) sections.push(compressorRules.join("\n"));
+  }
   if (features.nonhumanEnabled) {
     sections.push(
       buildNonhumanPrompt({
         scoutInterceptShell: features.scoutInterceptShell,
         compressorEnabled: features.compressorEnabled,
         surface: "agy",
+        includeRuntimeMechanics: false,
       }).trim()
     );
   }

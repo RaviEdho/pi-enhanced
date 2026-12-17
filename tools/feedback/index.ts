@@ -105,7 +105,7 @@ export function registerFeedbackTools(pi: ExtensionAPI): void {
       return;
     }
 
-    // If enabled: ensure ask_user is declared in selectedTools and guidelines are appended
+    // If enabled: ensure ask_user is declared in selectedTools (guidelines live on the tool definition)
     if (!event.systemPromptOptions) return;
 
     if (event.systemPromptOptions.selectedTools) {
@@ -115,14 +115,6 @@ export function registerFeedbackTools(pi: ExtensionAPI): void {
         }
       }
     }
-
-    if (!event.systemPromptOptions.promptGuidelines) {
-      event.systemPromptOptions.promptGuidelines = [];
-    }
-
-    event.systemPromptOptions.promptGuidelines.push(
-      "When encountering requirements ambiguity, missing information, or architectural forks, do NOT guess or assume. Use 'ask_user' to gather human feedback. Keep displayed questions short and direct: show only the question, without your reasoning, rationale, analysis, or a preamble; use 'description' only for brief constraints or units. For open-ended questions, ask directly (or set 'input_type' to 'boolean', 'number', or 'integer'); for forks or design alternatives, provide 3 distinct choices in 'choices' (and set 'multi_select: true' when multiple choices can apply). Do NOT prefix choices with 'Option 1:', 'Option 2:'; provide direct, clean answer labels (e.g. ['PostgreSQL [recommended]', 'SQLite', 'MongoDB']). For ask_user choices, prefer labels of 50 characters or fewer for mobile readability; this is guidance, not a hard limit."
-    );
   });
 }
 
