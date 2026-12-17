@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerContextCommand } from "./context/register.js";
 import { registerContinueShortcut } from "./continue/index.js";
 import { registerPlanMode } from "./plan/index.js";
+import { registerNonhumanPrompt } from "./prompt/index.js";
 import { registerSettingsEnhancedCommand } from "./settings/register.js";
 import { registerAutomaticSessionTitle } from "./session-title.js";
 import { registerCompactionThreshold } from "./threshold.js";
@@ -17,6 +18,7 @@ export function registerUX(pi: ExtensionAPI): void {
   // Invariant: Plan Mode must register its tool_call guard before registerTools
   // (see root index.ts) so commands are checked before Scout mutates them.
   registerPlanMode(pi);
+  registerNonhumanPrompt(pi);
   registerUsageCommand(pi);
   registerUsageFooter(pi);
   registerContextCommand(pi);

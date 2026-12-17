@@ -78,6 +78,8 @@ export interface EnhancedSettings {
   "feedback.askUser": boolean;
   /** Enable token output compressor for noisy bash/powershell outputs. */
   "compressor.enabled": boolean;
+  /** Inject Scout/Compressor-aware agent-first coding rules to cut tool calls and output tokens. */
+  "prompt.nonhuman": boolean;
   /** Model used by the autonomous Git commit assistant, or "session" for the active Pi model. */
   "git.commitModel": string;
   /** Thinking effort for commit and summary, or "session" to inherit it. */
@@ -315,6 +317,14 @@ export const SETTING_DEFINITIONS: { [K in EnhancedSettingKey]: SettingDefinition
     defaultValue: true,
     options: ["enabled", "disabled"],
   },
+  "prompt.nonhuman": {
+    key: "prompt.nonhuman",
+    label: "Nonhuman Coding Mode",
+    category: "Agent Tools",
+    description: "Inject Scout/Compressor-aware agent-first coding rules to cut tool calls and output tokens. Toggling mid-session can invalidate the prompt cache",
+    defaultValue: true,
+    options: ["enabled", "disabled"],
+  },
   "git.commitModel": {
     key: "git.commitModel",
     label: "Git Agent Model",
@@ -449,6 +459,7 @@ export const DEFAULT_ENHANCED_SETTINGS: EnhancedSettings = {
   "subagent.thinkingLevel": SETTING_DEFINITIONS["subagent.thinkingLevel"].defaultValue,
   "feedback.askUser": SETTING_DEFINITIONS["feedback.askUser"].defaultValue,
   "compressor.enabled": SETTING_DEFINITIONS["compressor.enabled"].defaultValue,
+  "prompt.nonhuman": SETTING_DEFINITIONS["prompt.nonhuman"].defaultValue,
   "git.commitModel": SETTING_DEFINITIONS["git.commitModel"].defaultValue,
   "git.thinkingLevel": SETTING_DEFINITIONS["git.thinkingLevel"].defaultValue,
   "compaction.thresholdPercent": SETTING_DEFINITIONS["compaction.thresholdPercent"].defaultValue,

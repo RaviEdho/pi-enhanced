@@ -394,6 +394,7 @@ function readPluginFeatures(store: EnhancedSettingsStore): AgyPluginFeatures {
   return {
     scoutInterceptShell: store.get("scout.interceptShell"),
     compressorEnabled: store.get("compressor.enabled"),
+    nonhumanEnabled: store.get("prompt.nonhuman"),
   };
 }
 
@@ -666,7 +667,8 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     if (
       changedKey &&
       changedKey !== "scout.interceptShell" &&
-      changedKey !== "compressor.enabled"
+      changedKey !== "compressor.enabled" &&
+      changedKey !== "prompt.nonhuman"
     ) {
       return;
     }
@@ -674,6 +676,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       const features = {
         scoutInterceptShell: settings["scout.interceptShell"],
         compressorEnabled: settings["compressor.enabled"],
+        nonhumanEnabled: settings["prompt.nonhuman"],
       };
       const status = getAgyPluginStatus("global", currentCwd, features);
       if (status.installed && !status.synced) {

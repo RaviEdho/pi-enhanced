@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { PlanModeManager } from "../../ux/plan/manager.js";
+import { buildNonhumanPrompt } from "../../ux/prompt/nonhuman.js";
 import { EnhancedSettingsStore } from "../../ux/settings/store.js";
 import { clampEffort, isAgyModel, isGatewayChildProcess, loadCachedModels } from "../antigravity/catalog.js";
 import { handleElicitationRequest } from "../antigravity/elicitation.js";
@@ -288,7 +289,14 @@ export async function runSubagent(options: SubagentRunOptions): Promise<Subagent
     }),
   ];
 
-  const systemPrompt = options.systemPrompt || DEFAULT_SUBAGENT_SYSTEM_PROMPT;
+  const baseSystemPrompt = options.systemPrompt || DEFAULT_SUBAGENT_SYSTEM_PROMPT;
+  const systemPrompt = settings["prompt.nonhuman"]
+    ? `${baseSystemPrompt}\n\n<nonhuman>\n${buildNonhumanPrompt({
+        scoutInterceptShell: settings["scout.interceptShell"],
+        compressorEnabled: settings["compressor.enabled"],
+        surface: "subagent",
+      })}\n</nonhuman>`
+    : baseSystemPrompt;
 
   const settingsManager = SettingsManager.create(cwd, agentDir);
   const resourceLoader = new DefaultResourceLoader({

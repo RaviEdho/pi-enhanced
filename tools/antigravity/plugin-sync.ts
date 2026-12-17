@@ -1,6 +1,7 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildNonhumanPrompt } from "../../ux/prompt/nonhuman.js";
 import { getAgyGeminiDir } from "./profiles.js";
 
 export type PluginScope = "global" | "workspace";
@@ -21,11 +22,13 @@ export interface PluginStatus {
 export interface AgyPluginFeatures {
   scoutInterceptShell?: boolean;
   compressorEnabled?: boolean;
+  nonhumanEnabled?: boolean;
 }
 
 interface NormalizedPluginFeatures {
   scoutInterceptShell: boolean;
   compressorEnabled: boolean;
+  nonhumanEnabled: boolean;
   needsPreToolUse: boolean;
   needsHooks: boolean;
 }
@@ -33,13 +36,36 @@ interface NormalizedPluginFeatures {
 function normalizeFeatures(features?: AgyPluginFeatures): NormalizedPluginFeatures {
   const scoutInterceptShell = features?.scoutInterceptShell ?? true;
   const compressorEnabled = features?.compressorEnabled ?? true;
+  const nonhumanEnabled = features?.nonhumanEnabled ?? true;
   const needsPreToolUse = compressorEnabled || scoutInterceptShell;
   return {
     scoutInterceptShell,
     compressorEnabled,
+    nonhumanEnabled,
     needsPreToolUse,
     needsHooks: true,
   };
+}
+
+function buildPluginAgentsRule(pluginSrc: string, features: NormalizedPluginFeatures): string | null {
+  const sections: string[] = [];
+  if (features.scoutInterceptShell) {
+    const scoutRulePath = join(pluginSrc, "rules", "AGENTS.md");
+    if (existsSync(scoutRulePath)) {
+      const scoutRule = readFileSync(scoutRulePath, "utf8").trim();
+      if (scoutRule) sections.push(scoutRule);
+    }
+  }
+  if (features.nonhumanEnabled) {
+    sections.push(
+      buildNonhumanPrompt({
+        scoutInterceptShell: features.scoutInterceptShell,
+        compressorEnabled: features.compressorEnabled,
+        surface: "agy",
+      }).trim()
+    );
+  }
+  return sections.length > 0 ? `${sections.join("\n\n")}\n` : null;
 }
 
 function resolvePaths(): PluginPaths {
@@ -136,11 +162,11 @@ export function getAgyPluginStatus(
       ? existsSync(hooksPath) && readFileSync(hooksPath, "utf8") === buildHooksConfig(paths.hookEntry, normalized)
       : !existsSync(hooksPath);
     const mcpRemoved = !existsSync(mcpPath);
-    const ruleActive = normalized.scoutInterceptShell;
-    const ruleMatches = ruleActive
-      ? existsSync(rulePath) &&
-        readFileSync(rulePath, "utf8") === readFileSync(join(paths.pluginSrc, "rules", "AGENTS.md"), "utf8")
-      : !existsSync(rulePath);
+    const expectedRule = buildPluginAgentsRule(paths.pluginSrc, normalized);
+    const ruleMatches =
+      expectedRule !== null
+        ? existsSync(rulePath) && readFileSync(rulePath, "utf8") === expectedRule
+        : !existsSync(rulePath);
     return {
       installed: true,
       synced: hooksMatches && mcpRemoved && ruleMatches && manifestMatches,
@@ -182,8 +208,13 @@ export function installAgyPlugin(options: {
 
   // Scout MCP is retired in favor of the warm Scout daemon + hook interception.
   rmSync(join(targetDir, "mcp_config.json"), { force: true });
-  if (!normalized.scoutInterceptShell) {
-    rmSync(join(targetDir, "rules"), { recursive: true, force: true });
+  const expectedRule = buildPluginAgentsRule(paths.pluginSrc, normalized);
+  const rulesDir = join(targetDir, "rules");
+  if (expectedRule !== null) {
+    mkdirSync(rulesDir, { recursive: true });
+    writeFileSync(join(rulesDir, "AGENTS.md"), expectedRule, "utf8");
+  } else {
+    rmSync(rulesDir, { recursive: true, force: true });
   }
 
   for (const executable of [

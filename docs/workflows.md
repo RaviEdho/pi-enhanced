@@ -50,6 +50,7 @@ Configurable options include:
 - `scout.respectGitIgnore`: Honor Git ignore rules in workspace search (`enabled` / `disabled`, default `enabled`)
 - `scout.includeHidden`: Index hidden workspace directories, retaining fixed exclusions (`enabled` / `disabled`, default `disabled`)
 - `compressor.enabled`: Output Compressor - terminal noise reduction for bash/powershell (`enabled` / `disabled`)
+- `prompt.nonhuman`: Nonhuman Coding Mode - inject Scout/Compressor-aware agent-first coding rules to cut tool calls and output tokens (`enabled` / `disabled`, default `enabled`)
 - `git.commitModel` (Git Agent Model): Model used by `/commit`, `/git commit`, and `/git summary` (choose an available model or `session`; defaults to the active session model)
 - `git.thinkingLevel` (Git Agent Thinking): Thinking level shared by those commands; defaults to `session`
 - `compaction.thresholdPercent` (Compaction Threshold): Auto-compaction threshold as a percent of the model's max context (`default` for Pi's native limit, or `30%`–`95%` in 5% steps; default `90%`)
