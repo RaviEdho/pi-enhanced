@@ -33,9 +33,11 @@ const command = parseCommandArg(argv).trim();
 if (command && process.env.PI_SCOUT_AGY_DISABLED !== "1" && process.env.PI_SCOUT_NO_DAEMON !== "1") {
   const res = await queryScoutDaemon({ type: "exec", command, cwd: process.cwd() });
   if (res?.ok && typeof res.output === "string") {
-    const trailing = res.output.endsWith("\n") ? res.output : `${res.output}\n`;
-    await new Promise((resolve) => process.stdout.write(trailing, resolve));
-    process.exit(0);
+    if (res.output) {
+      const trailing = res.output.endsWith("\n") ? res.output : `${res.output}\n`;
+      await new Promise((resolve) => process.stdout.write(trailing, resolve));
+    }
+    process.exit(typeof res.exitCode === "number" ? res.exitCode : 0);
   } else {
     const { main } = await loadTsEntrypoint(import.meta.url, "./cli.ts");
     await main(argv, { skipDaemonSpawn: res?.fallback === true });

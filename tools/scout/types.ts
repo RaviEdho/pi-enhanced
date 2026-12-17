@@ -68,6 +68,13 @@ export interface GlobConstraint {
   ignoreCase?: boolean;
 }
 
+export interface LineFilterSpec {
+  pattern: string;
+  ignoreCase?: boolean;
+  literal?: boolean;
+  invert: boolean;
+}
+
 export interface FindSizeFilter {
   op: "eq" | "ne" | "gt" | "lt" | "ge" | "le";
   value: number;

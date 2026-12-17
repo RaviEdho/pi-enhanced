@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import net from "node:net";
 import { dirname } from "node:path";
+import { executeCompoundSearch, parseCompoundSearch } from "./compound.js";
 import { queryScoutDaemon, resolveScoutSocketPath, type ScoutDaemonRequest, type ScoutDaemonResponse } from "./daemon-client.mjs";
 import { disposeScoutIndex, executeParsedSearch, loadFileIndexer } from "./engine.js";
 import { resolveTargetPath } from "./external.js";
@@ -83,23 +84,41 @@ async function handleDaemonRequest(req: ScoutDaemonRequest): Promise<{
     }
     const cwd = isDirectory(req.cwd) ? req.cwd : process.cwd();
     const parsed = parseSearchCommand(req.command, cwd);
-    if (!parsed) {
-      return { response: { ok: false, fallback: true } };
+    if (parsed) {
+      if (parsed.cwd && !existsSync(resolveTargetPath(parsed.cwd, cwd))) {
+        return { response: { ok: false, fallback: true } };
+      }
+      try {
+        const res = await executeParsedSearch(parsed, cwd);
+        return {
+          response: {
+            ok: true,
+            output: formatScoutCliOutput(req.command, parsed.type, res.output, true, parsed.countTotalOnly),
+            exitCode: 0,
+          },
+        };
+      } catch {
+        return { response: { ok: false, fallback: true } };
+      }
     }
-    if (parsed.cwd && !existsSync(resolveTargetPath(parsed.cwd, cwd))) {
-      return { response: { ok: false, fallback: true } };
+
+    const compound = parseCompoundSearch(req.command, cwd);
+    if (compound) {
+      try {
+        const res = await executeCompoundSearch(compound, cwd);
+        return {
+          response: {
+            ok: true,
+            output: res.output,
+            exitCode: res.exitCode,
+          },
+        };
+      } catch {
+        return { response: { ok: false, fallback: true } };
+      }
     }
-    try {
-      const res = await executeParsedSearch(parsed, cwd);
-      return {
-        response: {
-          ok: true,
-          output: formatScoutCliOutput(req.command, parsed.type, res.output, true, parsed.countTotalOnly),
-        },
-      };
-    } catch {
-      return { response: { ok: false, fallback: true } };
-    }
+
+    return { response: { ok: false, fallback: true } };
   }
 
   return { response: { ok: false, fallback: true } };

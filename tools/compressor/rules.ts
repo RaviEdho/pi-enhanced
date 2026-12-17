@@ -3,7 +3,7 @@ import type { DeclarativeRule } from "./types.js";
 export const DECLARATIVE_RULES: DeclarativeRule[] = [
   {
     name: "package-install",
-    matchCommand: /\b(npm|pnpm|yarn|bun)\s+(install|add|i)\b/,
+    matchCommand: /\b(npm|pnpm|yarn|bun)\s+(install|add|i|ci|update|up)\b/,
     stripLinesMatching: [
       /^\s*$/,
       /^(added|readded|removed|changed)\s+\d+\s+packages/i,

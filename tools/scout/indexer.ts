@@ -14,7 +14,8 @@ import {
   parseQueryConstraints,
   scoreFindPath,
 } from "./matcher.js";
-import type { FileCountItem, GitFileStatus, GlobConstraint, GrepOutputMode, IndexedFile, SearchMatch, SearchQueryConstraints } from "./types.js";
+import { compileLineFilters, formatLineForFilter } from "./line-filter.js";
+import type { FileCountItem, GitFileStatus, GlobConstraint, GrepOutputMode, IndexedFile, LineFilterSpec, SearchMatch, SearchQueryConstraints } from "./types.js";
 import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.js";
 
 const execFileAsync = promisify(execFile);
@@ -586,11 +587,13 @@ export class FileIndexer {
       outputMode?: GrepOutputMode;
       excludeHidden?: boolean;
       includeZeroCountFiles?: boolean;
+      lineFilters?: readonly LineFilterSpec[];
     }
   ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number; truncated?: boolean; fileCounts?: FileCountItem[]; totalFiles?: number }> {
     await this.scan();
 
     const outputMode = options?.outputMode ?? "matches";
+    const lineFilter = compileLineFilters(options?.lineFilters);
     const limit = options?.limit ?? 40;
     const offset = options?.offset ?? 0;
     const maxPerFile = options?.maxPerFile;
@@ -693,6 +696,9 @@ export class FileIndexer {
             fileMatched = true;
             break;
           }
+          if (lineFilter && !lineFilter(formatLineForFilter(file.relativePath, i + 1, line, outputMode))) {
+            continue;
+          }
 
           fileMatchCount++;
           const { isDefinition, isImport } = classifyLine(line, { start: matchStart, end: matchEnd }, file.relativePath);
@@ -751,15 +757,17 @@ export class FileIndexer {
       }
 
       if (outputMode === "filesWithoutMatch" && !fileMatched) {
-        matches.push({
-          filePath: file.relativePath,
-          lineNumber: 1,
-          lineContent: "",
-          isDefinition: false,
-          isImport: false,
-          matchStart: 0,
-          matchEnd: 0,
-        });
+        if (!lineFilter || lineFilter(file.relativePath)) {
+          matches.push({
+            filePath: file.relativePath,
+            lineNumber: 1,
+            lineContent: "",
+            isDefinition: false,
+            isImport: false,
+            matchStart: 0,
+            matchEnd: 0,
+          });
+        }
       } else if (fileCountsMap && options?.includeZeroCountFiles && fileMatchCount === 0) {
         fileCountsMap.set(file.relativePath, { filePath: file.relativePath, count: 0, isDefinition: false });
       }
@@ -806,6 +814,9 @@ export class FileIndexer {
               [a + declaration.symbolStart!, b + declaration.symbolStart!]) }
             : fuzzyMatch(pattern, line);
           if (fuzzyRes && fuzzyRes.score >= 50 && fuzzyRes.matchRanges.length > 0) {
+            if (lineFilter && !lineFilter(formatLineForFilter(file.relativePath, i + 1, line, "matches"))) {
+              continue;
+            }
             fileMatchCount++;
             const { isDefinition, isImport } = classifyLine(line, {
               start: fuzzyRes.matchRanges[0][0], end: fuzzyRes.matchRanges[0][1], ranges: fuzzyRes.matchRanges,
@@ -872,11 +883,13 @@ export class FileIndexer {
       outputMode?: GrepOutputMode;
       excludeHidden?: boolean;
       includeZeroCountFiles?: boolean;
+      lineFilters?: readonly LineFilterSpec[];
     }
   ): Promise<{ matches: SearchMatch[]; totalMatched: number; filesSearched: number; truncated?: boolean; fileCounts?: FileCountItem[]; totalFiles?: number }> {
     await this.scan();
 
     const outputMode = options?.outputMode ?? "matches";
+    const lineFilter = compileLineFilters(options?.lineFilters);
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
     const maxPerFile = options?.maxPerFile;
@@ -927,11 +940,15 @@ export class FileIndexer {
           const haystack = ignoreCase ? (folded ??= line.toLowerCase()) : line;
           const idx = haystack.indexOf(needle);
           if (idx !== -1) {
-            matchedThisLine = true;
             if (outputMode === "filesWithoutMatch") {
+              matchedThisLine = true;
               fileMatched = true;
               break;
             }
+            if (lineFilter && !lineFilter(formatLineForFilter(file.relativePath, i + 1, line, outputMode))) {
+              continue;
+            }
+            matchedThisLine = true;
 
             fileMatchCount++;
             const { isDefinition, isImport } = classifyLine(line, { start: idx, end: idx + pattern.length }, file.relativePath);
@@ -989,15 +1006,17 @@ export class FileIndexer {
         }
       }
       if (outputMode === "filesWithoutMatch" && !fileMatched) {
-        matches.push({
-          filePath: file.relativePath,
-          lineNumber: 1,
-          lineContent: "",
-          isDefinition: false,
-          isImport: false,
-          matchStart: 0,
-          matchEnd: 0,
-        });
+        if (!lineFilter || lineFilter(file.relativePath)) {
+          matches.push({
+            filePath: file.relativePath,
+            lineNumber: 1,
+            lineContent: "",
+            isDefinition: false,
+            isImport: false,
+            matchStart: 0,
+            matchEnd: 0,
+          });
+        }
       } else if (fileCountsMap && options?.includeZeroCountFiles && fileMatchCount === 0) {
         fileCountsMap.set(file.relativePath, { filePath: file.relativePath, count: 0, isDefinition: false });
       }

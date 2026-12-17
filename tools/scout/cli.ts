@@ -1,13 +1,14 @@
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { executeCompoundSearch, parseCompoundSearch } from "./compound.js";
 import { formatScoutCliOutput } from "./daemon.js";
 import { spawnScoutDaemon } from "./daemon-client.mjs";
 import { disposeScoutIndex, executeParsedSearch } from "./engine.js";
 import { resolveTargetPath } from "./external.js";
 import { FrecencyTracker } from "./frecency.js";
 import { parseSearchCommand, type ParsedSearchCommand } from "./search-command.js";
+import { executeShellCommand } from "./shell-exec.js";
 
-const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
+export { executeShellCommand };
 
 function parseCliArgs(argv: readonly string[]): { command: string; noShellFallback: boolean } {
   let noShellFallback = false;
@@ -41,53 +42,6 @@ function parseCliArgs(argv: readonly string[]): { command: string; noShellFallba
     command: filtered.length === 1 ? (filtered[0] ?? "") : filtered.join(" "),
     noShellFallback,
   };
-}
-
-export function executeShellCommand(
-  command: string,
-  cwd = process.cwd(),
-  stdinMode: "inherit" | "ignore" = "inherit"
-): Promise<{ rawOutput: string; exitCode: number }> {
-  return new Promise((resolve, reject) => {
-    const isWin = process.platform === "win32";
-    const shell = isWin ? (process.env.COMSPEC || "cmd.exe") : "/bin/sh";
-    const args = isWin ? ["/d", "/s", "/c", command] : ["-c", command];
-
-    const child = spawn(shell, args, {
-      cwd,
-      env: process.env,
-      stdio: [stdinMode, "pipe", "pipe"],
-    });
-
-    const chunks: Buffer[] = [];
-    let capturedBytes = 0;
-    let truncated = false;
-    const appendChunk = (chunk: Buffer) => {
-      if (truncated) return;
-      const remaining = MAX_CAPTURE_BYTES - capturedBytes;
-      if (chunk.length <= remaining) {
-        chunks.push(chunk);
-        capturedBytes += chunk.length;
-      } else {
-        if (remaining > 0) {
-          chunks.push(chunk.subarray(0, remaining));
-          capturedBytes += remaining;
-        }
-        truncated = true;
-      }
-    };
-    child.stdout?.on("data", appendChunk);
-    child.stderr?.on("data", appendChunk);
-    child.on("error", reject);
-    child.on("close", (code, signal) => {
-      let rawOutput = Buffer.concat(chunks).toString("utf8");
-      if (truncated) {
-        rawOutput += "\n[output truncated at 16 MB capture limit]";
-      }
-      const exitCode = code ?? (signal ? 1 : 0);
-      resolve({ rawOutput, exitCode });
-    });
-  });
 }
 
 function writeAndExit(text: string, exitCode: number): void {
@@ -147,10 +101,31 @@ export async function main(
       }
       // Fail open: fall back to executing the original shell search command.
     }
-  } else if (noShellFallback) {
-    process.stderr.write("Scout strict mode: refusing unparsed shell fallback.\n");
-    process.exit(1);
-    return;
+  } else {
+    const compound = process.env.PI_SCOUT_AGY_DISABLED === "1" ? null : parseCompoundSearch(command, process.cwd());
+    if (compound) {
+      if (!options.skipDaemonSpawn && process.env.PI_SCOUT_NO_DAEMON !== "1") {
+        spawnScoutDaemon({ cwd: process.cwd() });
+      }
+      try {
+        const res = await executeCompoundSearch(compound, process.cwd());
+        writeAndExit(res.output, res.exitCode);
+        return;
+      } catch {
+        if (noShellFallback) {
+          process.stderr.write("Scout strict mode: refusing unparsed shell fallback.\n");
+          process.exit(1);
+          return;
+        }
+      } finally {
+        FrecencyTracker.saveIfInitialized();
+        disposeScoutIndex();
+      }
+    } else if (noShellFallback) {
+      process.stderr.write("Scout strict mode: refusing unparsed shell fallback.\n");
+      process.exit(1);
+      return;
+    }
   }
 
   const { rawOutput, exitCode } = await executeShellCommand(command);

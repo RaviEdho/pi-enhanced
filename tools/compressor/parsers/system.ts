@@ -18,6 +18,11 @@ export function filterSystemCommand(command: string, raw: string, isError: boole
     return filterDockerPs(raw);
   }
 
+  // docker compose / pull / build (progress layer noise only)
+  if (/(?<![\w-])(?:docker|podman)\s+(?:compose|pull|build)(?![\w-])/.test(command)) {
+    return filterDockerProgress(raw);
+  }
+
   return null;
 }
 
@@ -71,4 +76,18 @@ function filterDockerPs(raw: string): ParsedOutput {
   }
 
   return { text: summary.join("\n"), lossy: isLossy };
+}
+
+function filterDockerProgress(raw: string): ParsedOutput | null {
+  const lines = raw.split("\n");
+  const kept = lines.filter((line) => {
+    const t = line.trim();
+    return !(
+      /^(?:Waiting|Pulling fs layer|Verifying Checksum|Download complete|Pull complete|Already exists)$/.test(t) ||
+      /^[0-9a-f]{12}:\s+(?:Waiting|Pulling fs layer|Downloading|Verifying Checksum|Download complete|Extracting|Pull complete|Already exists)\b/.test(t) ||
+      /^(?:Downloading|Extracting)\s+\[[=>\s]+\]\s+[\d.]+/.test(t)
+    );
+  });
+  if (kept.length === lines.length) return null;
+  return { text: kept.join("\n").trimEnd(), lossy: true };
 }

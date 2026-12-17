@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseQueryConstraints } from "./matcher.js";
-import type { FindSizeFilter, GlobConstraint, GrepOutputMode, SearchQueryConstraints } from "./types.js";
+import type { FindSizeFilter, GlobConstraint, GrepOutputMode, LineFilterSpec, SearchQueryConstraints } from "./types.js";
 
 const MAX_DIRECTORY_DEPTH = 15;
 
@@ -33,6 +33,7 @@ export type ParsedSearchCommand =
       excludeHidden?: boolean;
       includeZeroCountFiles?: boolean;
       hasOrderingPipe?: boolean;
+      lineFilters?: LineFilterSpec[];
       cwd?: string;
     }
   | {
@@ -3562,6 +3563,15 @@ function applyPipeStage(state: InternalParseResult, words: ShellWord[]): Interna
     return next ? { cmd: next } : null;
   }
 
+  // Downstream grep/rg line filter on `grep` results (`| grep -v ...`, `| grep ...`)
+  if (
+    parsed.type === "grep" &&
+    (bin === "grep" || bin === "egrep" || bin === "fgrep" || bin === "rg" || bin === "ripgrep")
+  ) {
+    const next = applyGrepLineFilter(parsed, bin, args);
+    return next ? { cmd: next } : null;
+  }
+
   return null;
 }
 
@@ -3769,14 +3779,19 @@ function parseSimpleFilterTerms(rawPattern: string, literal: boolean, extended: 
   return terms.length > 0 ? terms : null;
 }
 
-function applyFindGrepFilter(
-  findCmd: Extract<ParsedSearchCommand, { type: "find" }>,
-  bin: string,
-  args: string[]
-): ParsedSearchCommand | null {
+interface ParsedPipeGrepArgs {
+  invert: boolean;
+  literal: boolean;
+  extended: boolean;
+  caseMode: CaseMode;
+  rawPatterns: string[];
+}
+
+function parsePipeGrepArgs(bin: string, args: string[]): ParsedPipeGrepArgs | null {
   let invert = false;
   let literal = bin === "fgrep";
   let extended = bin === "egrep" || bin === "rg" || bin === "ripgrep" || bin === "ag";
+  let caseMode: CaseMode = bin === "rg" || bin === "ripgrep" || bin === "ag" ? "smart" : false;
   const rawPatterns: string[] = [];
   const positionals: string[] = [];
   let endOfOptions = false;
@@ -3804,6 +3819,15 @@ function applyFindGrepFilter(
       continue;
     }
     if (arg === "--ignore-case") {
+      caseMode = true;
+      continue;
+    }
+    if (arg === "--smart-case" && (bin === "rg" || bin === "ripgrep" || bin === "ag")) {
+      caseMode = "smart";
+      continue;
+    }
+    if (arg === "--case-sensitive" && (bin === "rg" || bin === "ripgrep" || bin === "ag")) {
+      caseMode = false;
       continue;
     }
     if (arg === "--regexp" && i + 1 < args.length) {
@@ -3820,8 +3844,11 @@ function applyFindGrepFilter(
     if (arg.startsWith("-") && arg.length > 1) {
       for (let j = 1; j < arg.length; j++) {
         const c = arg[j];
-        if (c === "i" || c === "S" || c === "s") continue;
-        if (c === "v") invert = true;
+        if (c === "i") caseMode = true;
+        else if (c === "S" && (bin === "rg" || bin === "ripgrep" || bin === "ag")) caseMode = "smart";
+        else if (c === "s" && (bin === "rg" || bin === "ripgrep" || bin === "ag")) caseMode = false;
+        else if (c === "s") continue;
+        else if (c === "v") invert = true;
         else if (c === "F") literal = true;
         else if (c === "E") extended = true;
         else if (c === "e") {
@@ -3845,6 +3872,63 @@ function applyFindGrepFilter(
   } else if (positionals.length > 0) {
     return null;
   }
+
+  if (rawPatterns.some((p) => p.length === 0)) return null;
+  return { invert, literal, extended, caseMode, rawPatterns };
+}
+
+function applyGrepLineFilter(
+  grepCmd: Extract<ParsedSearchCommand, { type: "grep" }>,
+  bin: string,
+  args: string[]
+): ParsedSearchCommand | null {
+  if (grepCmd.context || grepCmd.contextBefore || grepCmd.contextAfter) return null;
+  if (grepCmd.outputMode === "count") return null;
+  if (grepCmd.limit !== undefined || grepCmd.offset !== undefined) return null;
+
+  const parsedArgs = parsePipeGrepArgs(bin, args);
+  if (!parsedArgs) return null;
+
+  const { invert, literal, extended, caseMode, rawPatterns } = parsedArgs;
+  const filters: LineFilterSpec[] = [...(grepCmd.lineFilters ?? [])];
+
+  if (literal) {
+    const ignoreCase =
+      caseMode === true ? true : caseMode === false ? false : !/\p{Lu}/u.test(rawPatterns.join(""));
+    if (rawPatterns.length === 1) {
+      filters.push({ pattern: rawPatterns[0], ignoreCase, literal: true, invert });
+    } else {
+      const combined = rawPatterns.map(escapeRegExp).join("|");
+      filters.push({ pattern: combined, ignoreCase, literal: false, invert });
+    }
+    return { ...grepCmd, lineFilters: filters };
+  }
+
+  const converted: string[] = [];
+  for (const raw of rawPatterns) {
+    const pat = extended ? raw : breToJsRegex(raw);
+    const validationIgnoreCase =
+      caseMode === true ? true : caseMode === false ? false : !/\p{Lu}/u.test(pat);
+    if (!validateGrepRegex(pat, { allowLookaround: bin === "rg" || bin === "ripgrep", ignoreCase: validationIgnoreCase })) {
+      return null;
+    }
+    converted.push(pat);
+  }
+
+  const combined = converted.length === 1 ? converted[0] : converted.map((p) => `(?:${p})`).join("|");
+  const ignoreCase = caseMode === true ? true : caseMode === false ? false : !/\p{Lu}/u.test(combined);
+  filters.push({ pattern: combined, ignoreCase, literal: false, invert });
+  return { ...grepCmd, lineFilters: filters };
+}
+
+function applyFindGrepFilter(
+  findCmd: Extract<ParsedSearchCommand, { type: "find" }>,
+  bin: string,
+  args: string[]
+): ParsedSearchCommand | null {
+  const parsedArgs = parsePipeGrepArgs(bin, args);
+  if (!parsedArgs) return null;
+  const { invert, literal, extended, rawPatterns } = parsedArgs;
 
   const allTerms: string[] = [];
   for (const raw of rawPatterns) {

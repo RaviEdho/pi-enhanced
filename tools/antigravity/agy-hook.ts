@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getFilterCommand } from "../compressor/command.js";
+import { analyzeShellCommand, containsGitShowBlobCommand } from "../compressor/command.js";
+import { parseCompoundSearch } from "../scout/compound.js";
 import { resolveScoutSocketPath, spawnScoutDaemon } from "../scout/daemon-client.mjs";
 import { parseSearchCommand } from "../scout/search-command.js";
 
@@ -140,7 +141,40 @@ function isWorkspacePluginRoot(cwd?: string): boolean {
 }
 
 function isGlobalPluginInstalled(): boolean {
-  return existsSync(join(homedir(), ".gemini", "config", "plugins", "pi-enhanced", "plugin.json"));
+  if (existsSync(join(homedir(), ".gemini", "config", "plugins", "pi-enhanced", "plugin.json"))) {
+    return true;
+  }
+  const geminiCliHome = process.env.GEMINI_CLI_HOME?.trim();
+  if (
+    geminiCliHome &&
+    (existsSync(join(geminiCliHome, ".gemini", "config", "plugins", "pi-enhanced", "plugin.json")) ||
+      existsSync(join(geminiCliHome, "config", "plugins", "pi-enhanced", "plugin.json")))
+  ) {
+    return true;
+  }
+  const pluginRoot = process.env.PLUGIN_ROOT?.trim();
+  if (pluginRoot) {
+    try {
+      const resolved = resolve(pluginRoot);
+      if (
+        (resolved.endsWith(join("config", "plugins", "pi-enhanced")) ||
+          resolved.endsWith(join(".agents", "plugins", "pi-enhanced"))) &&
+        existsSync(join(resolved, "plugin.json"))
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+const NOISY_COMPRESSOR_COMMAND =
+  /(?:^|&&|\|\||;|\||\n)\s*(?:cd\s+[^&;]+\s*(?:&&|;)\s*)?(?:sudo\s+)?(?:docker|podman|docker-compose|pytest|uv|pip|pip3|npm|pnpm|yarn|bun|deno|cargo|go|tsc|eslint|biome|ruff|vitest|jest|make|cmake|curl|wget|terraform|tofu|npx|bunx)\b/;
+
+function isNoisyCompressorCandidate(commandLine: string): boolean {
+  return NOISY_COMPRESSOR_COMMAND.test(commandLine);
 }
 
 export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput | null {
@@ -176,8 +210,10 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
       return null;
     }
 
-    const parsedSearch = parseSearchCommand(commandLine, payload.cwd || process.cwd());
-    if (parsedSearch) {
+    const cwd = payload.cwd || process.cwd();
+    const parsedSearch = parseSearchCommand(commandLine, cwd);
+    const compoundSearch = parsedSearch ? null : parseCompoundSearch(commandLine, cwd);
+    if (parsedSearch || compoundSearch) {
       const decision = resolveScoutDecision();
       return wrapWithCli(scoutCliPath, commandLine, {
         decision,
@@ -199,9 +235,13 @@ export function evaluatePreToolUse(payload: PreToolUseInput): PreToolUseOutput |
       return null;
     }
 
+    if (containsGitShowBlobCommand(commandLine)) {
+      return null;
+    }
+
     const allowGeneric = process.env.PI_COMPRESSOR_AGY_GENERIC === "1";
-    const filterMatch = getFilterCommand(commandLine);
-    if (filterMatch || allowGeneric) {
+    const analysis = analyzeShellCommand(commandLine);
+    if (analysis.mode !== "passthrough" || isNoisyCompressorCandidate(commandLine) || allowGeneric) {
       return wrapWithCli(cliPath, commandLine);
     }
   }

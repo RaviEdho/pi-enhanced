@@ -18,6 +18,9 @@ export function filterTestCommand(command: string, raw: string, isError: boolean
   if (/^pytest\b/.test(command)) return filterPytest(lines);
   if (/^bun test$/.test(command)) return filterBun(lines, raw, isError);
   if (/^deno test$/.test(command)) return filterDeno(lines, raw, isError);
+  if (/^node test$/.test(command)) {
+    return compact(lines, (t) => /^[✓✔]\s+.+\([\d.]+(?:µ|m)?s\)$/.test(t) || /^ok \d+ - /.test(t));
+  }
   if (/^(?:(?:npm|pnpm|yarn|rake) test|vitest(?: run)?|jest|rspec)$/.test(command)) {
     // Never select just assertion keywords: their continuation, file headings,
     // snapshots, warnings and stack frames carry the actual cause.

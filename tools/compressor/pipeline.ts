@@ -1,4 +1,4 @@
-import { getFilterCommand, isGitShowBlobCommand } from "./command.js";
+import { analyzeShellCommand, containsGitShowBlobCommand } from "./command.js";
 import { filterGitCommand } from "./parsers/git.js";
 import { filterLintCommand } from "./parsers/lint.js";
 import { filterSystemCommand } from "./parsers/system.js";
@@ -41,13 +41,111 @@ export function appendCompressorFooter(
   return `${trimmed}\n\n[${parts.join(" · ")}]`;
 }
 
+const LINT_COMMANDS = /^(?:tsc|eslint|biome|ruff check|oxlint|rubocop|golangci-lint|markdownlint|yamllint|hadolint|sqlfluff)\b/;
+const LINE_SAFE_TEST_COMMANDS = /^(?:node test|(?:npm|pnpm|yarn|rake) test|vitest(?: run)?|jest|rspec|cargo test|go test)$/;
+const PACKAGE_INSTALL_COMMANDS = /^(?:npm|pnpm|yarn|bun)\s+(?:install|add|i|ci|update|up)\b|^(?:pip|poetry|uv)\s+(?:install|add|sync)\b/;
+
+/**
+ * Line-level noise removal for compound commands whose segments are all recognized.
+ * Never truncates, replaces with `onEmpty`, or runs stateful single-command parsers.
+ */
+function filterCompoundLines(
+  segmentCommands: readonly string[],
+  cleaned: string,
+  isError: boolean
+): { text: string; lossy: boolean } | null {
+  const hasLint = segmentCommands.some((c) => LINT_COMMANDS.test(c));
+  const hasLineSafeTest = segmentCommands.some((c) => LINE_SAFE_TEST_COMMANDS.test(c));
+  const hasGit = segmentCommands.some((c) => c === "git" || c.startsWith("git "));
+  const hasDocker = segmentCommands.some((c) => /^(?:docker|podman)\s+(?:compose|pull|build)\b/.test(c));
+  const hasPkgInstall =
+    !isError &&
+    segmentCommands.some((c) => PACKAGE_INSTALL_COMMANDS.test(c)) &&
+    !/\b(?:error|warning|warn|err|vulnerability|vulnerabilities|deprecated|security)\b/i.test(cleaned);
+
+  const lines = cleaned.split("\n");
+  const hasLintDiagnostics =
+    hasLint &&
+    lines.some(
+      (line) =>
+        /\b(?:error|warning) TS\d+:/.test(line) ||
+        /\d+:\d+(?::|\s).*\b(?:error|warning|[A-Z]+\d+)\b/i.test(line) ||
+        /[┌╭].*\d+:\d+/.test(line)
+    );
+
+  let inDiffChunk = false;
+  const kept: string[] = [];
+
+  for (const line of lines) {
+    const t = line.trim();
+    if (line.startsWith("diff --git ")) inDiffChunk = true;
+
+    if (hasLintDiagnostics) {
+      if (/^[│┃|]?\s*[\^~]+\s*$/.test(t) || /^[└┘┌┐╰╯─━]+$/.test(t)) continue;
+    }
+
+    if (hasLineSafeTest) {
+      if (
+        /^PASS\s/.test(t) ||
+        /^[✓✔]\s/.test(t) ||
+        /^(?:RUN|DEV)\s+v\d/.test(t) ||
+        /^ok \d+ - /.test(t) ||
+        /^test .+ \.\.\. (?:ok|ignored)$/.test(t) ||
+        /^(?:=== (?:RUN|PAUSE|CONT)\s|--- (?:PASS|SKIP):)/.test(t)
+      ) {
+        continue;
+      }
+    }
+
+    if (hasGit) {
+      if (t.startsWith("hint:") || (t.startsWith("(") && (t.includes('use "git') || t.includes("commit -a")))) {
+        continue;
+      }
+      if (
+        inDiffChunk &&
+        (/^(?:index [0-9a-f]+(\.\.[0-9a-f]+)?( \d+)?|similarity index \d+%|(?:old|new) mode \d+)$/i.test(line))
+      ) {
+        continue;
+      }
+    }
+
+    if (hasDocker) {
+      if (
+        /^(?:Waiting|Pulling fs layer|Verifying Checksum|Download complete|Pull complete|Already exists)$/.test(t) ||
+        /^[0-9a-f]{12}:\s+(?:Waiting|Pulling fs layer|Downloading|Verifying Checksum|Download complete|Extracting|Pull complete|Already exists)\b/.test(t) ||
+        /^(?:Downloading|Extracting)\s+\[[=>\s]+\]\s+[\d.]+/.test(t)
+      ) {
+        continue;
+      }
+    }
+
+    if (hasPkgInstall) {
+      if (
+        /^(?:added|readded|removed|changed)\s+\d+\s+packages/i.test(t) ||
+        /^audited\s+\d+\s+packages/i.test(t) ||
+        /^Progress:/i.test(t) ||
+        /^packages are looking for funding/i.test(t) ||
+        /^Requirement already satisfied:/i.test(t) ||
+        /^Using cached/i.test(t)
+      ) {
+        continue;
+      }
+    }
+
+    kept.push(line);
+  }
+
+  if (kept.length === lines.length) return null;
+  return { text: kept.join("\n"), lossy: true };
+}
+
 /** Runs output reduction; the delivered text including footer and recall must never grow. */
 export function runFilterPipeline(
   command: string,
   rawOutput: string,
   isError: boolean
 ): FilterResult | null {
-  if (isGitShowBlobCommand(command)) {
+  if (containsGitShowBlobCommand(command)) {
     return null;
   }
 
@@ -57,54 +155,65 @@ export function runFilterPipeline(
   const repaired = repairUtf16AsUtf8(rawOutput);
   const hadUtf16Repair = repaired !== rawOutput;
   const cleaned = preCleanOutput(repaired);
-  const filterCommand = getFilterCommand(command);
-  // Unknown, chained, piped, redirected, or script commands only get generic
-  // cleanup: their combined output cannot safely be attributed to one parser.
-  command = filterCommand ?? "";
+  const analysis = analyzeShellCommand(command);
+  const singleCommand = analysis.mode === "single" ? (analysis.filterCommand ?? "") : "";
 
   let parsed: { text: string; lossy: boolean; passthrough?: boolean } | null = null;
   let filterName = "generic";
   let isDeclarative = false;
 
-  // Phase 2: Specialized ecosystem parsers
-  parsed = isError ? null : normalizeParserResult(filterGitCommand(command, cleaned, isError));
-  if (parsed?.passthrough) {
-    return null;
-  }
-  if (parsed !== null) {
-    filterName = "git";
-  }
-
-  if (parsed === null) {
-    parsed = normalizeParserResult(filterTestCommand(command, cleaned, isError));
-    if (parsed !== null) {
-      filterName = "test";
+  // Phase 2: Specialized ecosystem parsers (single command only)
+  if (singleCommand) {
+    parsed = isError ? null : normalizeParserResult(filterGitCommand(singleCommand, cleaned, isError));
+    if (parsed?.passthrough) {
+      return null;
     }
-  }
-
-  if (parsed === null) {
-    parsed = normalizeParserResult(filterLintCommand(command, cleaned, isError));
     if (parsed !== null) {
-      filterName = "lint";
+      filterName = "git";
     }
-  }
 
-  if (parsed === null) {
-    parsed = normalizeParserResult(filterSystemCommand(command, cleaned, isError));
-    if (parsed !== null) {
-      filterName = "system";
-    }
-  }
-
-  // Phase 3: Declarative rules table
-  if (parsed === null && !isError) {
-    for (const rule of DECLARATIVE_RULES) {
-      if (rule.matchCommand.test(command)) {
-        parsed = applyDeclarativeRule(rule, cleaned);
-        filterName = rule.name;
-        isDeclarative = true;
-        break;
+    if (parsed === null) {
+      parsed = normalizeParserResult(filterTestCommand(singleCommand, cleaned, isError));
+      if (parsed !== null) {
+        filterName = "test";
       }
+    }
+
+    if (parsed === null) {
+      parsed = normalizeParserResult(filterLintCommand(singleCommand, cleaned, isError));
+      if (parsed !== null) {
+        filterName = "lint";
+      }
+    }
+
+    if (parsed === null) {
+      parsed = normalizeParserResult(filterSystemCommand(singleCommand, cleaned, isError));
+      if (parsed !== null) {
+        filterName = "system";
+      }
+    }
+
+    // Phase 3: Declarative rules table
+    if (parsed === null && !isError) {
+      for (const rule of DECLARATIVE_RULES) {
+        if (rule.matchCommand.test(singleCommand)) {
+          parsed = applyDeclarativeRule(rule, cleaned, { disableOnEmpty: Boolean(analysis.hasDisplayPipe) });
+          filterName = rule.name;
+          isDeclarative = true;
+          break;
+        }
+      }
+    }
+  } else if (analysis.mode === "compound" && analysis.allSegmentsRecognized && analysis.segmentCommands?.length) {
+    const compoundFiltered = filterCompoundLines(analysis.segmentCommands, cleaned, isError);
+    if (compoundFiltered !== null) {
+      const lines = compoundFiltered.text.split("\n");
+      const finalText =
+        lines.length > 8
+          ? collapseEmptyLines(collapseConsecutiveDuplicates(lines)).join("\n")
+          : compoundFiltered.text;
+      parsed = { text: finalText, lossy: compoundFiltered.lossy };
+      filterName = "compound";
     }
   }
 
@@ -167,7 +276,11 @@ export function runFilterPipeline(
   };
 }
 
-function applyDeclarativeRule(rule: DeclarativeRule, text: string): { text: string; lossy: boolean } {
+function applyDeclarativeRule(
+  rule: DeclarativeRule,
+  text: string,
+  options: { disableOnEmpty?: boolean } = {}
+): { text: string; lossy: boolean } {
   // A successful exit does not imply there are no security/deprecation reports
   // or warnings. Never truncate their following explanation or remediation.
   if (/\b(?:error|warning|warn|err|vulnerability|vulnerabilities|deprecated|security)\b/i.test(text)) {
@@ -202,7 +315,7 @@ function applyDeclarativeRule(rule: DeclarativeRule, text: string): { text: stri
   }
 
   const result = lines.join("\n").trim();
-  if (result.length === 0 && rule.onEmpty) {
+  if (result.length === 0 && rule.onEmpty && !options.disableOnEmpty) {
     return { text: rule.onEmpty, lossy };
   }
 

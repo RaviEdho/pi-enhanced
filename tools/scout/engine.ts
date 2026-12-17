@@ -2,7 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseQueryConstraints } from "./matcher.js";
 import type { ParsedSearchCommand } from "./search-command.js";
-import type { FileCountItem, FindResultItem, GlobConstraint, GrepOutputMode, SearchMatch, SearchQueryConstraints } from "./types.js";
+import type { FileCountItem, FindResultItem, GlobConstraint, GrepOutputMode, LineFilterSpec, SearchMatch, SearchQueryConstraints } from "./types.js";
 
 export const PAGE_SIZE_FIND = 30;
 export const PAGE_SIZE_GREP = 35;
@@ -51,6 +51,7 @@ export interface GrepParams {
   excludeHidden?: boolean;
   includeZeroCountFiles?: boolean;
   plainPaths?: boolean;
+  lineFilters?: LineFilterSpec[];
 }
 
 let loadedIndexer: typeof import("./indexer.js") | undefined;
@@ -243,6 +244,7 @@ export async function executeGrep(
   let excludeHidden = params.excludeHidden;
   let includeZeroCountFiles = params.includeZeroCountFiles;
   let plainPaths = params.plainPaths;
+  let lineFilters = params.lineFilters;
 
   if (params.cursor) {
     const stored = cursorStore.get(params.cursor);
@@ -276,6 +278,7 @@ export async function executeGrep(
     excludeHidden = excludeHidden ?? stored.options?.excludeHidden;
     includeZeroCountFiles = includeZeroCountFiles ?? stored.options?.includeZeroCountFiles;
     plainPaths = plainPaths ?? stored.options?.plainPaths;
+    lineFilters = lineFilters ?? stored.options?.lineFilters;
     if (params.limit === undefined && typeof stored.options?.limit === "number") {
       limit = stored.options.limit;
     }
@@ -326,6 +329,7 @@ export async function executeGrep(
     excludeHidden,
     includeZeroCountFiles,
     plainPaths,
+    lineFilters,
   };
 
   let matches: SearchMatch[];
@@ -339,7 +343,7 @@ export async function executeGrep(
     if (isExternal) {
       ({ matches, totalMatched, fileCounts, totalFiles } = await externalMultiGrep(
         patterns!,
-        { path: targetPath, paths: targetPaths, glob, globs, globConstraints, ignoreCase, context, contextBefore, contextAfter, limit, offset, maxDepth, maxPerFile, outputMode, excludeHidden },
+        { path: targetPath, paths: targetPaths, glob, globs, globConstraints, ignoreCase, context, contextBefore, contextAfter, limit, offset, maxDepth, maxPerFile, outputMode, excludeHidden, lineFilters },
         cwd
       ));
     } else {
@@ -361,12 +365,13 @@ export async function executeGrep(
         outputMode,
         excludeHidden,
         includeZeroCountFiles,
+        lineFilters,
       }));
     }
   } else if (isExternal) {
     ({ matches, totalMatched, fileCounts, totalFiles } = await externalGrep(
       pattern!,
-      { path: targetPath, paths: targetPaths, glob, globs, globConstraints, ignoreCase, literal, wordRegexp, lineRegexp, context, contextBefore, contextAfter, limit, offset, maxDepth, maxPerFile, outputMode, excludeHidden },
+      { path: targetPath, paths: targetPaths, glob, globs, globConstraints, ignoreCase, literal, wordRegexp, lineRegexp, context, contextBefore, contextAfter, limit, offset, maxDepth, maxPerFile, outputMode, excludeHidden, lineFilters },
       cwd
     ));
   } else {
@@ -392,6 +397,7 @@ export async function executeGrep(
       outputMode,
       excludeHidden,
       includeZeroCountFiles,
+      lineFilters,
     }));
   }
 
@@ -560,6 +566,7 @@ export async function executeParsedSearch(
         countTotalOnly: parsed.countTotalOnly,
         excludeHidden: parsed.excludeHidden,
         includeZeroCountFiles: parsed.includeZeroCountFiles,
+        lineFilters: parsed.lineFilters,
         plainPaths: true,
       },
       cwd

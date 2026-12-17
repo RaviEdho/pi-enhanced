@@ -6,7 +6,8 @@ import { promisify } from "node:util";
 import { classifyLine } from "./classifier.js";
 import { matchesDepthRange, parseQueryConstraints, scoreFindPath } from "./matcher.js";
 import { TopK } from "./ranking.js";
-import type { FileCountItem, FindResultItem, GlobConstraint, GrepOutputMode, SearchMatch, SearchQueryConstraints } from "./types.js";
+import { compileLineFilters, formatLineForFilter, type CompiledLineFilter } from "./line-filter.js";
+import type { FileCountItem, FindResultItem, GlobConstraint, GrepOutputMode, LineFilterSpec, SearchMatch, SearchQueryConstraints } from "./types.js";
 import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.js";
 
 const execFileAsync = promisify(execFile);
@@ -112,6 +113,7 @@ export interface ExternalGrepOptions {
   maxPerFile?: number;
   outputMode?: GrepOutputMode;
   excludeHidden?: boolean;
+  lineFilters?: readonly LineFilterSpec[];
 }
 
 function appendContextArgs(args: string[], before: number, after: number): void {
@@ -164,7 +166,8 @@ function parseExternalFilesList(
   rawOutput: string,
   cwd: string,
   offset: number,
-  limit: number
+  limit: number,
+  lineFilter?: CompiledLineFilter
 ): { matches: SearchMatch[]; totalMatched: number } {
   const seen = new Set<string>();
   const files: SearchMatch[] = [];
@@ -172,6 +175,7 @@ function parseExternalFilesList(
     const trimmed = line.trim();
     if (!trimmed) continue;
     const displayPath = formatDisplayPath(trimmed, cwd);
+    if (lineFilter && !lineFilter(displayPath)) continue;
     if (seen.has(displayPath)) continue;
     seen.add(displayPath);
     files.push({
@@ -367,8 +371,9 @@ export async function externalGrep(
     }
   }
 
+  const lineFilter = compileLineFilters(options.lineFilters);
   if (outputMode === "files" || outputMode === "filesWithoutMatch") {
-    return parseExternalFilesList(rawOutput, cwd, offset, limit);
+    return parseExternalFilesList(rawOutput, cwd, offset, limit, lineFilter);
   }
   if (outputMode === "count") {
     return parseExternalCountsList(rawOutput, cwd, offset, limit);
@@ -387,6 +392,9 @@ export async function externalGrep(
   for (let i = 0; i < rawItems.length; i++) {
     const item = rawItems[i];
     if (item.type !== "match") continue;
+    if (lineFilter && !lineFilter(formatLineForFilter(item.filePath, item.lineNumber, item.content, "matches"))) {
+      continue;
+    }
 
     const { contextBefore, contextAfter } = collectRawContext(rawItems, i, contextBeforeLines, contextAfterLines);
 
@@ -457,6 +465,7 @@ export interface ExternalMultiGrepOptions {
   maxPerFile?: number;
   outputMode?: GrepOutputMode;
   excludeHidden?: boolean;
+  lineFilters?: readonly LineFilterSpec[];
 }
 
 /**
@@ -576,8 +585,9 @@ export async function externalMultiGrep(
     }
   }
 
+  const multiLineFilter = compileLineFilters(options.lineFilters);
   if (outputMode === "files" || outputMode === "filesWithoutMatch") {
-    return parseExternalFilesList(rawOutput, cwd, offset, limit);
+    return parseExternalFilesList(rawOutput, cwd, offset, limit, multiLineFilter);
   }
   if (outputMode === "count") {
     return parseExternalCountsList(rawOutput, cwd, offset, limit);
@@ -589,6 +599,9 @@ export async function externalMultiGrep(
   for (let i = 0; i < rawItems.length; i++) {
     const item = rawItems[i];
     if (item.type !== "match") continue;
+    if (multiLineFilter && !multiLineFilter(formatLineForFilter(item.filePath, item.lineNumber, item.content, "matches"))) {
+      continue;
+    }
 
     const { contextBefore, contextAfter } = collectRawContext(rawItems, i, contextBeforeLines, contextAfterLines);
 

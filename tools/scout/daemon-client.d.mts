@@ -26,6 +26,7 @@ export type ScoutDaemonRequest =
 export interface ScoutDaemonResponse {
   ok: boolean;
   output?: string;
+  exitCode?: number;
   fallback?: boolean;
   pid?: number;
 }
