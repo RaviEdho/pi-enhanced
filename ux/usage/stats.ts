@@ -8,6 +8,7 @@ export interface FooterStats {
   cacheWrite: number;
   cost: number;
   costEstimated?: boolean;
+  costPartial?: boolean;
   latestCacheHitRate?: number;
   contextUsage: ReturnType<ExtensionContext["getContextUsage"]>;
 }

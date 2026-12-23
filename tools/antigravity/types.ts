@@ -93,8 +93,10 @@ export interface SessionUpdate {
   entries?: Array<{ content?: string; title?: string; status?: string; priority?: string }>;
   /** tool_call / tool_call_update / session_info_update */
   toolCallId?: string;
+  messageId?: string;
   name?: string;
   args?: Record<string, unknown>;
+  rawInput?: Record<string, unknown>;
   status?: string;
   kind?: string;
   title?: string;

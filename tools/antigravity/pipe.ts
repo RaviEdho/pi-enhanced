@@ -29,6 +29,7 @@ import {
   clearExternalTurnStats,
   EXTERNAL_TURN_SETTLED,
   getExternalTurnStats,
+  markExternalUnmeasuredTurns,
   recordExternalTurn,
   registerExternalCompactor,
   setExternalProviderTier,
@@ -77,6 +78,13 @@ import {
   restorePipeSessionSelection,
   resumeBinding,
 } from "./session-bindings.js";
+import {
+  diffReplayedTurns,
+  extractLocalSessionTurns,
+  loadAgySession,
+  type LoadedAgySession,
+  type ReplayedTurn,
+} from "./session-sync.js";
 import { estimateTurnCost } from "./pricing.js";
 import { promptPlanApproval } from "../../ux/plan/gate.js";
 import { PlanModeManager } from "../../ux/plan/manager.js";
@@ -110,11 +118,13 @@ export interface PipeTurnEntry {
   /** API-equivalent USD cost estimated from Pi's built-in model catalog, when matched. */
   estimatedCostUsd?: number;
   context?: { used: number; size: number };
-  durationMs: number;
+  durationMs?: number;
   /** Milliseconds to first streamed token. */
   ttftMs?: number;
   /** Milliseconds spanned by streamed output, for throughput. */
   decodeMs?: number;
+  /** True when this turn was backfilled via ACP `session/load` without per-turn usage/timing. */
+  replayed?: boolean;
   /** Live turn identifier used to avoid duplicating streamed blocks in the active session. */
   liveTurnId?: string;
   /** Unique turn identifier tying `antigravity-thinking` and `antigravity-tool` entries together. */
@@ -159,6 +169,25 @@ interface PipeState {
   controller?: AbortController;
   /** The staleness check runs once per Pi session, not once per turn. */
   stalenessChecked?: boolean;
+  /** In-flight `session/load` backfill to prevent duplicate concurrent appends. */
+  syncInFlight?: Promise<SyncPipeSessionResult>;
+}
+
+export interface SyncPipeSessionResult {
+  status:
+    | "synced"
+    | "up-to-date"
+    | "diverged"
+    | "gone"
+    | "unavailable"
+    | "cancelled"
+    | "no-session"
+    | "busy";
+  sessionId?: string;
+  appended?: number;
+  matched?: number;
+  totalReplayed?: number;
+  error?: string;
 }
 
 const state: PipeState = {
@@ -1189,19 +1218,212 @@ async function runPipeTurn(
   return { text: turnText, aborted, error: turnError };
 }
 
+function appendReplayedTurns(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  loaded: LoadedAgySession,
+  missing: readonly ReplayedTurn[]
+): number {
+  if (missing.length === 0) return 0;
+  ensurePiSessionPersisted(ctx);
+  if (loaded.title) {
+    forwardAgySessionTitle(pi, ctx, loaded.title);
+  } else {
+    const first = missing[0]!;
+    const titleCandidate =
+      first.prompt.trim() ||
+      (first.imageCount ? `[${first.imageCount} ${first.imageCount === 1 ? "image" : "images"}]` : "");
+    if (titleCandidate) {
+      ensurePipeSessionName(pi, ctx, titleCandidate);
+    }
+  }
+
+  let appended = 0;
+  const stamp = Date.now();
+  for (let i = 0; i < missing.length; i += 1) {
+    const turn = missing[i]!;
+    const turnId = `agy-sync-${stamp}-${i}`;
+    if (turn.prompt || (turn.imageCount ?? 0) > 0) {
+      try {
+        pi.appendEntry(PIPE_USER_ENTRY_TYPE, {
+          text: turn.prompt,
+          ...(turn.imageCount ? { imageCount: turn.imageCount } : {}),
+        });
+      } catch {
+        // Transcript rendering is best-effort.
+      }
+    }
+
+    if (turn.thought?.trim()) {
+      try {
+        pi.appendEntry(THINKING_ENTRY_TYPE, {
+          segmentId: `${turnId}:th:0`,
+          turnId,
+          text: turn.thought,
+          settled: true,
+        });
+      } catch {
+        // Transcript rendering is best-effort.
+      }
+    }
+
+    const visibleTools = turn.tools.filter((call) => !isLiveChecklistCall(call));
+    for (const call of visibleTools) {
+      const settled = isToolCallSettled(call);
+      trackToolCall(call, settled, turnId);
+      try {
+        pi.appendEntry(TOOL_ENTRY_TYPE, { call, turnId });
+      } catch {
+        // Transcript rendering is best-effort.
+      }
+    }
+
+    const turnEntry: PipeTurnEntry = {
+      prompt: turn.prompt,
+      text: turn.text,
+      thought: turn.thought,
+      tools: turn.tools.length > 0 ? turn.tools : undefined,
+      model: loaded.model,
+      tier: loaded.tier,
+      sessionId: loaded.sessionId,
+      context: turn.context,
+      turnId,
+      replayed: true,
+    };
+    try {
+      pi.appendEntry(PIPE_ENTRY_TYPE, turnEntry);
+      appended += 1;
+    } catch {
+      // Transcript rendering is best-effort.
+    }
+  }
+  return appended;
+}
+
 /**
- * Warn once when Antigravity's session moved past this transcript.
+ * Pull missing turns from Antigravity into the active Pi transcript via ACP
+ * `session/load`. Only the unseen tail is appended so Pi's existing turns keep
+ * their measured telemetry and no history is duplicated.
+ */
+export async function syncPipeSession(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  options: { sessionId?: string; signal?: AbortSignal } = {}
+): Promise<SyncPipeSessionResult> {
+  if (state.running) return { status: "busy" };
+  const targetSessionId = options.sessionId ?? pendingSessionResume();
+  if (!targetSessionId) return { status: "no-session" };
+
+  if (state.syncInFlight) {
+    try {
+      await state.syncInFlight;
+    } catch {
+      // Ignore prior error and re-evaluate cleanly.
+    }
+    if (options.signal?.aborted) return { status: "cancelled", sessionId: targetSessionId };
+    if (state.running) return { status: "busy", sessionId: targetSessionId };
+  }
+
+  const run = (async (): Promise<SyncPipeSessionResult> => {
+    // Release any idle live ACP process (keeping the binding) so `session/load`
+    // observes Antigravity's latest persisted session state cleanly.
+    releaseConversation();
+
+    const loaded = await loadAgySession(targetSessionId, ctx.cwd, { signal: options.signal });
+    if (loaded.status === "cancelled") {
+      return { status: "cancelled", sessionId: targetSessionId };
+    }
+    if (loaded.status === "gone") {
+      return { status: "gone", sessionId: targetSessionId, error: loaded.error };
+    }
+    if (loaded.status === "unavailable") {
+      return { status: "unavailable", sessionId: targetSessionId, error: loaded.error };
+    }
+
+    // Abort applying entries if the Pi session changed, turned busy, or switched
+    // to another Antigravity binding while `session/load` was in flight.
+    if (!ctxIsLive(ctx) || state.running) {
+      return { status: "cancelled", sessionId: targetSessionId };
+    }
+    const currentBound = pendingSessionResume();
+    if (currentBound && currentBound !== targetSessionId) {
+      return { status: "cancelled", sessionId: targetSessionId };
+    }
+
+    const session = loaded.session;
+    if (session.title) {
+      forwardAgySessionTitle(pi, ctx, session.title);
+    }
+
+    const localTurns = extractLocalSessionTurns(
+      ctx.sessionManager.getBranch(),
+      targetSessionId,
+      PIPE_ENTRY_TYPE
+    );
+    const diff = diffReplayedTurns(localTurns, session.turns);
+
+    const applySessionMetadata = () => {
+      const tierId = session.tier?.id || session.tier?.name;
+      if (tierId) setExternalProviderTier(AGY_PROVIDER_ID, tierId);
+      if (session.context) updateExternalContext(AGY_PROVIDER_ID, session.context);
+    };
+
+    if (diff.kind === "diverged") {
+      applySessionMetadata();
+      if (ctx.hasUI) repaint();
+      return {
+        status: "diverged",
+        sessionId: targetSessionId,
+        matched: diff.matched,
+        totalReplayed: diff.totalReplayed,
+      };
+    }
+
+    if (diff.kind === "up-to-date") {
+      applySessionMetadata();
+      if (ctx.hasUI) repaint();
+      return {
+        status: "up-to-date",
+        sessionId: targetSessionId,
+        appended: 0,
+        matched: diff.matched,
+        totalReplayed: diff.totalReplayed,
+      };
+    }
+
+    const appended = appendReplayedTurns(pi, ctx, session, diff.missing);
+    rehydrateExternalStats(ctx);
+    applySessionMetadata();
+    if (ctx.hasUI) repaint();
+    return {
+      status: appended > 0 ? "synced" : "up-to-date",
+      sessionId: targetSessionId,
+      appended,
+      matched: diff.matched,
+      totalReplayed: diff.totalReplayed,
+    };
+  })();
+
+  state.syncInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (state.syncInFlight === run) state.syncInFlight = undefined;
+  }
+}
+
+/**
+ * Sync or warn once when Antigravity's session moved past this transcript.
  *
  * Antigravity owns the conversation; the Pi transcript only renders what it
- * recorded. Drift is therefore informational, not an error, and it must never
- * delay a turn — in the TUI it runs detached, while headless runs await it so the
- * warning is not lost when a short-lived process exits.
+ * recorded. Drift runs detached in the TUI (never delaying a turn) and is
+ * awaited in headless mode so sync/warning output is not lost on exit.
  */
-async function checkStaleBinding(ctx: ExtensionContext): Promise<void> {
+async function checkStaleBinding(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
   if (!state.armed || state.stalenessChecked) return;
   state.stalenessChecked = true;
   try {
-    const check = reportStaleBinding(ctx);
+    const check = reportStaleBinding(pi, ctx);
     if (ctx.hasUI) void check;
     else await check;
   } catch {
@@ -1241,13 +1463,15 @@ function newestTurn(ctx: ExtensionContext): number | undefined {
 }
 
 /**
- * Compare the newest rendered turn against Antigravity's own `updatedAt`.
+ * Compare the newest rendered turn against Antigravity's own `updatedAt` and
+ * automatically backfill missing turns via ACP `session/load` when drift is
+ * detected.
  *
  * The `session/list` response is stamped with the local clock as it arrives, so
  * clock skew cancels out and only the quiet time between Antigravity's last
  * activity and this transcript's last rendered turn is measured.
  */
-async function reportStaleBinding(ctx: ExtensionContext): Promise<void> {
+async function reportStaleBinding(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
   const binding = activeBinding(ctx);
   if (!binding || !ownsBinding(ctx, binding)) return;
 
@@ -1256,14 +1480,39 @@ async function reportStaleBinding(ctx: ExtensionContext): Promise<void> {
 
   const agentAt = await lastAgyActivity(binding.sessionId);
   if (!agentAt) return;
+  if (!ctxIsLive(ctx) || state.running) return;
 
   const driftMs = agentAt.getTime() - lastTurnAt;
   if (driftMs <= STALE_TOLERANCE_MS) return;
 
+  const syncResult = await syncPipeSession(pi, ctx, { sessionId: binding.sessionId });
+  if (!ctxIsLive(ctx)) return;
+
+  if (syncResult.status === "synced") {
+    const count = syncResult.appended ?? 0;
+    const message =
+      `Synced ${count} ${count === 1 ? "turn" : "turns"} run outside Pi via ACP ` +
+      "(per-turn tokens, cost, and timing are unavailable via ACP).";
+    if (ctx.hasUI) ctx.ui.notify(`Antigravity: ${message}`, "info");
+    else console.error(`[antigravity] ${message}`);
+    return;
+  }
+  if (syncResult.status === "up-to-date" || syncResult.status === "cancelled" || syncResult.status === "busy") {
+    return;
+  }
+  if (syncResult.status === "diverged") {
+    const message =
+      `Antigravity has activity after the last turn this Pi transcript rendered (${formatSpan(driftMs)} later), ` +
+      "and its history diverged from this transcript. Nothing was duplicated; run `/antigravity resume` in a " +
+      "fresh session to view the full Antigravity history.";
+    if (ctx.hasUI) ctx.ui.notify(`Antigravity: ${message}`, "warning");
+    else console.error(`[antigravity] ${message}`);
+    return;
+  }
+
   const message =
     `Antigravity has activity after the last turn this Pi transcript rendered (${formatSpan(driftMs)} later). ` +
-    "Antigravity is authoritative and keeps its own history; this transcript is a rendering of it " +
-    "and may be missing turns it ran elsewhere. Nothing is replayed to Antigravity.";
+    "Could not backfill missing turns via ACP; Antigravity remains authoritative and nothing is replayed to it.";
   if (ctx.hasUI) ctx.ui.notify(`Antigravity: ${message}`, "warning");
   else console.error(`[antigravity] ${message}`);
 }
@@ -1295,18 +1544,27 @@ function recordTurnTelemetry(
 }
 
 /** Rehydrate cumulative Antigravity footer telemetry from the active transcript branch. */
-function rehydrateExternalStats(ctx: ExtensionContext): void {  clearExternalTurnStats(AGY_PROVIDER_ID);
+function rehydrateExternalStats(ctx: ExtensionContext): void {
+  clearExternalTurnStats(AGY_PROVIDER_ID);
   for (const entry of ctx.sessionManager.getBranch()) {
     if (entry.type !== "custom" || entry.customType !== PIPE_ENTRY_TYPE) continue;
     const data = entry.data as Partial<PipeTurnEntry> | undefined;
     if (!data || data.error) continue;
+    const tier = data.tier?.id || data.tier?.name;
+    const context = clampAgyContextUsage(data.model, data.context);
+    if (data.replayed && !data.usage) {
+      markExternalUnmeasuredTurns(AGY_PROVIDER_ID);
+      if (tier) setExternalProviderTier(AGY_PROVIDER_ID, tier);
+      if (context) updateExternalContext(AGY_PROVIDER_ID, context);
+      continue;
+    }
     recordTurnTelemetry(
       data.model,
       data.usage,
-      clampAgyContextUsage(data.model, data.context),
+      context,
       data.durationMs,
       data.estimatedCostUsd,
-      data.tier?.id || data.tier?.name
+      tier
     );
   }
 }
@@ -1454,7 +1712,7 @@ export function registerPipeMode(pi: ExtensionAPI): void {
 
   pi.on("model_select", async (event, ctx) => {
     const armed = syncModel(event.model);
-    if (armed) await checkStaleBinding(ctx);
+    if (armed) await checkStaleBinding(pi, ctx);
   });
 
   pi.on("session_start", async (event, ctx) => {
@@ -1492,7 +1750,7 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     await restorePipeSessionSelection(pi, ctx, event.reason);
     if (syncModel(ctx.model)) {
       if (ctx.hasUI) repaint();
-      await checkStaleBinding(ctx);
+      await checkStaleBinding(pi, ctx);
     }
   });
 
@@ -1520,6 +1778,7 @@ export function registerPipeMode(pi: ExtensionAPI): void {
     state.pendingResume = undefined;
     state.pendingForkFrom = undefined;
     state.stalenessChecked = false;
+    state.syncInFlight = undefined;
     state.armed = false;
     state.running = false;
     clearPipeQueues();

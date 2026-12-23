@@ -41,6 +41,8 @@ export interface ExternalTurnStats {
   tier?: string;
   /** Context consumption reported by the most recent turn. */
   context?: ExternalContextUsage;
+  /** True when the session includes replayed turns whose per-turn usage ACP does not expose. */
+  hasUnmeasuredTurns?: boolean;
 }
 
 export interface TotalExternalTurnStats {
@@ -50,6 +52,7 @@ export interface TotalExternalTurnStats {
   cachedWriteTokens: number;
   costUsd: number;
   latestCacheHitRate?: number;
+  hasUnmeasuredTurns?: boolean;
 }
 
 export interface ExternalCompactionResult {
@@ -147,11 +150,21 @@ export function updateExternalContext(provider: string, context: ExternalContext
   store.set(provider, current);
 }
 
+/** Mark that this session includes turns synced via ACP replay without per-turn usage metrics. */
+export function markExternalUnmeasuredTurns(provider: string): void {
+  if (!provider) return;
+  const current = store.get(provider) ?? emptyStats();
+  current.hasUnmeasuredTurns = true;
+  store.set(provider, current);
+}
+
 /** Current totals for a provider, if it has run at least one turn or reported live context. */
 export function getExternalTurnStats(provider: string | undefined): ExternalTurnStats | undefined {
   if (!provider) return undefined;
   const stats = store.get(provider);
-  return stats && (stats.turns > 0 || stats.context !== undefined) ? stats : undefined;
+  return stats && (stats.turns > 0 || stats.context !== undefined || stats.hasUnmeasuredTurns)
+    ? stats
+    : undefined;
 }
 
 /** Cumulative external token and estimated cost totals across all recorded providers in this session. */
@@ -163,7 +176,9 @@ export function getTotalExternalTurnStats(): TotalExternalTurnStats | undefined 
   let costUsd = 0;
   let latestCacheHitRate: number | undefined;
   let hasTurns = false;
+  let hasUnmeasuredTurns = false;
   for (const stats of store.values()) {
+    if (stats.hasUnmeasuredTurns) hasUnmeasuredTurns = true;
     if (stats.turns <= 0) continue;
     hasTurns = true;
     inputTokens += stats.inputTokens;
@@ -173,8 +188,16 @@ export function getTotalExternalTurnStats(): TotalExternalTurnStats | undefined 
     costUsd += stats.costUsd;
     latestCacheHitRate = stats.latestCacheHitRate;
   }
-  return hasTurns
-    ? { inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, costUsd, latestCacheHitRate }
+  return hasTurns || hasUnmeasuredTurns
+    ? {
+        inputTokens,
+        outputTokens,
+        cachedReadTokens,
+        cachedWriteTokens,
+        costUsd,
+        latestCacheHitRate,
+        ...(hasUnmeasuredTurns ? { hasUnmeasuredTurns: true } : {}),
+      }
     : undefined;
 }
 

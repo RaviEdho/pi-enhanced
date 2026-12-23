@@ -22,6 +22,7 @@ export type AntigravityDialogAction =
   | "refresh"
   | "tool-permission"
   | "resume"
+  | "sync"
   | "fork"
   | "detach"
   | "compact"
@@ -104,6 +105,13 @@ export function buildAntigravityDialogActions(state: AntigravityDialogState): An
       label: "Resume session",
       description: "Attach pipe mode to an existing session",
     });
+    if (state.boundSessionId) {
+      actions.push({
+        value: "sync",
+        label: "Sync session",
+        description: "Pull turns run outside Pi via ACP session/load",
+      });
+    }
     if (state.boundSessionId || state.pendingForkSessionId) {
       actions.push({
         value: "fork",

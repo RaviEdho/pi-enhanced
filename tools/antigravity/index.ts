@@ -72,6 +72,8 @@ import {
   rejectIfPipeBusy,
   runPipeCompact,
   syncPipeProfileChange,
+  syncPipeSession,
+  type SyncPipeSessionResult,
 } from "./pipe.js";
 import {
   createAgyProfile,
@@ -121,6 +123,118 @@ function notify(ctx: ExtensionContext, message: string, type: "info" | "warning"
   else console.log(message);
 }
 
+function formatSyncNotice(
+  result: SyncPipeSessionResult,
+  context: "resume" | "sync",
+  sessionId?: string
+): AntigravityDialogNotice | undefined {
+  const id = result.sessionId ?? sessionId ?? "";
+  if (result.status === "cancelled") return undefined;
+  if (result.status === "busy") {
+    return {
+      text: "Antigravity is already running a turn. Wait for it to finish or cancel it first.",
+      level: "warning",
+    };
+  }
+  if (result.status === "no-session") {
+    return {
+      text: "Antigravity: no bound session to sync. Send a turn first or use /antigravity resume.",
+      level: "warning",
+    };
+  }
+  if (result.status === "synced") {
+    const count = result.appended ?? 0;
+    const turns = `${count} ${count === 1 ? "turn" : "turns"}`;
+    return {
+      text:
+        context === "resume"
+          ? `Antigravity: attached to session ${id} and synced ${turns} (per-turn tokens/cost/timing unavailable via ACP).`
+          : `Antigravity: synced ${turns} run outside Pi (per-turn tokens/cost/timing unavailable via ACP).`,
+      level: "success",
+    };
+  }
+  if (result.status === "up-to-date") {
+    return {
+      text:
+        context === "resume"
+          ? (result.totalReplayed ?? 0) > 0
+            ? `Antigravity: attached to session ${id} (transcript already up to date).`
+            : `Antigravity: the next turn continues session ${id}.`
+          : `Antigravity: session ${id} is already up to date.`,
+      level: "info",
+    };
+  }
+  if (result.status === "diverged") {
+    return {
+      text:
+        context === "resume"
+          ? `Antigravity: attached to session ${id}, but its history diverged from this transcript so earlier turns were not duplicated.`
+          : `Antigravity: session ${id} diverged from this transcript; nothing was duplicated. Run /antigravity resume in a fresh session to view its full history.`,
+      level: "warning",
+    };
+  }
+  if (result.status === "gone") {
+    return {
+      text: `Antigravity: session ${id} is no longer available (${result.error ?? "not found"}).`,
+      level: "warning",
+    };
+  }
+  return {
+    text:
+      context === "resume"
+        ? `Antigravity: attached to session ${id} (could not backfill history: ${result.error ?? "unavailable"}).`
+        : `Antigravity: could not sync session ${id} (${result.error ?? "unavailable"}).`,
+    level: "warning",
+  };
+}
+
+async function runSync(
+  pi: ExtensionAPI,
+  ctx: ExtensionCommandContext,
+  flow?: TuiFlowSession,
+  options: { sessionId?: string; context?: "resume" | "sync" } = {}
+): Promise<AntigravityDialogNotice | undefined> {
+  const mode = options.context ?? "sync";
+  if (!isPipeArmed()) {
+    return {
+      text: "Antigravity: select an Antigravity model in /model first, then /antigravity sync.",
+      level: "warning",
+    };
+  }
+  if (isPipeRunning()) {
+    return {
+      text: "Antigravity is already running a turn. Wait for it to finish or cancel it first.",
+      level: "warning",
+    };
+  }
+  const target = options.sessionId ?? pendingSessionResume();
+  if (!target) {
+    return {
+      text: "Antigravity: no bound session to sync. Send a turn first or use /antigravity resume.",
+      level: "warning",
+    };
+  }
+
+  let syncCancelled = false;
+  const result = flow
+    ? await flow.runProgress(
+        mode === "resume" ? "Sync Antigravity Session" : "Sync Antigravity Session",
+        "Loading session history via ACP...",
+        async (hooks) => {
+          const outcome = await syncPipeSession(pi, ctx, {
+            sessionId: target,
+            signal: hooks.signal,
+          });
+          syncCancelled = hooks.signal.aborted;
+          return outcome;
+        }
+      )
+    : await syncPipeSession(pi, ctx, { sessionId: target });
+
+  if (syncCancelled || flow?.aborted) return undefined;
+  return formatSyncNotice(result, mode, target);
+}
+
 /**
  * Attach pipe mode to an existing Antigravity session.
  *
@@ -147,14 +261,15 @@ async function runResume(
   if (requested) {
     if (looksLikeSessionId(requested)) {
       attachSession(pi, ctx, requested);
-      return { text: `Antigravity: the next turn continues session ${requested}.`, level: "info" };
+      return await runSync(pi, ctx, flow, { sessionId: requested, context: "resume" });
     }
     const candidates = (await listAgySessions(ctx.cwd)).filter((session) =>
       session.sessionId.toLowerCase().startsWith(requested.toLowerCase())
     );
     if (candidates.length === 1) {
-      attachSession(pi, ctx, candidates[0]!.sessionId, candidates[0]!.title);
-      return { text: `Antigravity: the next turn continues session ${candidates[0]!.sessionId}.`, level: "info" };
+      const targetId = candidates[0]!.sessionId;
+      attachSession(pi, ctx, targetId, candidates[0]!.title);
+      return await runSync(pi, ctx, flow, { sessionId: targetId, context: "resume" });
     }
     return {
       text:
@@ -213,14 +328,20 @@ async function runResume(
 
   const target = session.sessionId;
   if (target === bound) {
-    return { text: `Antigravity: already bound to session ${target}.`, level: "info" };
+    return await runSync(pi, ctx, flow, { sessionId: target, context: "sync" });
   }
   attachSession(pi, ctx, target, session.title);
-  return { text: `Antigravity: the next turn continues session ${target}.`, level: "success" };
+  return await runSync(pi, ctx, flow, { sessionId: target, context: "resume" });
 }
 
 async function handleResume(pi: ExtensionAPI, args: string | undefined, ctx: ExtensionCommandContext): Promise<void> {
   const result = await runResume(pi, args, ctx);
+  if (!result) return;
+  notify(ctx, result.text, result.level === "success" ? "info" : (result.level ?? "info"));
+}
+
+async function handleSync(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<void> {
+  const result = await runSync(pi, ctx);
   if (!result) return;
   notify(ctx, result.text, result.level === "success" ? "info" : (result.level ?? "info"));
 }
@@ -337,7 +458,8 @@ const ANTIGRAVITY_SUBCOMMANDS = [
   { value: "permission", label: "permission", description: "Configure default agy tool permission (request-review, always-proceed, strict)" },
   { value: "plugin", label: "plugin", description: "Manage global agy Compressor/Scout plugin" },
   { value: "compact", label: "compact", description: "Compact the active Antigravity session" },
-  { value: "resume", label: "resume", description: "Attach pipe mode to an Antigravity session" },
+  { value: "resume", label: "resume", description: "Attach pipe mode to an Antigravity session and sync history" },
+  { value: "sync", label: "sync", description: "Pull turns run outside Pi via ACP session/load" },
   { value: "fork", label: "fork", description: "Fork the current Antigravity session" },
   { value: "detach", label: "detach", description: "Detach from the bound Antigravity session" },
   { value: "sessions", label: "sessions", description: "List Antigravity sessions for this workspace" },
@@ -705,7 +827,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
   pi.registerCommand("antigravity", {
     description:
-      "Open Antigravity dialog (or install & sign in when agy is missing); subcommands: status, account, setup, install, update, login, logout, refresh, permission, plugin, compact, resume, fork, detach, sessions",
+      "Open Antigravity dialog (or install & sign in when agy is missing); subcommands: status, account, setup, install, update, login, logout, refresh, permission, plugin, compact, resume, sync, fork, detach, sessions",
     getArgumentCompletions: (argumentPrefix: string) => {
       const trimmed = argumentPrefix.trimStart();
       if (!trimmed.includes(" ")) {
@@ -1411,6 +1533,11 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         return;
       }
 
+      if (action === "sync") {
+        await handleSync(pi, ctx);
+        return;
+      }
+
       if (action === "fork") {
         await handleFork(ctx);
         return;
@@ -1688,6 +1815,12 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             continue;
           }
 
+          if (actionChoice === "sync") {
+            pendingDetection = detection;
+            notice = await runSync(pi, ctx, flow);
+            continue;
+          }
+
           if (actionChoice === "fork") {
             const leafId = ctx.sessionManager.getLeafId();
             const hasBinding = Boolean(activeBinding(ctx) || pendingSessionResume() || pendingSessionFork());
@@ -1862,7 +1995,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       if (action !== "") {
         notify(
           ctx,
-          `Antigravity: unknown subcommand "${action}". Run /antigravity to open the dialog, or use: status, account, setup, install, update, login, logout, refresh, permission, plugin, compact, resume, fork, detach, sessions.`,
+          `Antigravity: unknown subcommand "${action}". Run /antigravity to open the dialog, or use: status, account, setup, install, update, login, logout, refresh, permission, plugin, compact, resume, sync, fork, detach, sessions.`,
           "warning"
         );
         return;

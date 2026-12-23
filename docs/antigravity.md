@@ -417,13 +417,14 @@ than deleting anything.
 | first turn of a Pi session | `activeBinding(ctx)` → `session/resume`; no binding → `session/new` |
 | model switch away, then back | process closed, binding kept → the next turn resumes it |
 | Pi restart / `-r` / `--continue` | same: the binding is read from the transcript |
-| `/antigravity resume [id]` | no argument opens a picker over `session/list` for this workspace; an id or unique prefix attaches directly. The binding is written immediately, so it survives quitting before the first turn |
+| `/antigravity resume [id]` | no argument opens a picker over `session/list` for this workspace; an id or unique prefix attaches directly, persists the binding immediately, and backfills missing turns via `session/load` |
+| `/antigravity sync` | pulls turns run outside Pi into the active Pi transcript via `session/load` (appending only the unseen tail; warns without duplicating if history diverged) |
 | `/antigravity fork` | clones the current Pi session at the leaf (`position: "at"`); the fork's first turn calls `session/fork` on Antigravity |
 | `/antigravity detach` | cancels a running turn, clears any owned or pending-fork binding; the next turn starts fresh |
 | Antigravity forgot the session | `Failed to read session …` → warn, clear the binding, start a new session, persist it |
 | agent could not start | report the error, keep the binding for a later turn |
 | cancelled or failed turn | keep the binding: a retry resumes rather than restarts |
-| Antigravity moved past this transcript | warn once per Pi session when `updatedAt` exceeds the newest rendered turn by >60 s |
+| Antigravity moved past this transcript | once per Pi session when `updatedAt` exceeds the newest rendered turn by >60 s, automatically backfills the missing tail via `session/load` (falling back to a warning if diverged or unreachable) |
 | `/clone`, `/fork`, `pi --fork`, or `/antigravity fork` | **calls `session/fork`** on an inherited Antigravity binding to branch into its own `sessionId` (see below) |
 
 **Forks isolate their Antigravity history via `session/fork`.** A forked Pi session copies its
@@ -448,20 +449,25 @@ show `(no messages)`), forwards `agy`'s live `session_info_update` titles via `s
 on `session_start`. Note that Pi's session picker still counts `0` messages and timestamps pure
 custom-entry sessions by creation time (`pi -c` uses file `mtime`, which updates on every turn).
 
-**Drift is reported, not repaired.** Antigravity owns the conversation; the Pi transcript only
-renders what it recorded, so the two can diverge — a turn run on the same session from another Pi
-process, a schedule, or the `agy` CLI. Once per Pi session, when pipe mode is armed and a binding
-exists, the wrapper compares Antigravity's `updatedAt` for the bound session (from `session/list`)
-with the newest `antigravity-turn` on the active branch and warns when Antigravity has moved on.
+**Drift is backfilled via `session/load`, with honest partial telemetry.** Antigravity owns the
+conversation; the Pi transcript only renders what it recorded, so the two can diverge — a turn run
+on the same session from another Pi process, a schedule, or the `agy` CLI. Once per Pi session,
+when pipe mode is armed and an owned binding exists, the wrapper compares Antigravity's `updatedAt`
+for the bound session (from `session/list`) with the newest `antigravity-turn` on the active branch.
 
 The comparison is skew-proof by construction: the `session/list` response is stamped with the local
 clock as it arrives, so both sides are measured on one clock and only the quiet time between them is
 reported. Measured on `agy` 1.5.24, an ordinary turn settles within ~12 s of its `updatedAt`, so
-drift must exceed **60 s** to be reported — that keeps every normal resume silent while still
-catching turns run elsewhere. Nothing is replayed and nothing is repaired: Antigravity remains the
-source of truth, and the warning exists so a transcript that is missing turns does not read as
-complete. In the TUI the check runs detached (it must never delay a turn); headless runs await it so
-the warning is not lost when a short-lived process exits.
+drift must exceed **60 s** to trigger sync — keeping every normal resume silent while catching turns
+run elsewhere. When drift is detected (or when `/antigravity sync` or `/antigravity resume` runs),
+`session-sync.ts` calls `session/load` on a short-lived ACP client, reconstructs ordered turns from
+the replayed `session/update` notifications, diffs them against turns already on the active branch,
+and appends only the unseen tail (never overwriting existing Pi turns or duplicating history when
+diverged). Because ACP `session/load` does not expose per-turn token usage, cost, or timing,
+backfilled turns are tagged `replayed: true`, render `synced from Antigravity` in place of fake
+zeros, and mark cumulative footer estimated cost as partial (`~$...+`). Nothing is ever replayed back
+to Antigravity. In the TUI the drift check runs detached (it must never delay a turn); headless runs
+await it so sync/warning output is not lost when a short-lived process exits.
 
 **One-shot delegation stays one-shot.** Delegated `subagent` runs report their `sessionId` in the result
 details; it does not resume or extend a pipe-mode session, and pipe mode never adopts one of its

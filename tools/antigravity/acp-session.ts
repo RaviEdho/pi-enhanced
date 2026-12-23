@@ -290,7 +290,7 @@ function readTranscriptToolOutput(
  * and an array of `ToolCallContent` parts on tool calls, so both shapes appear
  * on the same field.
  */
-function textContent(content: SessionUpdate["content"]): string {
+export function textContent(content: SessionUpdate["content"]): string {
   if (!content) return "";
   if (Array.isArray(content)) {
     return content
@@ -361,7 +361,7 @@ export function extractAcpToolOutput(update: SessionUpdate): { output?: string; 
 }
 
 /** First `diff` part of a tool call, which carries the edited file's contents. */
-function diffPart(content: SessionUpdate["content"]): SessionContent | undefined {
+export function diffPart(content: SessionUpdate["content"]): SessionContent | undefined {
   if (!Array.isArray(content)) return undefined;
   return content.find((part) => part?.type === "diff");
 }
@@ -1392,4 +1392,63 @@ export async function forkConversation(
     cwd,
     config.toolPermission
   );
+}
+
+/**
+ * Load an existing Antigravity session via `session/load` on a short-lived ACP
+ * process, collecting every replayed `session/update` notification emitted
+ * before the `session/load` response resolves.
+ */
+export async function loadSessionHistory(
+  sessionId: string,
+  cwd: string,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {}
+): Promise<{ result: SessionNewResult; updates: SessionUpdate[] }> {
+  if (options.signal?.aborted) {
+    throw new AcpError("Cancelled");
+  }
+  const launch = await resolveAcpLaunchConfig();
+  if (options.signal?.aborted) {
+    throw new AcpError("Cancelled");
+  }
+  const client = AcpClient.spawn(launch.command, launch.args, buildAcpSpawnOptions(cwd, launch.env));
+  const onAbort = () => client.close();
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  const updates: SessionUpdate[] = [];
+  const timeoutMs = options.timeoutMs ?? HANDSHAKE_TIMEOUT_MS;
+  try {
+    await client.request(
+      "initialize",
+      {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      },
+      INITIALIZE_TIMEOUT_MS
+    );
+    if (options.signal?.aborted) {
+      throw new AcpError("Cancelled");
+    }
+    client.onNotification("session/update", (params) => {
+      const update = (params as { update?: SessionUpdate } | undefined)?.update;
+      if (update) updates.push(update);
+    });
+    const result = await client.request<SessionNewResult>(
+      "session/load",
+      { sessionId, cwd, mcpServers: [] },
+      timeoutMs
+    );
+    if (!result?.sessionId) {
+      throw new AcpError("Antigravity agent did not return a session id");
+    }
+    if (result.sessionId !== sessionId) {
+      throw new AcpError(
+        `Antigravity loaded a different session (${result.sessionId}) than requested (${sessionId})`
+      );
+    }
+    return { result, updates };
+  } finally {
+    options.signal?.removeEventListener("abort", onAbort);
+    client.onNotification("session/update", undefined);
+    client.close();
+  }
 }

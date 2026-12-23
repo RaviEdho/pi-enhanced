@@ -46,21 +46,22 @@ export function buildSummary(entry: PipeTurnEntry): TurnSummary {
   // inputTokens + outputTokens, and output - thoughts equals the visible text),
   // so throughput must not add them again.
   const output = entry.usage?.outputTokens ?? 0;
+  const durationMs = entry.durationMs ?? 0;
   const decodeMs = entry.decodeMs;
   const genTps =
     decodeMs !== undefined && decodeMs >= 100 && output > 0
       ? (output / decodeMs) * 1000
       : undefined;
   const e2eTps =
-    entry.durationMs >= 100 && output > 0
-      ? (output / entry.durationMs) * 1000
+    durationMs >= 100 && output > 0
+      ? (output / durationMs) * 1000
       : undefined;
   const avgTps = genTps ?? e2eTps;
   const tpsKind: "gen" | "e2e" | undefined =
     genTps !== undefined ? "gen" : e2eTps !== undefined ? "e2e" : undefined;
 
   return {
-    elapsedMs: entry.durationMs,
+    elapsedMs: durationMs,
     input: entry.usage?.inputTokens ?? 0,
     output,
     avgTtftMs: genTps !== undefined ? entry.ttftMs : undefined,
@@ -73,6 +74,9 @@ export function buildSummary(entry: PipeTurnEntry): TurnSummary {
 
 function formatVisibleTurnSummary(entry: PipeTurnEntry): string {
   if (!EnhancedSettingsStore.getInstance().get("timer.showSummary")) return "";
+  if (entry.replayed && !entry.usage && entry.durationMs === undefined) {
+    return "synced from Antigravity";
+  }
   return formatTurnSummary(buildSummary(entry));
 }
 

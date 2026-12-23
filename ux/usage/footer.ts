@@ -322,20 +322,21 @@ function withExternalStats(
     cacheWrite: stats.cacheWrite + (totalExternal?.cachedWriteTokens ?? 0),
     cost: stats.cost + externalCost,
     costEstimated: stats.costEstimated || externalCost > 0,
+    costPartial: stats.costPartial || Boolean(totalExternal?.hasUnmeasuredTurns),
     latestCacheHitRate,
     contextUsage: contextUsage as FooterStats["contextUsage"],
   };
 }
 
 function buildStatsParts(stats: FooterStats, theme: ExtensionContext["ui"]["theme"]): FooterStatParts {
-  const { input, output, cacheRead, cacheWrite, cost, costEstimated, latestCacheHitRate, contextUsage } = stats;
+  const { input, output, cacheRead, cacheWrite, cost, costEstimated, costPartial, latestCacheHitRate, contextUsage } = stats;
   const tokens = [input > 0 ? `↑${formatTokens(input)}` : "", output > 0 ? `↓${formatTokens(output)}` : ""];
   const cache = [cacheRead > 0 ? `R${formatTokens(cacheRead)}` : "", cacheWrite > 0 ? `W${formatTokens(cacheWrite)}` : ""];
   const parts: FooterStatParts = {
     tokens: tokens.filter(Boolean).join(" "),
     cache: cache.filter(Boolean).join(" "),
     hitRate: (cacheRead > 0 || cacheWrite > 0) && latestCacheHitRate !== undefined ? `CH${latestCacheHitRate.toFixed(1)}%` : "",
-    cost: cost > 0 ? `${costEstimated ? "~" : ""}${formatCost(cost)}` : "",
+    cost: cost > 0 ? `${costEstimated ? "~" : ""}${formatCost(cost)}${costPartial ? "+" : ""}` : "",
     context: "",
   };
   const contextFormat = EnhancedSettingsStore.getInstance().get("usage.contextFormat");

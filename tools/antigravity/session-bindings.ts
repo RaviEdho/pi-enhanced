@@ -509,7 +509,7 @@ export type ForkOutcome =
   | { status: "unsupported"; error: string }
   | { status: "unavailable"; error: string };
 
-function isGoneSessionError(message: string): boolean {
+export function isGoneSessionError(message: string): boolean {
   // Verified on 1.5.24: an unknown id fails with
   // `Failed to read session <id>; retry, or load it with session/load`.
   return /Failed to read session|unknown session|session not found|Invalid session/i.test(message);
