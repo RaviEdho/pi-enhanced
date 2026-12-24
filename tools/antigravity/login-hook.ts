@@ -11,7 +11,6 @@
  * as the sole owner of its credentials and agent loop.
  */
 
-import { existsSync } from "node:fs";
 import type {
   AuthInteraction,
   AuthOperationOptions,
@@ -31,8 +30,7 @@ import {
 import {
   checkAgyAuthStatus,
   detectAgy,
-  getDefaultAgyInstallPath,
-  isAgyOnPath,
+  isAgyInstalled,
   resolveAgyCommand,
 } from "./detect.js";
 import { loginAgyCli, logoutAgyCli, setupAgyCli } from "./lifecycle.js";
@@ -88,9 +86,7 @@ export interface AgyLoginHookController {
 }
 
 function hasLocalAgyBinary(): boolean {
-  if (process.env.PI_ANTIGRAVITY_AGY?.trim()) return true;
-  if (isAgyOnPath()) return true;
-  return existsSync(getDefaultAgyInstallPath());
+  return isAgyInstalled();
 }
 
 function stripAntigravityPrefix(message: string): string {

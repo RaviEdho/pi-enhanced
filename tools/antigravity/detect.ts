@@ -85,7 +85,8 @@ export function getDefaultAgyInstallPath(
   return join(home, ".local", "bin", "agy");
 }
 
-function findAgyOnPath(
+function findExecutableOnPath(
+  commandName: string,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform
 ): string | undefined {
@@ -98,8 +99,8 @@ function findAgyOnPath(
           .split(";")
           .map((ext) => ext.trim().toLowerCase())
           .filter(Boolean)
-          .map((ext) => `agy${ext}`)
-      : ["agy"];
+          .map((ext) => `${commandName}${ext}`)
+      : [commandName];
 
   for (const dir of entries) {
     const cleanDir = dir.replace(/^"|"$/g, "");
@@ -112,12 +113,34 @@ function findAgyOnPath(
   return undefined;
 }
 
+function findAgyOnPath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): string | undefined {
+  return findExecutableOnPath("agy", env, platform);
+}
+
 /** Whether `agy` is currently reachable via `PATH` without fallback resolution. */
 export function isAgyOnPath(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform
 ): boolean {
   return Boolean(findAgyOnPath(env, platform));
+}
+
+/** Whether an `agy` executable is available via override, `PATH`, or the official install location. */
+export function isAgyInstalled(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir()
+): boolean {
+  const override = env.PI_ANTIGRAVITY_AGY?.trim();
+  if (override) {
+    if (override.includes("/") || override.includes("\\")) return isExecutableFile(override, platform);
+    return Boolean(findExecutableOnPath(override, env, platform));
+  }
+  if (findAgyOnPath(env, platform)) return true;
+  return isExecutableFile(getDefaultAgyInstallPath(platform, env, home), platform);
 }
 
 /**
