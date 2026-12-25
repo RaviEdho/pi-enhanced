@@ -44,6 +44,7 @@ This map is a starting point, not an exhaustive or guaranteed-current inventory.
 
 ```text
 index.ts                     Root extension entry point
+lazy-load.ts                 Shared Jiti-serialized lazy loader and interactive boot deferral guards
 accounts/                    Store, balancer, quota sync, logout, retired-provider cleanup, failover wrapper
 providers/                   Registration plus codex/, commandcode/, kenari/, ollama/
   oauth-page.ts              Shared OAuth response pages
@@ -75,6 +76,7 @@ README.md                    User documentation
 - Do not modify real user credentials or configuration without approval. Verify with isolated temporary configuration and remove it afterward.
 - Inspect working-tree status before editing. Preserve unrelated changes, including staged work; do not reset, overwrite, or commit them.
 - Every Git commit requires explicit user approval for that commit. A change request or earlier approval is not authorization.
+- **Commit message format:** Use a Conventional Commits subject line (`<type>(<scope>): <concise summary>`) followed by a blank line and a 3-bullet (`- ...`) description body summarizing the key changes.
 
 ## Development Rules
 
@@ -82,6 +84,8 @@ README.md                    User documentation
 
 - Keep `index.ts` at the repository root; do not add redundant nesting such as `pi-enhanced/pi-enhanced/`. The manifest must declare `"pi": { "extensions": ["./index.ts"] }`.
 - Use NodeNext module resolution with `allowImportingTsExtensions` (`noEmit: true`). **All relative TypeScript imports targeting `.ts` modules must use `.ts` extensions**, e.g. `import { foo } from "./bar.ts";` (use `.js`/`.mjs` only for actual JavaScript files on disk). Writing `.js` for `.ts` files triggers Jiti's multi-pass fallback resolution (~59k failed `statSync` probes on boot, adding ~3 s to startup).
+- **Keep startup `register.ts` entry points thin:** Do not pull heavy execution bodies, dialogs, usage scrapers, or network fetchers into `index.ts`, `providers/register.ts`, `tools/register.ts`, `ux/register.ts`, or subsystem `register.ts` modules. Route dynamic imports through `createLazyLoader` / `serializeLazyLoad` in `lazy-load.ts` so concurrent first-use loads never race inside Jiti's non-reentrant evaluator. Always keep tool schemas, hook registration order (Plan Mode → Scout → Compressor; multi-account logout LIFO), and entry-renderer registrations synchronous.
+- **Preserve `canDeferInteractiveBoot()` boundaries:** Deferring unconfigured providers, web-search login providers, non-default cached Antigravity virtual models, and non-UI `session_start` background tasks (unref'd `setTimeout`, cleared on `session_shutdown` — not `setImmediate`, which blocks first keystroke echo) applies only to fresh interactive TUI boots. Headless (`-p`), RPC/JSON, `pi auth`, `-c`/`-r`/`--session`/`--fork`, `--model`/`--provider`, positional prompts, and gateway children must register synchronously. Keep `VALUE_FLAGS` and `EAGER_REQUIRED_FLAGS` in `lazy-load.ts` updated if Pi adds CLI flags.
 - Host-provided packages `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, and `@earendil-works/pi-agent-core` belong in `peerDependencies` with `"*"` and in `devDependencies`, **never** `dependencies` (avoids duplicate packages during `pi install`).
 - Run `npm run typecheck` after code changes, whether or not a commit is requested. See documentation-only checks below.
 
