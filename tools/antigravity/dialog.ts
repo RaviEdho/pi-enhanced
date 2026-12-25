@@ -9,12 +9,12 @@ import {
   type KeybindingsManager,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { DialogFrame } from "../../ux/dialog.js";
-import type { AntigravityToolPermission } from "../../ux/settings/types.js";
-import { AGY_PROVIDER_ID, type AgyModelEntry } from "./catalog.js";
-import type { TuiFlowSession } from "./lifecycle.js";
-import type { PluginStatus } from "./plugin-sync.js";
-import type { AgyDetection } from "./types.js";
+import { DialogFrame } from "../../ux/dialog.ts";
+import type { AntigravityToolPermission } from "../../ux/settings/types.ts";
+import { AGY_PROVIDER_ID, type AgyModelEntry } from "./catalog.ts";
+import type { TuiFlowSession } from "./lifecycle.ts";
+import type { PluginStatus } from "./plugin-sync.ts";
+import type { AgyDetection } from "./types.ts";
 
 export type AntigravityDialogAction =
   | "login"

@@ -9,8 +9,8 @@ import {
   anthropicMessagesApi,
   openAICompletionsApi,
 } from "@earendil-works/pi-ai/compat";
-import type { ResolvedAccountAuth } from "../../accounts/types.js";
-import { COMMANDCODE_USER_AGENT } from "./constants.js";
+import type { ResolvedAccountAuth } from "../../accounts/types.ts";
+import { COMMANDCODE_USER_AGENT } from "./constants.ts";
 
 /**
  * Streams completion requests to Command Code's Provider API:

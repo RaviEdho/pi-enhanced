@@ -20,16 +20,16 @@ import {
   type TuiMouseEvent,
   type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { FETCH_PROVIDER_LABELS } from "../../tools/web/fetch/types.js";
-import { SEARCH_PROVIDER_LABELS } from "../../tools/web/types.js";
-import { refreshProviderCatalogs } from "../../providers/refresh.js";
-import { isFeedbackToolActive } from "../../tools/feedback/index.js";
-import { isSubagentActive } from "../../tools/subagent/index.js";
-import { isWebActive } from "../../tools/web/index.js";
-import { DialogFrame, renderDialogActions } from "../dialog.js";
-import { ModelPickerComponent } from "../model-picker.js";
-import { formatThinkingOverride, getThinkingLevelOptions, SESSION_THINKING_LABEL, SESSION_THINKING_VALUE, THINKING_LEVELS } from "../thinking-levels.js";
-import { EnhancedSettingsStore } from "./store.js";
+import { FETCH_PROVIDER_LABELS } from "../../tools/web/fetch/types.ts";
+import { SEARCH_PROVIDER_LABELS } from "../../tools/web/types.ts";
+import { refreshProviderCatalogs } from "../../providers/refresh.ts";
+import { isFeedbackToolActive } from "../../tools/feedback/index.ts";
+import { isSubagentActive } from "../../tools/subagent/index.ts";
+import { isWebActive } from "../../tools/web/index.ts";
+import { DialogFrame, renderDialogActions } from "../dialog.ts";
+import { ModelPickerComponent } from "../model-picker.ts";
+import { formatThinkingOverride, getThinkingLevelOptions, SESSION_THINKING_LABEL, SESSION_THINKING_VALUE, THINKING_LEVELS } from "../thinking-levels.ts";
+import { EnhancedSettingsStore } from "./store.ts";
 import {
   TOOL_CACHE_SETTINGS,
   assessToolCacheWarning,
@@ -38,7 +38,7 @@ import {
   isToolCacheSetting,
   type ToolCacheSettingKey,
   type ToolCacheWarning,
-} from "./tool-cache.js";
+} from "./tool-cache.ts";
 import {
   MODEL_SETTING_SESSION_LABEL,
   MODEL_SETTING_SESSION_VALUE,
@@ -57,19 +57,19 @@ import {
   type EnhancedSettings,
   type OrderSettingKey,
   type SettingDefinition,
-} from "./types.js";
+} from "./types.ts";
 import {
   formatThresholdPercent,
   parseThresholdPercentValue,
   thresholdValues,
-} from "./compaction.js";
+} from "./compaction.ts";
 import {
   getExternalDisabledSetting,
   isAntigravityProvider,
   isEffectiveSubagentAntigravity,
   supportsAntigravityModelSetting,
   type ExternalDisabledSetting,
-} from "./antigravity.js";
+} from "./antigravity.ts";
 
 type BooleanSettingKey = {
   [K in EnhancedSettingKey]: EnhancedSettings[K] extends boolean ? K : never;
@@ -982,12 +982,12 @@ export class EnhancedSettingsComponent implements Component {
    * guard applies the change immediately; the file takes effect next session.
    */
   private syncNativeCompactionThreshold(
-    threshold: import("./types.js").CompactionThreshold
+    threshold: import("./types.ts").CompactionThreshold
   ): void {
     const contextWindow =
       this.ctx?.model?.contextWindow ?? this.ctx?.getContextUsage?.()?.contextWindow;
     if (!(contextWindow && contextWindow > 0)) return;
-    void import("../threshold.js")
+    void import("../threshold.ts")
       .then(({ syncCompactionThresholdForWindow }) =>
         syncCompactionThresholdForWindow(threshold, contextWindow)
       )

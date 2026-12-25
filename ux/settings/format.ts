@@ -1,4 +1,4 @@
-import { SESSION_THINKING_VALUE } from "../thinking-levels.js";
+import { SESSION_THINKING_VALUE } from "../thinking-levels.ts";
 import {
   MODEL_SETTING_SESSION_VALUE,
   SETTING_DEFINITIONS,
@@ -8,7 +8,7 @@ import {
   type EnhancedSettingKey,
   type EnhancedSettings,
   type SettingDefinition,
-} from "./types.js";
+} from "./types.ts";
 
 /**
  * Formats enhanced settings into a clean ANSI-compatible terminal string.

@@ -1,7 +1,7 @@
 import { keyHint, rawKeyHint, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
-import { DialogFrame } from "../../ux/dialog.js";
-import { GitDiffPager } from "./diff.js";
+import { DialogFrame } from "../../ux/dialog.ts";
+import { GitDiffPager } from "./diff.ts";
 
 /** Browse the same captured patch used by the review agent, without checking it out. */
 export async function showPrReviewDiff(ctx: ExtensionCommandContext, title: string, diff: string): Promise<void> {

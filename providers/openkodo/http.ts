@@ -1,4 +1,4 @@
-import { REQUEST_TIMEOUT_MS } from "./constants.js";
+import { REQUEST_TIMEOUT_MS } from "./constants.ts";
 
 export class OpenKodoHttpError extends Error {
   readonly status: number;

@@ -1,9 +1,9 @@
 import type { ApiKeyAuth, ApiKeyCredential, Model, Provider } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { isProviderNetworkEnabled } from "../network.js";
-import { fetchOllamaEntitlement, OLLAMA_FREE_RESTRICTED_MODELS, type OllamaEntitlement } from "./entitlements.js";
-import { fetchOllamaModels, loadOllamaCatalog, saveOllamaCatalog, OLLAMA_BASE_URL, OLLAMA_PROVIDER_ID } from "./models.js";
+import { isProviderNetworkEnabled } from "../network.ts";
+import { fetchOllamaEntitlement, OLLAMA_FREE_RESTRICTED_MODELS, type OllamaEntitlement } from "./entitlements.ts";
+import { fetchOllamaModels, loadOllamaCatalog, saveOllamaCatalog, OLLAMA_BASE_URL, OLLAMA_PROVIDER_ID } from "./models.ts";
 
 /** Register Ollama Cloud using Pi's existing OpenAI-compatible streaming adapter. */
 export async function registerOllamaProvider(pi: ExtensionAPI): Promise<void> {
@@ -79,5 +79,5 @@ export async function registerOllamaProvider(pi: ExtensionAPI): Promise<void> {
   pi.registerProvider(provider);
 }
 
-export * from "./models.js";
-export * from "./entitlements.js";
+export * from "./models.ts";
+export * from "./entitlements.ts";

@@ -1,13 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ApiKeyAuth, ApiKeyCredential, Provider, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { AccountStore } from "../../accounts/store.js";
-import { maskedKeyIdentity } from "../../ux/usage/identity.js";
-import { lazyStream } from "../lazy-stream.js";
-import { isProviderNetworkEnabled } from "../network.js";
-import { PROVIDER_ID, PROVIDER_NAME, TOKENHARBOR_BASE_URL } from "./constants.js";
-import { tokenHarborAccountId } from "./credentials.js";
-import { discoverTokenHarborModels, fetchTokenHarborCatalog, loadTokenHarborCatalog, saveTokenHarborCatalog } from "./models.js";
-import { invalidateTokenHarborAccess, isTokenHarborModelAllowed, publishTokenHarborAccess, readTokenHarborAccess, refreshTokenHarborAccess } from "./access.js";
+import { AccountStore } from "../../accounts/store.ts";
+import { maskedKeyIdentity } from "../../ux/usage/identity.ts";
+import { lazyStream } from "../lazy-stream.ts";
+import { isProviderNetworkEnabled } from "../network.ts";
+import { PROVIDER_ID, PROVIDER_NAME, TOKENHARBOR_BASE_URL } from "./constants.ts";
+import { tokenHarborAccountId } from "./credentials.ts";
+import { discoverTokenHarborModels, fetchTokenHarborCatalog, loadTokenHarborCatalog, saveTokenHarborCatalog } from "./models.ts";
+import { invalidateTokenHarborAccess, isTokenHarborModelAllowed, publishTokenHarborAccess, readTokenHarborAccess, refreshTokenHarborAccess } from "./access.ts";
 import type { OpenAICompletionsOptions } from "@earendil-works/pi-ai/api/openai-completions";
 
 /** No startup network requests, hardcoded model catalog, browser cookie import, or Pass inference. */
@@ -73,7 +73,7 @@ export function registerTokenHarborProvider(pi: ExtensionAPI): void {
     simple: boolean,
   ) => lazyStream(model, options as SimpleStreamOptions | undefined, async () => {
     const [{ executeWithMultiAccountFailover }, { streamTokenHarbor, canFailoverTokenHarbor }] = await Promise.all([
-      import("../../accounts/wrapper.js"), import("./stream.js"),
+      import("../../accounts/wrapper.ts"), import("./stream.ts"),
     ]);
     const key = options?.apiKey?.trim();
     store.reloadIfModified(false, 0);

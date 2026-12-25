@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { discordRequest } from "./history-tool.js";
+import { discordRequest } from "./history-tool.ts";
 
 const Parameters = Type.Object({
   reason: Type.String({ minLength: 1, maxLength: 240, description: "Short internal explanation of why this message does not need the agent's participation. Not posted to Discord." }),

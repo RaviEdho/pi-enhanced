@@ -14,16 +14,16 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
-import { refreshProviderCatalogs } from "../providers/refresh.js";
-import { isAgyModel } from "../tools/antigravity/catalog.js";
-import { getAvailablePickerModels } from "../ux/available-models.js";
-import { formatThinkingOverride } from "../ux/thinking-levels.js";
-import { DiscordConfirmationDialog, type DiscordConfirmationDialogOptions } from "./confirm-dialog.js";
-import { defaultThinkingSetting } from "./default-thinking.js";
-import { DiscordInputDialog } from "./input-dialog.js";
-import { withDiscordDialogSession } from "./dialog-session.js";
-import { selectDiscordModel } from "./model-dialog.js";
-import { DiscordScheduleDetailDialog } from "./schedule-detail-dialog.js";
+import { refreshProviderCatalogs } from "../providers/refresh.ts";
+import { isAgyModel } from "../tools/antigravity/catalog.ts";
+import { getAvailablePickerModels } from "../ux/available-models.ts";
+import { formatThinkingOverride } from "../ux/thinking-levels.ts";
+import { DiscordConfirmationDialog, type DiscordConfirmationDialogOptions } from "./confirm-dialog.ts";
+import { defaultThinkingSetting } from "./default-thinking.ts";
+import { DiscordInputDialog } from "./input-dialog.ts";
+import { withDiscordDialogSession } from "./dialog-session.ts";
+import { selectDiscordModel } from "./model-dialog.ts";
+import { DiscordScheduleDetailDialog } from "./schedule-detail-dialog.ts";
 import {
   cancelGatewaySchedule,
   canCancelInMode,
@@ -33,12 +33,12 @@ import {
   listGatewaySchedules,
   scheduleModeSummary,
   type GatewayScheduleSummary,
-} from "./schedules.js";
+} from "./schedules.ts";
 import { gatewayPidRecord, readGatewayPid, resolvePiInvocation } from "./runtime/process.js";
-import { createGatewayBootService } from "./systemd.js";
-import { selectGatewayOption as selectDiscordOption } from "./select-dialog.js";
-import { runGatewaySettingsPage as runDiscordSettingsPage, type DiscordSettingRow } from "./settings-page.js";
-import { selectGatewayTimezone, timezoneLabel } from "./timezones.js";
+import { createGatewayBootService } from "./systemd.ts";
+import { selectGatewayOption as selectDiscordOption } from "./select-dialog.ts";
+import { runGatewaySettingsPage as runDiscordSettingsPage, type DiscordSettingRow } from "./settings-page.ts";
+import { selectGatewayTimezone, timezoneLabel } from "./timezones.ts";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import {
   DEFAULT_DISCORD_CHANNEL_SESSIONS,
@@ -54,7 +54,7 @@ import {
   type DiscordGatewayStatus,
   type DiscordToolCallVisibility,
   type DiscordTableRendering,
-} from "./storage.js";
+} from "./storage.ts";
 
 const TOKEN_ENV_VAR = "PI_ENHANCED_DISCORD_BOT_TOKEN";
 const ANTIGRAVITY_GATEWAY_MODEL_ERROR =

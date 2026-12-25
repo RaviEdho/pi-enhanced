@@ -8,7 +8,7 @@ import {
   type GatewayScheduleSummary,
   type ScheduleSpec,
 } from "./runtime/scheduler.mjs";
-import type { DiscordGatewayPaths } from "./storage.js";
+import type { DiscordGatewayPaths } from "./storage.ts";
 
 export type { GatewayScheduleSummary };
 export type ScheduleControlMode = "live" | "stopped" | "legacy-running" | "starting";

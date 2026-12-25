@@ -6,13 +6,13 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { execGit, getConflictFiles, isGitRepository } from "./git.js";
-import { CONFLICT_AGENT_SYSTEM_PROMPT } from "./smart-prompts.js";
-import { confirmGitReview } from "./review-dialog.js";
+import { execGit, getConflictFiles, isGitRepository } from "./git.ts";
+import { CONFLICT_AGENT_SYSTEM_PROMPT } from "./smart-prompts.ts";
+import { confirmGitReview } from "./review-dialog.ts";
 import {
   createConflictTools,
   type ConflictResolutionProposal,
-} from "./smart-tools.js";
+} from "./smart-tools.ts";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 

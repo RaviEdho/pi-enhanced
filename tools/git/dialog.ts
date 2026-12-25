@@ -1,16 +1,16 @@
 import type { Component, TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { keyHint, rawKeyHint } from "@earendil-works/pi-coding-agent";
-import { DialogFrame, renderDialogActions } from "../../ux/dialog.js";
-import { formatCommitFiles, formatCost, formatDuration } from "./format.js";
-import type { UnselectedHunkMention } from "./git.js";
+import { DialogFrame, renderDialogActions } from "../../ux/dialog.ts";
+import { formatCommitFiles, formatCost, formatDuration } from "./format.ts";
+import type { UnselectedHunkMention } from "./git.ts";
 import type {
   CommitActionEntry,
   CommitConfirmationResult,
   CommitPlanProposal,
   CommitUsageCost,
   GitStagedOverview,
-} from "./types.js";
+} from "./types.ts";
 
 export interface CommitConfirmationDialogOptions {
   plan: CommitPlanProposal;

@@ -1,16 +1,16 @@
-import { analyzeShellCommand, containsGitShowBlobCommand } from "./command.js";
-import { filterGitCommand } from "./parsers/git.js";
-import { filterLintCommand } from "./parsers/lint.js";
-import { filterSystemCommand } from "./parsers/system.js";
-import { filterTestCommand } from "./parsers/test.js";
-import { DECLARATIVE_RULES } from "./rules.js";
+import { analyzeShellCommand, containsGitShowBlobCommand } from "./command.ts";
+import { filterGitCommand } from "./parsers/git.ts";
+import { filterLintCommand } from "./parsers/lint.ts";
+import { filterSystemCommand } from "./parsers/system.ts";
+import { filterTestCommand } from "./parsers/test.ts";
+import { DECLARATIVE_RULES } from "./rules.ts";
 import {
   collapseConsecutiveDuplicates,
   collapseEmptyLines,
   preCleanOutput,
   repairUtf16AsUtf8,
-} from "./sanitizer.js";
-import type { DeclarativeRule, FilterResult, ParserResult } from "./types.js";
+} from "./sanitizer.ts";
+import type { DeclarativeRule, FilterResult, ParserResult } from "./types.ts";
 
 /**
  * Normalizes parser output into a uniform text and lossy flag.

@@ -39,11 +39,11 @@ import {
   stripTerminalSequences,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { DialogFrame, renderDialogActions } from "../../ux/dialog.js";
-import { formatAskUserResultText } from "../feedback/tools.js";
-import { activeTui, repaint } from "./live-ui.js";
-import { formatStepsLines, parseSteps } from "./steps-widget.js";
-import type { PermissionRequest, ToolCallRecord } from "./types.js";
+import { DialogFrame, renderDialogActions } from "../../ux/dialog.ts";
+import { formatAskUserResultText } from "../feedback/tools.ts";
+import { activeTui, repaint } from "./live-ui.ts";
+import { formatStepsLines, parseSteps } from "./steps-widget.ts";
+import type { PermissionRequest, ToolCallRecord } from "./types.ts";
 
 type Theme = ExtensionContext["ui"]["theme"];
 

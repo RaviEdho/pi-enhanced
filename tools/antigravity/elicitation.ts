@@ -7,20 +7,20 @@
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { QuestionnaireComponent, type QuestionnaireResult } from "../feedback/component.js";
+import { QuestionnaireComponent, type QuestionnaireResult } from "../feedback/component.ts";
 import {
   validateScalarAnswer,
   type AskUserResultDetails,
   type QuestionnaireItem,
   type SingleAnswerDetail,
-} from "../feedback/types.js";
-import { ScrollableChoiceDialog, sanitizeToolText } from "./tool-components.js";
+} from "../feedback/types.ts";
+import { ScrollableChoiceDialog, sanitizeToolText } from "./tool-components.ts";
 import type {
   ElicitationOption,
   ElicitationPropertySchema,
   ElicitationRequest,
   ElicitationResponse,
-} from "./types.js";
+} from "./types.ts";
 
 export interface NormalizedOption {
   value: string | number | boolean;

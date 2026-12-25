@@ -1,9 +1,9 @@
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { EnhancedSettingsStore } from "../settings/store.js";
-import type { QuotaBarMode } from "../settings/types.js";
-import type { ProviderUsageReport, SessionUsageInfo } from "./types.js";
-import { balanceDisplayValue, bucketDisplayFraction, bucketDurationForOrdering, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.js";
-export { computeTimeElapsedFraction } from "./timing.js";
+import { EnhancedSettingsStore } from "../settings/store.ts";
+import type { QuotaBarMode } from "../settings/types.ts";
+import type { ProviderUsageReport, SessionUsageInfo } from "./types.ts";
+import { balanceDisplayValue, bucketDisplayFraction, bucketDurationForOrdering, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.ts";
+export { computeTimeElapsedFraction } from "./timing.ts";
 
 /**
  * Pluggable theme interface compatible with Pi's active theme or fallback ANSI formatting.
@@ -208,7 +208,7 @@ function formatAccountBadge(
 
 function formatBucketEntry(
   report: ProviderUsageReport,
-  bucket: import("./types.js").QuotaBucket | undefined,
+  bucket: import("./types.ts").QuotaBucket | undefined,
   barWidth: number,
   now: number,
   theme: UsageTheme,

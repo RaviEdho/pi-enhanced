@@ -1,12 +1,12 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { createDefaultCliTheme, type UsageTheme } from "../usage/format.js";
+import { createDefaultCliTheme, type UsageTheme } from "../usage/format.ts";
 import type {
   CategoryBreakdown,
   CellSpec,
   ContextAnalysis,
   ContextItem,
   GridCategory,
-} from "./types.js";
+} from "./types.ts";
 
 export const GRID_COLS = 20;
 export const GRID_ROWS = 10;

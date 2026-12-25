@@ -5,10 +5,10 @@
  * Authentication via TINYFISH_API_KEY or /login tinyfish.
  */
 
-import { resolveSearchApiKey } from "../auth.js";
-import { parseSearchQuery } from "../query.js";
-import type { SearchParams, SearchResponse, SearchSource } from "../types.js";
-import { SearchProvider } from "./base.js";
+import { resolveSearchApiKey } from "../auth.ts";
+import { parseSearchQuery } from "../query.ts";
+import type { SearchParams, SearchResponse, SearchSource } from "../types.ts";
+import { SearchProvider } from "./base.ts";
 
 const TINYFISH_SEARCH_URL = "https://api.search.tinyfish.ai";
 

@@ -5,7 +5,7 @@ import {
   COMPACTION_THRESHOLD_MAX_PERCENT,
   COMPACTION_THRESHOLD_MIN_PERCENT,
   type CompactionThreshold,
-} from "./types.js";
+} from "./types.ts";
 
 /** Native Pi default reserve, used before any percent override exists. */
 export const PI_DEFAULT_RESERVE_TOKENS = 16384;

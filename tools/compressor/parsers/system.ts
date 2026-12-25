@@ -1,4 +1,4 @@
-import type { ParsedOutput, ParserResult } from "../types.js";
+import type { ParsedOutput, ParserResult } from "../types.ts";
 
 export function filterSystemCommand(command: string, raw: string, isError: boolean): ParserResult {
   if (isError) return null;

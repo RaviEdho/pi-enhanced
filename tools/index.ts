@@ -1,11 +1,11 @@
-export { registerTools } from "./register.js";
+export { registerTools } from "./register.ts";
 
-export { registerGitCommands, registerCommitCommand } from "./git/index.js";
-export { registerOutputCompressor } from "./compressor/index.js";
-export { registerScout, registerSearchInterceptor } from "./scout/index.js";
-export { registerWebSearch } from "./web/index.js";
-export { registerSubagent, runSubagent, createSubagentToolDefinition, jobManager } from "./subagent/index.js";
+export { registerGitCommands, registerCommitCommand } from "./git/index.ts";
+export { registerOutputCompressor } from "./compressor/index.ts";
+export { registerScout, registerSearchInterceptor } from "./scout/index.ts";
+export { registerWebSearch } from "./web/index.ts";
+export { registerSubagent, runSubagent, createSubagentToolDefinition, jobManager } from "./subagent/index.ts";
 export {
   registerFeedbackTools,
   createAskUserToolDefinition,
-} from "./feedback/index.js";
+} from "./feedback/index.ts";

@@ -1,4 +1,4 @@
-import type { AccountCredential } from "../../accounts/types.js";
+import type { AccountCredential } from "../../accounts/types.ts";
 
 /** A credential identifier, not a verified account identity. */
 export function maskedKeyIdentity(key: string): string {

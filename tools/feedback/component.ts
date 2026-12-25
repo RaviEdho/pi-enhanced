@@ -17,8 +17,8 @@ import {
   type QuestionnaireChoice,
   type QuestionnaireItem,
   type SingleAnswerDetail,
-} from "./types.js";
-import { DialogFrame } from "../../ux/dialog.js";
+} from "./types.ts";
+import { DialogFrame } from "../../ux/dialog.ts";
 
 const CUSTOM_CHOICE_LABEL = "Type custom answer...";
 

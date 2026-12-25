@@ -1,4 +1,4 @@
-import type { GrepOutputMode, LineFilterSpec } from "./types.js";
+import type { GrepOutputMode, LineFilterSpec } from "./types.ts";
 
 export type CompiledLineFilter = (lineText: string) => boolean;
 

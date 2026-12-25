@@ -12,8 +12,8 @@ import {
   parseOrderSetting,
   type EnhancedSettingKey,
   type EnhancedSettings,
-} from "./types.js";
-import { parseThresholdPercentValue } from "./compaction.js";
+} from "./types.ts";
+import { parseThresholdPercentValue } from "./compaction.ts";
 
 const FILE_CHECK_INTERVAL_MS = 250;
 

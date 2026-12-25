@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RecallEntry } from "./types.js";
+import type { RecallEntry } from "./types.ts";
 
 export function resolveRecallDir(): string {
   const uid = typeof process.getuid === "function" ? String(process.getuid()) : "user";

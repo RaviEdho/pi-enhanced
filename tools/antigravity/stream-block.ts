@@ -17,7 +17,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text, type Component } from "@earendil-works/pi-tui";
-import { repaint } from "./live-ui.js";
+import { repaint } from "./live-ui.ts";
 
 type Theme = ExtensionContext["ui"]["theme"];
 

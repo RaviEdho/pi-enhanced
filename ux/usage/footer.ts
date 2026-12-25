@@ -5,11 +5,11 @@ import type {
   ReadonlyFooterDataProvider,
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { AccountBalancer, isAccountEligibleForModel } from "../../accounts/balancer.js";
-import { DEFAULT_CACHE_TTL_MS, QuotaManager } from "../../accounts/quota.js";
-import { AccountStore } from "../../accounts/store.js";
-import { isProviderNetworkEnabled } from "../../providers/network.js";
-import { GIT_COMMAND_FINISHED } from "../../tools/git/events.js";
+import { AccountBalancer, isAccountEligibleForModel } from "../../accounts/balancer.ts";
+import { DEFAULT_CACHE_TTL_MS, QuotaManager } from "../../accounts/quota.ts";
+import { AccountStore } from "../../accounts/store.ts";
+import { isProviderNetworkEnabled } from "../../providers/network.ts";
+import { GIT_COMMAND_FINISHED } from "../../tools/git/events.ts";
 import {
   AGY_FOOTER_CACHE_TTL_MS,
   AGY_QUOTA_CACHE_KEY,
@@ -17,20 +17,20 @@ import {
   AGY_USAGE_TIMEOUT_MS,
   fetchAntigravityUsage,
   getAntigravityUsageFailure,
-} from "./antigravity.js";
-import { getActiveAgyUsageIdentity } from "../../tools/antigravity/profiles.js";
-import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.js";
-import { getOpenKodoUsageFailure } from "./openkodo.js";
-import { getSailUsageFailure } from "./sail.js";
-import { getOpenCodeGoEnvAccount, isOpenCodeGoEndpoint, OPENCODE_GO_ID } from "../../providers/opencode-go/credentials.js";
-import { getOpenCodeGoUsageFailure } from "./opencode-go.js";
-import { PlanModeManager } from "../plan/manager.js";
-import { EnhancedSettingsStore } from "../settings/store.js";
-import { makeProgressBar } from "./format.js";
-import { FooterStatsCache, type FooterStats } from "./stats.js";
-import { formatGitStatus, GitStatusMonitor, type GitStatus } from "./git-status.js";
-import { balanceDisplayValue, bucketDisplayFraction, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.js";
-import type { ProviderUsageReport, QuotaBucket } from "./types.js";
+} from "./antigravity.ts";
+import { getActiveAgyUsageIdentity } from "../../tools/antigravity/profiles.ts";
+import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.ts";
+import { getOpenKodoUsageFailure } from "./openkodo.ts";
+import { getSailUsageFailure } from "./sail.ts";
+import { getOpenCodeGoEnvAccount, isOpenCodeGoEndpoint, OPENCODE_GO_ID } from "../../providers/opencode-go/credentials.ts";
+import { getOpenCodeGoUsageFailure } from "./opencode-go.ts";
+import { PlanModeManager } from "../plan/manager.ts";
+import { EnhancedSettingsStore } from "../settings/store.ts";
+import { makeProgressBar } from "./format.ts";
+import { FooterStatsCache, type FooterStats } from "./stats.ts";
+import { formatGitStatus, GitStatusMonitor, type GitStatus } from "./git-status.ts";
+import { balanceDisplayValue, bucketDisplayFraction, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.ts";
+import type { ProviderUsageReport, QuotaBucket } from "./types.ts";
 import {
   EXTERNAL_AUTH_CHANGED,
   EXTERNAL_TURN_SETTLED,
@@ -38,9 +38,9 @@ import {
   getTotalExternalTurnStats,
   type ExternalTurnStats,
   type TotalExternalTurnStats,
-} from "./external-stats.js";
-import { fallbackUsageIdentity, usageAccountIdentity } from "./identity.js";
-import { normalizeWindowToken, quotaWindowSeconds as resolveWindowSeconds, quotaWindowShortLabel, QUOTA_WINDOW } from "./windows.js";
+} from "./external-stats.ts";
+import { fallbackUsageIdentity, usageAccountIdentity } from "./identity.ts";
+import { normalizeWindowToken, quotaWindowSeconds as resolveWindowSeconds, quotaWindowShortLabel, QUOTA_WINDOW } from "./windows.ts";
 
 function formatTokens(count: number): string {
   if (count < 1000) return count.toString();

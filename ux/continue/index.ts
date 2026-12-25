@@ -4,15 +4,15 @@ import type {
   InputEvent,
   InputEventResult,
 } from "@earendil-works/pi-coding-agent";
-import { isAgyModel } from "../../tools/antigravity/catalog.js";
+import { isAgyModel } from "../../tools/antigravity/catalog.ts";
 import {
   hasPriorPipeTurn,
   isPipeArmed,
   rejectIfPipeBusy,
   runPipeContinuation,
-} from "../../tools/antigravity/pipe.js";
-import { EnhancedSettingsStore } from "../settings/store.js";
-import { MANUAL_CONTINUE_PROMPT } from "./prompt.js";
+} from "../../tools/antigravity/pipe.ts";
+import { EnhancedSettingsStore } from "../settings/store.ts";
+import { MANUAL_CONTINUE_PROMPT } from "./prompt.ts";
 
 /**
  * Registers the "." (literal dot) continue shortcut.

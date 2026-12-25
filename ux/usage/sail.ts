@@ -1,14 +1,14 @@
-import { isProviderNetworkEnabled } from "../../providers/network.js";
+import { isProviderNetworkEnabled } from "../../providers/network.ts";
 import {
   PROVIDER_ID,
   PROVIDER_NAME,
   USAGE_DASHBOARD_URL,
   USAGE_SUMMARY_URL,
-} from "../../providers/sail/constants.js";
-import { sailCredentialHash } from "../../providers/sail/credentials.js";
-import { fetchSailJson, record, SailHttpError } from "../../providers/sail/http.js";
-import type { ProviderUsageReport, QuotaBucket } from "./types.js";
-import { QUOTA_WINDOW } from "./windows.js";
+} from "../../providers/sail/constants.ts";
+import { sailCredentialHash } from "../../providers/sail/credentials.ts";
+import { fetchSailJson, record, SailHttpError } from "../../providers/sail/http.ts";
+import type { ProviderUsageReport, QuotaBucket } from "./types.ts";
+import { QUOTA_WINDOW } from "./windows.ts";
 
 // Display-only failure memory; never persisted as successful quota reports.
 const failures = new Map<string, ProviderUsageReport>();

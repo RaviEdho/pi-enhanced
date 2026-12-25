@@ -1,5 +1,5 @@
 import { parseDocument } from "yaml";
-import { execGit } from "./git.js";
+import { execGit } from "./git.ts";
 
 export type TagPushWorkflow = "found" | "missing" | "unknown";
 

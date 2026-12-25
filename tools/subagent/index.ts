@@ -1,12 +1,12 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { resolveSessionToolState } from "../../ux/settings/session.js";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { jobManager, renderSubagentReportMessage } from "./jobs.js";
+import { resolveSessionToolState } from "../../ux/settings/session.ts";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import { jobManager, renderSubagentReportMessage } from "./jobs.ts";
 import {
   resolveAgySubagentExecution,
   resolveSubagentModelOptions,
-} from "./model.js";
-import { runSubagent } from "./run.js";
+} from "./model.ts";
+import { runSubagent } from "./run.ts";
 import {
   createSubagentCancelToolDefinition,
   createSubagentListToolDefinition,
@@ -14,8 +14,8 @@ import {
   createSubagentToolDefinition,
   recordToolExecution,
   resetConsecutiveStatusPolls,
-} from "./tools.js";
-import type { SubagentResult } from "./types.js";
+} from "./tools.ts";
+import type { SubagentResult } from "./types.ts";
 
 const SUBAGENT_TOOL_NAMES = [
   "subagent",
@@ -33,7 +33,7 @@ export interface SubagentSessionState {
 let activeSessionEnabled: boolean | undefined = undefined;
 let savedPi: ExtensionAPI | undefined = undefined;
 // Share the foreground UI import if command invocations overlap on first use.
-let loaderModulePromise: Promise<typeof import("../../ux/task-loader.js")> | undefined;
+let loaderModulePromise: Promise<typeof import("../../ux/task-loader.ts")> | undefined;
 
 /**
  * Returns whether subagent tools are active for the current session.
@@ -123,7 +123,7 @@ async function handleSubagentCommand(args: string, ctx: ExtensionCommandContext)
   let runError: any = null;
 
   if (ctx.hasUI && typeof ctx.ui.custom === "function") {
-    const { TaskLoader } = await (loaderModulePromise ??= import("../../ux/task-loader.js").catch((error) => {
+    const { TaskLoader } = await (loaderModulePromise ??= import("../../ux/task-loader.ts").catch((error) => {
       loaderModulePromise = undefined;
       throw error;
     }));
@@ -392,4 +392,4 @@ export {
   createSubagentToolDefinition,
 };
 export { runSubagent, jobManager, renderSubagentReportMessage };
-export type * from "./types.js";
+export type * from "./types.ts";

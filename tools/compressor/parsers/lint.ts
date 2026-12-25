@@ -1,4 +1,4 @@
-import type { ParserResult } from "../types.js";
+import type { ParserResult } from "../types.ts";
 
 /** Diagnostic blocks are indivisible: keep file headings and continuations. */
 export function filterLintCommand(command: string, raw: string, _isError: boolean): ParserResult {

@@ -11,12 +11,12 @@ import {
   getBranchDiffSummary,
   hasGitHubCli,
   isGitRepository,
-} from "./git.js";
-import { PR_AGENT_SYSTEM_PROMPT } from "./smart-prompts.js";
-import { createPrTools, type PullRequestProposal } from "./smart-tools.js";
-import { promptWithGitProgress, startGitProgress } from "./progress.js";
-import { selectGitPicker } from "./review-dialog.js";
-import { PlanModeManager } from "../../ux/plan/manager.js";
+} from "./git.ts";
+import { PR_AGENT_SYSTEM_PROMPT } from "./smart-prompts.ts";
+import { createPrTools, type PullRequestProposal } from "./smart-tools.ts";
+import { promptWithGitProgress, startGitProgress } from "./progress.ts";
+import { selectGitPicker } from "./review-dialog.ts";
+import { PlanModeManager } from "../../ux/plan/manager.ts";
 
 interface PrDestination {
   baseRef: string;

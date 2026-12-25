@@ -5,12 +5,12 @@ import {
   type ExtensionAPI, type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { PlanModeManager } from "../../ux/plan/manager.js";
-import { TaskLoader } from "../../ux/task-loader.js";
-import { DiffPageProperties, GitDiffPager, SUMMARY_DIFF_PAGE_CHARS, type DiffPageInput } from "./diff.js";
-import { showPrReviewDiff } from "./pr-review-diff.js";
-import { promptWithGitProgress, startGitProgress } from "./progress.js";
-import { confirmGitReview, selectGitPicker } from "./review-dialog.js";
+import { PlanModeManager } from "../../ux/plan/manager.ts";
+import { TaskLoader } from "../../ux/task-loader.ts";
+import { DiffPageProperties, GitDiffPager, SUMMARY_DIFF_PAGE_CHARS, type DiffPageInput } from "./diff.ts";
+import { showPrReviewDiff } from "./pr-review-diff.ts";
+import { promptWithGitProgress, startGitProgress } from "./progress.ts";
+import { confirmGitReview, selectGitPicker } from "./review-dialog.ts";
 
 const execGh = promisify(execFile);
 const PR_URL = /^https:\/\/github\.com\/[\w-]+\/[\w.-]+\/pull\/([1-9]\d*)\/?$/i;

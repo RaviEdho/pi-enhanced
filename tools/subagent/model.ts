@@ -1,16 +1,16 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { findAvailablePickerModel } from "../../ux/available-models.js";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { MODEL_SETTING_SESSION_VALUE } from "../../ux/settings/types.js";
-import { resolveSessionThinkingLevel } from "../../ux/thinking-levels.js";
-import { isAgyModel, isAgyModelRef, isGatewayChildProcess } from "../antigravity/catalog.js";
+import { findAvailablePickerModel } from "../../ux/available-models.ts";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import { MODEL_SETTING_SESSION_VALUE } from "../../ux/settings/types.ts";
+import { resolveSessionThinkingLevel } from "../../ux/thinking-levels.ts";
+import { isAgyModel, isAgyModelRef, isGatewayChildProcess } from "../antigravity/catalog.ts";
 import {
   agyRequiresPermissionReview,
   getCachedAgySupportsCliDirName,
   getConfiguredAgyToolPermission,
   readAgyPolicy,
-} from "../antigravity/detect.js";
-import type { SubagentRunOptions } from "./types.js";
+} from "../antigravity/detect.ts";
+import type { SubagentRunOptions } from "./types.ts";
 
 type ModelOptions = Pick<SubagentRunOptions, "model" | "thinkingLevel" | "modelRuntime">;
 

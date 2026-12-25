@@ -1,8 +1,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { AccountStore } from "./store.js";
-import type { AccountCredential } from "./types.js";
-import { OPENCODE_GO_ID, OPENCODE_GO_NAME } from "../providers/opencode-go/credentials.js";
-import { usageAccountIdentity } from "../ux/usage/identity.js";
+import { AccountStore } from "./store.ts";
+import type { AccountCredential } from "./types.ts";
+import { OPENCODE_GO_ID, OPENCODE_GO_NAME } from "../providers/opencode-go/credentials.ts";
+import { usageAccountIdentity } from "../ux/usage/identity.ts";
 
 const PROVIDER_NAMES: Record<string, string> = {
   commandcode: "Command Code",
@@ -47,7 +47,7 @@ export function installLogoutHook(ctx: ExtensionContext): () => void {
   const originalLogout = async (providerId: string, options: any) => {
     const result = await nativeLogout(providerId, options);
     if (providerId === "ollama-cloud") {
-      const { invalidateOllamaFallbackAuth } = await import("../ux/usage/ollama-cloud.js");
+      const { invalidateOllamaFallbackAuth } = await import("../ux/usage/ollama-cloud.ts");
       invalidateOllamaFallbackAuth();
     }
     AccountStore.getInstance().sync();

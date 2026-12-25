@@ -5,7 +5,7 @@
  * `after:`, `-exclusions`, `"exact phrases"`, `filetype:`, `inurl:`, `intitle:`, `OR`).
  */
 
-import type { SearchSource } from "./types.js";
+import type { SearchSource } from "./types.ts";
 
 export interface QueryTerm {
   text: string;

@@ -1,4 +1,4 @@
-import type { ParsedOutput } from "./types.js";
+import type { ParsedOutput } from "./types.ts";
 
 export interface GitDiffCompression extends ParsedOutput {
   /** Attribute savings only to compact pages actually delivered to the agent. */

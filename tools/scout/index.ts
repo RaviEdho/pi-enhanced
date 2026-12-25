@@ -1,12 +1,12 @@
 export {
   registerScout,
   registerScoutCommands,
-} from "./register.js";
+} from "./register.ts";
 export {
   registerSearchInterceptor,
   parseSearchCommand,
   type SearchInterceptorOptions,
   type ParsedSearchCommand,
-} from "./interceptor.js";
-export { FileIndexer } from "./indexer.js";
-export { FrecencyTracker } from "./frecency.js";
+} from "./interceptor.ts";
+export { FileIndexer } from "./indexer.ts";
+export { FrecencyTracker } from "./frecency.ts";

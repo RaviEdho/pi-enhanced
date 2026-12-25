@@ -1,16 +1,16 @@
 import { existsSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { executeShellCommand } from "./cli.js";
-import { executeCompoundSearch, parseCompoundSearch, type ParsedCompoundSearch } from "./compound.js";
-import { disposeScoutIndex, executeParsedSearch } from "./engine.js";
-import { resolveTargetPath } from "./external.js";
-import { appendScoutFooter, formatCursorNoticeForShell, stripScoutCursorPrefix } from "./formatter.js";
-import { FrecencyTracker } from "./frecency.js";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import { executeShellCommand } from "./cli.ts";
+import { executeCompoundSearch, parseCompoundSearch, type ParsedCompoundSearch } from "./compound.ts";
+import { disposeScoutIndex, executeParsedSearch } from "./engine.ts";
+import { resolveTargetPath } from "./external.ts";
+import { appendScoutFooter, formatCursorNoticeForShell, stripScoutCursorPrefix } from "./formatter.ts";
+import { FrecencyTracker } from "./frecency.ts";
 import {
   parseSearchCommand,
   type ParsedSearchCommand,
-} from "./search-command.js";
+} from "./search-command.ts";
 
 export {
   parseSearchCommand,

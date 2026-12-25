@@ -10,12 +10,12 @@ import {
   MODELS_URL,
   PRICING_URL,
   PROVIDER_ID,
-} from "./constants.js";
+} from "./constants.ts";
 import type {
   KenariModelsResponse,
   KenariPublicPricingResponse,
   KenariRawModel,
-} from "./types.js";
+} from "./types.ts";
 
 // Individual free model IDs rotate. Use Kenari's built-in route without a live catalog.
 const KENARI_FREE_ROUTE: Model<"openai-completions"> = {

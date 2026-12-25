@@ -1,4 +1,4 @@
-import type { CommitActionEntry } from "./types.js";
+import type { CommitActionEntry } from "./types.ts";
 
 export class CommitStatusBroadcaster {
   private currentStatus: string;

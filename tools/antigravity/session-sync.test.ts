@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { LocalTurnSnapshot, ReplayedTurn } from "./session-sync.js";
-import type { SessionNewResult, SessionUpdate } from "./types.js";
+import type { LocalTurnSnapshot, ReplayedTurn } from "./session-sync.ts";
+import type { SessionNewResult, SessionUpdate } from "./types.ts";
 
 const { createJiti } = (await import("jiti" as string)) as {
   createJiti: (url: string) => { import: <T>(id: string) => Promise<T> };
@@ -15,13 +15,13 @@ const {
   getTotalExternalTurnStats,
   markExternalUnmeasuredTurns,
   recordExternalTurn,
-} = await jiti.import<typeof import("../../ux/usage/external-stats.js")>("../../ux/usage/external-stats.ts");
+} = await jiti.import<typeof import("../../ux/usage/external-stats.ts")>("../../ux/usage/external-stats.ts");
 
 const {
   collectReplayedSession,
   diffReplayedTurns,
   extractLocalSessionTurns,
-} = await jiti.import<typeof import("./session-sync.js")>("./session-sync.ts");
+} = await jiti.import<typeof import("./session-sync.ts")>("./session-sync.ts");
 
 describe("antigravity session-sync", () => {
   it("reconstructs multi-turn replay including settled tool_call, thoughts, images, and metadata", () => {

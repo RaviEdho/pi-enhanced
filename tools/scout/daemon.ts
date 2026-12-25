@@ -1,13 +1,13 @@
 import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import net from "node:net";
 import { dirname } from "node:path";
-import { executeCompoundSearch, parseCompoundSearch } from "./compound.js";
+import { executeCompoundSearch, parseCompoundSearch } from "./compound.ts";
 import { queryScoutDaemon, resolveScoutSocketPath, type ScoutDaemonRequest, type ScoutDaemonResponse } from "./daemon-client.mjs";
-import { disposeScoutIndex, executeParsedSearch, loadFileIndexer } from "./engine.js";
-import { resolveTargetPath } from "./external.js";
-import { appendScoutFooter, formatCursorNoticeForShell } from "./formatter.js";
-import { FrecencyTracker } from "./frecency.js";
-import { parseSearchCommand } from "./search-command.js";
+import { disposeScoutIndex, executeParsedSearch, loadFileIndexer } from "./engine.ts";
+import { resolveTargetPath } from "./external.ts";
+import { appendScoutFooter, formatCursorNoticeForShell } from "./formatter.ts";
+import { FrecencyTracker } from "./frecency.ts";
+import { parseSearchCommand } from "./search-command.ts";
 
 const DEFAULT_IDLE_MS = 15 * 60 * 1000;
 

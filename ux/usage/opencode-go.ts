@@ -1,7 +1,7 @@
-import { OPENCODE_GO_ID, OPENCODE_GO_NAME, openCodeGoAccountId } from "../../providers/opencode-go/credentials.js";
-import { isProviderNetworkEnabled } from "../../providers/network.js";
-import type { ProviderUsageReport, QuotaBucket } from "./types.js";
-import { QUOTA_WINDOW, quotaWindowLabel } from "./windows.js";
+import { OPENCODE_GO_ID, OPENCODE_GO_NAME, openCodeGoAccountId } from "../../providers/opencode-go/credentials.ts";
+import { isProviderNetworkEnabled } from "../../providers/network.ts";
+import type { ProviderUsageReport, QuotaBucket } from "./types.ts";
+import { QUOTA_WINDOW, quotaWindowLabel } from "./windows.ts";
 
 const USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
 const WEEK_SECONDS = 7 * 24 * 3600;

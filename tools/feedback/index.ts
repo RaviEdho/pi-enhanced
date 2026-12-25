@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { resolveSessionToolState } from "../../ux/settings/session.js";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { createAskUserToolDefinition } from "./tools.js";
+import { resolveSessionToolState } from "../../ux/settings/session.ts";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import { createAskUserToolDefinition } from "./tools.ts";
 
 const FEEDBACK_TOOL_NAMES = ["ask_user"];
 export const FEEDBACK_TOOL_SESSION_ENTRY = "feedback-tool-session-state";
@@ -118,5 +118,5 @@ export function registerFeedbackTools(pi: ExtensionAPI): void {
   });
 }
 
-export * from "./types.js";
+export * from "./types.ts";
 export { createAskUserToolDefinition };

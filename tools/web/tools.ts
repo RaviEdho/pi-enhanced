@@ -5,10 +5,10 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import type { FetchProviderId, FetchResponse } from "./fetch/types.js";
-import { FETCH_PROVIDER_LABELS } from "./fetch/types.js";
-import { isWebActive } from "./index.js";
-import { SEARCH_PROVIDER_LABELS, type SearchProviderId } from "./types.js";
+import type { FetchProviderId, FetchResponse } from "./fetch/types.ts";
+import { FETCH_PROVIDER_LABELS } from "./fetch/types.ts";
+import { isWebActive } from "./index.ts";
+import { SEARCH_PROVIDER_LABELS, type SearchProviderId } from "./types.ts";
 
 const WebSearchParametersSchema = Type.Object({
   query: Type.String({
@@ -57,8 +57,8 @@ const PROVIDER_DISPLAY_NAMES: Record<string, string> = SEARCH_PROVIDER_LABELS;
 const activeSearchProviders = new Map<string, string>();
 // Coalesce first-use imports when Pi executes sibling searches concurrently.
 let searchModulesPromise: Promise<[
-  typeof import("./pipeline.js"),
-  typeof import("./formatter.js"),
+  typeof import("./pipeline.ts"),
+  typeof import("./formatter.ts"),
 ]> | undefined;
 
 function trackActiveProvider(toolCallId: string, provider: string): void {
@@ -96,7 +96,7 @@ export function createWebSearchToolDefinition(): ToolDefinition<typeof WebSearch
 
       try {
         const [{ SearchPipeline }, { formatSearchResponseForLLM }] = await (searchModulesPromise ??= Promise.all([
-          import("./pipeline.js"), import("./formatter.js"),
+          import("./pipeline.ts"), import("./formatter.ts"),
         ]).catch((error) => {
           searchModulesPromise = undefined;
           throw error;
@@ -208,7 +208,7 @@ const FETCH_PROVIDER_DISPLAY_NAMES: Record<string, string> = FETCH_PROVIDER_LABE
 
 const activeFetchProviders = new Map<string, string>();
 // Match web_search: sibling fetches must await the same complete module load.
-let fetchModulePromise: Promise<typeof import("./fetch/pipeline.js")> | undefined;
+let fetchModulePromise: Promise<typeof import("./fetch/pipeline.ts")> | undefined;
 
 function trackActiveFetchProvider(toolCallId: string, provider: string): void {
   if (activeFetchProviders.size > 200) {
@@ -255,7 +255,7 @@ export function createWebFetchToolDefinition(): ToolDefinition<typeof WebFetchPa
       }
 
       try {
-        const { FetchPipeline } = await (fetchModulePromise ??= import("./fetch/pipeline.js").catch((error) => {
+        const { FetchPipeline } = await (fetchModulePromise ??= import("./fetch/pipeline.ts").catch((error) => {
           fetchModulePromise = undefined;
           throw error;
         }));

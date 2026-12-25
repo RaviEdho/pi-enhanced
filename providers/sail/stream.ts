@@ -26,9 +26,9 @@ import {
   FLEX_POLL_INITIAL_MS,
   FLEX_POLL_MAX_MS,
   RESPONSES_URL,
-} from "./constants.js";
-import { fetchSailJson, record, redactSailSecret, SailHttpError } from "./http.js";
-import type { SailModel, SailServiceTier } from "./models.js";
+} from "./constants.ts";
+import { fetchSailJson, record, redactSailSecret, SailHttpError } from "./http.ts";
+import type { SailModel, SailServiceTier } from "./models.ts";
 
 const TERMINAL_RESPONSE_STATUSES = new Set(["completed", "incomplete", "failed", "cancelled"]);
 

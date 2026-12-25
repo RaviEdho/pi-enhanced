@@ -10,9 +10,9 @@ import {
   type EditorTheme,
   type TUI,
 } from "@earendil-works/pi-tui";
-import { clampEffort, isAgyModel, loadCachedModels } from "../../tools/antigravity/catalog.js";
-import { currentPipeEffort } from "../../tools/antigravity/pipe.js";
-import { PlanModeManager } from "./manager.js";
+import { clampEffort, isAgyModel, loadCachedModels } from "../../tools/antigravity/catalog.ts";
+import { currentPipeEffort } from "../../tools/antigravity/pipe.ts";
+import { PlanModeManager } from "./manager.ts";
 
 type EditorStatus = Parameters<CustomEditor["setWorkingStatusIndicator"]>[0];
 const TRAILING_BORDER = "──";

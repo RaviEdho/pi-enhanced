@@ -3,8 +3,8 @@ import {
   getCommitsSinceTag,
   getLatestTag,
   isGitRepository,
-} from "./git.js";
-import { draftReleaseNotes } from "./release-notes.js";
+} from "./git.ts";
+import { draftReleaseNotes } from "./release-notes.ts";
 
 /**
  * Handles changelog & release note generation.

@@ -1,6 +1,6 @@
 import { CancellableLoader, type Component, type TUI, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { keyHint, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { DialogFrame } from "./dialog.js";
+import { DialogFrame } from "./dialog.ts";
 
 type Theme = ExtensionCommandContext["ui"]["theme"];
 

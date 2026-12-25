@@ -1,8 +1,8 @@
 import { createServer, type Server } from "node:http";
 import { randomBytes } from "node:crypto";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
-import { AccountStore } from "../../accounts/store.js";
-import { oauthErrorHtml, oauthSuccessHtml } from "../oauth-page.js";
+import { AccountStore } from "../../accounts/store.ts";
+import { oauthErrorHtml, oauthSuccessHtml } from "../oauth-page.ts";
 import {
   API_TIMEOUT_MS,
   CALLBACK_TIMEOUT_MS,
@@ -10,9 +10,9 @@ import {
   PROVIDER_ID,
   STUDIO_AUTH_CLI_URL,
   WHOAMI_URL,
-} from "./constants.js";
-import { fetchBillingInfo } from "./plan.js";
-import type { CommandCodeWhoamiResponse } from "./types.js";
+} from "./constants.ts";
+import { fetchBillingInfo } from "./plan.ts";
+import type { CommandCodeWhoamiResponse } from "./types.ts";
 
 /**
  * Validates a Command Code API key by calling /alpha/whoami.
@@ -36,7 +36,7 @@ export async function validateCommandCodeApiKey(apiKey: string): Promise<Command
   return (await res.json()) as CommandCodeWhoamiResponse;
 }
 
-export { getCommandCodeApiKey, resolveCommandCodeApiKey } from "./credentials.js";
+export { getCommandCodeApiKey, resolveCommandCodeApiKey } from "./credentials.ts";
 
 /**
  * Refreshes or validates Command Code credentials. Since Command Code issues persistent

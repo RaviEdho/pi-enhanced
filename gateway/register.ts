@@ -2,18 +2,18 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync } from "node:fs";
 
 // Keep commands lazy while preventing overlapping first-use imports under Jiti.
-let commandModulePromise: Promise<typeof import("./command.js")> | undefined;
+let commandModulePromise: Promise<typeof import("./command.ts")> | undefined;
 
 export async function registerDiscordGateway(pi: ExtensionAPI): Promise<void> {
   if (process.env.PI_ENHANCED_DISCORD_GATEWAY_CHILD === "1") {
     const [{ createDiscordGatewayRestartTool }, { createWorkingDirectoryTool }, { createDiscordHistoryTool, createDiscordListChannelsTool }, { createDiscordNoReplyTool }, { createDiscordSendImageTool }, { createDiscordFetchImageTool }, { createDiscordScheduleTool }] = await Promise.all([
-      import("./restart-tool.js"),
-      import("./working-directory-tool.js"),
-      import("./history-tool.js"),
-      import("./no-reply-tool.js"),
-      import("./send-image-tool.js"),
-      import("./fetch-image-tool.js"),
-      import("./schedule-tool.js"),
+      import("./restart-tool.ts"),
+      import("./working-directory-tool.ts"),
+      import("./history-tool.ts"),
+      import("./no-reply-tool.ts"),
+      import("./send-image-tool.ts"),
+      import("./fetch-image-tool.ts"),
+      import("./schedule-tool.ts"),
     ]);
     pi.registerTool(createDiscordGatewayRestartTool());
     pi.registerTool(createWorkingDirectoryTool());
@@ -59,7 +59,7 @@ export async function registerDiscordGateway(pi: ExtensionAPI): Promise<void> {
   pi.registerCommand("discord", {
     description: "Configure and manage the background Discord agent gateway",
     handler: async (args, ctx) => {
-      const { handleDiscordCommand } = await (commandModulePromise ??= import("./command.js").catch((error) => {
+      const { handleDiscordCommand } = await (commandModulePromise ??= import("./command.ts").catch((error) => {
         commandModulePromise = undefined;
         throw error;
       }));

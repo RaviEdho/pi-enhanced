@@ -5,7 +5,7 @@ import type {
   CodexCatalogCache,
   CodexModelSummary,
   RawCodexCatalogResponse,
-} from "./types.js";
+} from "./types.ts";
 
 const CODEX_MODELS_ENDPOINT = "https://chatgpt.com/backend-api/codex/models?client_version=1.0.0";
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours

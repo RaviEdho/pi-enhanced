@@ -1,5 +1,5 @@
-export * from "./types.js";
-export { AccountStore } from "./store.js";
-export { AccountBalancer, isRateLimitError, extractCooldownMs } from "./balancer.js";
-export { executeWithMultiAccountFailover } from "./wrapper.js";
-export { installLogoutHook } from "./logout.js";
+export * from "./types.ts";
+export { AccountStore } from "./store.ts";
+export { AccountBalancer, isRateLimitError, extractCooldownMs } from "./balancer.ts";
+export { executeWithMultiAccountFailover } from "./wrapper.ts";
+export { installLogoutHook } from "./logout.ts";

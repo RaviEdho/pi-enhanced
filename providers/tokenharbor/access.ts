@@ -1,9 +1,9 @@
-import { fetchTokenHarborUsage } from "../../ux/usage/tokenharbor.js";
-import { isProviderNetworkEnabled } from "../network.js";
-import { VERIFICATION_TTL_MS } from "./constants.js";
-import { tokenHarborCredentialHash } from "./credentials.js";
-import { fetchTokenHarborCatalog, isTokenHarborModelVisible } from "./models.js";
-import { parseTokenHarborReasoning, type TokenHarborReasoning } from "./reasoning.js";
+import { fetchTokenHarborUsage } from "../../ux/usage/tokenharbor.ts";
+import { isProviderNetworkEnabled } from "../network.ts";
+import { VERIFICATION_TTL_MS } from "./constants.ts";
+import { tokenHarborCredentialHash } from "./credentials.ts";
+import { fetchTokenHarborCatalog, isTokenHarborModelVisible } from "./models.ts";
+import { parseTokenHarborReasoning, type TokenHarborReasoning } from "./reasoning.ts";
 
 export interface TokenHarborAccess {
   revision: number;

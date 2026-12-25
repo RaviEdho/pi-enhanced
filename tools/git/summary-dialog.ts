@@ -1,6 +1,6 @@
 import { keyHint, rawKeyHint } from "@earendil-works/pi-coding-agent";
 import { matchesKey, type Component, type TUI, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
-import { DialogFrame, renderDialogActions } from "../../ux/dialog.js";
+import { DialogFrame, renderDialogActions } from "../../ux/dialog.ts";
 
 export type GitSummaryAction = "print" | { instruction: string };
 

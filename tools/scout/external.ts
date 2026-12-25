@@ -3,12 +3,12 @@ import { lstat, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { classifyLine } from "./classifier.js";
-import { matchesDepthRange, parseQueryConstraints, scoreFindPath } from "./matcher.js";
-import { TopK } from "./ranking.js";
-import { compileLineFilters, formatLineForFilter, type CompiledLineFilter } from "./line-filter.js";
-import type { FileCountItem, FindResultItem, GlobConstraint, GrepOutputMode, LineFilterSpec, SearchMatch, SearchQueryConstraints } from "./types.js";
-import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.js";
+import { classifyLine } from "./classifier.ts";
+import { matchesDepthRange, parseQueryConstraints, scoreFindPath } from "./matcher.ts";
+import { TopK } from "./ranking.ts";
+import { compileLineFilters, formatLineForFilter, type CompiledLineFilter } from "./line-filter.ts";
+import type { FileCountItem, FindResultItem, GlobConstraint, GrepOutputMode, LineFilterSpec, SearchMatch, SearchQueryConstraints } from "./types.ts";
+import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.ts";
 
 const execFileAsync = promisify(execFile);
 

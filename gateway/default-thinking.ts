@@ -1,7 +1,7 @@
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { formatThinkingOverride, getThinkingLevelOptions } from "../ux/thinking-levels.js";
-import type { DiscordSettingRow } from "./settings-page.js";
+import { formatThinkingOverride, getThinkingLevelOptions } from "../ux/thinking-levels.ts";
+import type { DiscordSettingRow } from "./settings-page.ts";
 
 const PI_DEFAULT = "Pi default";
 

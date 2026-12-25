@@ -1,11 +1,11 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { PlanModeManager } from "../../ux/plan/manager.js";
-import { readGitStatus, type GitStatus } from "../../ux/usage/git-status.js";
-import { promptBranchName } from "./branch-create-dialog.js";
-import { pickLocalBranch, suggestBranchNames } from "./branch-runner.js";
-import { execGit, hasGitHubCli, isGitRepository } from "./git.js";
-import { confirmGitReview, selectGitMenu, type GitMenuAction } from "./review-dialog.js";
-import { readMenuContext } from "./status-menu.js";
+import { PlanModeManager } from "../../ux/plan/manager.ts";
+import { readGitStatus, type GitStatus } from "../../ux/usage/git-status.ts";
+import { promptBranchName } from "./branch-create-dialog.ts";
+import { pickLocalBranch, suggestBranchNames } from "./branch-runner.ts";
+import { execGit, hasGitHubCli, isGitRepository } from "./git.ts";
+import { confirmGitReview, selectGitMenu, type GitMenuAction } from "./review-dialog.ts";
+import { readMenuContext } from "./status-menu.ts";
 
 interface Upstream {
   source: string;
@@ -114,7 +114,7 @@ async function offerPush(ctx: ExtensionCommandContext, pi: ExtensionAPI, upstrea
   }
   ctx.ui.notify(`Pushed ${name} to ${upstream.remote}.`, "info");
   if (draft && repository) {
-    const { handlePrCommand } = await import("./pr-runner.js");
+    const { handlePrCommand } = await import("./pr-runner.ts");
     await handlePrCommand(base, ctx, pi, { baseRef: upstream.tracking, headBranch: name, repository });
   }
 }

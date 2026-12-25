@@ -7,8 +7,8 @@
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { resolveAgyCommand } from "./detect.js";
-import type { JsonRpcMessage } from "./types.js";
+import { resolveAgyCommand } from "./detect.ts";
+import type { JsonRpcMessage } from "./types.ts";
 
 type NotificationHandler = (params: unknown) => void;
 type RequestHandler = (params: unknown) => unknown;

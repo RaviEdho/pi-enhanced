@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { discordRequest } from "./history-tool.js";
+import { discordRequest } from "./history-tool.ts";
 
 const Parameters = Type.Object({
   action: Type.Union([Type.Literal("create"), Type.Literal("list"), Type.Literal("cancel"), Type.Literal("clock")]),

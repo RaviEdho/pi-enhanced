@@ -21,8 +21,8 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import type { AntigravityToolPermission } from "../../ux/settings/types.js";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import type { AntigravityToolPermission } from "../../ux/settings/types.ts";
 import {
   getActiveAgyProfile,
   getActiveAgyProfileName,
@@ -30,8 +30,8 @@ import {
   getAgyGeminiDir,
   parseAgyEmailFromAuthSummary,
   updateAgyProfileEmail,
-} from "./profiles.js";
-import type { AgyAuthStatus, AgyDetection, AgyPolicy } from "./types.js";
+} from "./profiles.ts";
+import type { AgyAuthStatus, AgyDetection, AgyPolicy } from "./types.ts";
 
 const DETECT_TIMEOUT_MS = 8000;
 const PI_CLI_DIR_PREFIX = "pi-enhanced-";

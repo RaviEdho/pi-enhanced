@@ -9,20 +9,20 @@ import type {
   ToolCallEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { Key } from "@earendil-works/pi-tui";
-import { isAgyModel } from "../../tools/antigravity/catalog.js";
-import { isPipeArmed, rejectIfPipeBusy } from "../../tools/antigravity/pipe.js";
-import { PlanModeEditor } from "./editor.js";
+import { isAgyModel } from "../../tools/antigravity/catalog.ts";
+import { isPipeArmed, rejectIfPipeBusy } from "../../tools/antigravity/pipe.ts";
+import { PlanModeEditor } from "./editor.ts";
 import {
   extractLastAssistantText,
   handlePlanApprovalGate,
   hasPlanArtifact,
-} from "./gate.js";
-import { PlanModeManager } from "./manager.js";
+} from "./gate.ts";
+import { PlanModeManager } from "./manager.ts";
 
 export { PlanModeEditor, PlanModeManager, extractLastAssistantText, handlePlanApprovalGate, hasPlanArtifact };
-export { PLAN_MODE_DIRECTIVE, IMPLEMENT_MODE_DIRECTIVE } from "./prompt.js";
-export { isSafeBashCommand } from "./safe-bash.js";
-export type { PlanModeState } from "./types.js";
+export { PLAN_MODE_DIRECTIVE, IMPLEMENT_MODE_DIRECTIVE } from "./prompt.ts";
+export { isSafeBashCommand } from "./safe-bash.ts";
+export type { PlanModeState } from "./types.ts";
 
 /**
  * Registers Plan Mode and Implement Mode subsystems:

@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isProviderNetworkEnabled } from "./network.js";
+import { isProviderNetworkEnabled } from "./network.ts";
 
 const PROVIDERS = [
   "commandcode",

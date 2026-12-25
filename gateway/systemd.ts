@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { SYSTEMD_RESTART_EXIT } from "./runtime/process.js";
-import { writePrivateJson, type DiscordGatewayPaths } from "./storage.js";
+import { writePrivateJson, type DiscordGatewayPaths } from "./storage.ts";
 
 const run = promisify(execFile);
 const UNIT_MARKER = "# Managed by pi-enhanced /discord Start at boot\n";

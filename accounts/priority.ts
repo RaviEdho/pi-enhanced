@@ -1,6 +1,6 @@
-import { getCodexPlanType } from "../providers/codex/plan.js";
-import { loadCachedPlans } from "../providers/kenari/plan.js";
-import type { AccountCredential } from "./types.js";
+import { getCodexPlanType } from "../providers/codex/plan.ts";
+import { loadCachedPlans } from "../providers/kenari/plan.ts";
+import type { AccountCredential } from "./types.ts";
 
 /**
  * Provider-local subscription priority. Unknown, free, and PAYG accounts share

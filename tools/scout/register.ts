@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { loadFileIndexer } from "./engine.js";
-import { registerSearchInterceptor } from "./interceptor.js";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import { loadFileIndexer } from "./engine.ts";
+import { registerSearchInterceptor } from "./interceptor.ts";
 
 /** Register Scout maintenance slash commands (`/scout-rescan`, `/scout-health`). */
 export function registerScoutCommands(pi: ExtensionAPI): void {

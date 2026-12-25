@@ -1,6 +1,6 @@
 import { getMarkdownTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Text } from "@earendil-works/pi-tui";
-import { GIT_COMMAND_FINISHED } from "./events.js";
+import { GIT_COMMAND_FINISHED } from "./events.ts";
 
 /**
  * Registers both /git and /commit commands.
@@ -31,7 +31,7 @@ export function registerGitCommands(pi: ExtensionAPI): void {
       }
       isGitBusy = true;
       try {
-        const { handleCommitCommand } = await import("./runner.js");
+        const { handleCommitCommand } = await import("./runner.ts");
         await handleCommitCommand(args, ctx);
       } finally {
         isGitBusy = false;
@@ -58,28 +58,28 @@ export function registerGitCommands(pi: ExtensionAPI): void {
       try {
         switch (sub) {
           case "init": {
-            const { handleInitCommand } = await import("./routine-runner.js");
+            const { handleInitCommand } = await import("./routine-runner.ts");
             await handleInitCommand(ctx, subArgs);
             break;
           }
           case "commit": {
-            const { handleCommitCommand } = await import("./runner.js");
+            const { handleCommitCommand } = await import("./runner.ts");
             await handleCommitCommand(subArgs, ctx);
             break;
           }
           case "pr": {
             const review = /^review(?:\s+([\s\S]*))?$/i.exec(subArgs);
             if (review) {
-              const { handlePrReviewCommand } = await import("./pr-review-runner.js");
+              const { handlePrReviewCommand } = await import("./pr-review-runner.ts");
               await handlePrReviewCommand(review[1]?.trim() ?? "", ctx, pi);
             } else {
-              const { handlePrCommand } = await import("./pr-runner.js");
+              const { handlePrCommand } = await import("./pr-runner.ts");
               await handlePrCommand(subArgs, ctx, pi);
             }
             break;
           }
           case "resolve": {
-            const { handleResolveCommand } = await import("./resolve-runner.js");
+            const { handleResolveCommand } = await import("./resolve-runner.ts");
             await handleResolveCommand(subArgs, ctx);
             break;
           }
@@ -88,18 +88,18 @@ export function registerGitCommands(pi: ExtensionAPI): void {
               ctx.ui.notify("Usage: /git branches", "warning");
               break;
             }
-            const { handleBranchesMenu } = await import("./branch-menu.js");
+            const { handleBranchesMenu } = await import("./branch-menu.ts");
             await handleBranchesMenu(ctx, pi);
             break;
           }
           case "branch":
           case "switch": {
-            const { handleBranchCommand } = await import("./branch-runner.js");
+            const { handleBranchCommand } = await import("./branch-runner.ts");
             await handleBranchCommand(subArgs, ctx);
             break;
           }
           case "worktree": {
-            const { handleWorktreeCommand } = await import("./branch-runner.js");
+            const { handleWorktreeCommand } = await import("./branch-runner.ts");
             await handleWorktreeCommand(subArgs, ctx);
             break;
           }
@@ -110,53 +110,53 @@ export function registerGitCommands(pi: ExtensionAPI): void {
               if (rest.length) {
                 ctx.ui.notify("Run /git release npm and choose a version bump or Stage current version.", "warning");
               } else {
-                const { handleNpmReleaseCommand } = await import("./npm-release-runner.js");
+                const { handleNpmReleaseCommand } = await import("./npm-release-runner.ts");
                 await handleNpmReleaseCommand(ctx);
               }
               break;
             }
             if (sub === "release" && (action === "ship" || action === "push" || action === "status")) {
-              const { handleReleaseWorkflow } = await import("./release-workflow.js");
+              const { handleReleaseWorkflow } = await import("./release-workflow.ts");
               await handleReleaseWorkflow(action, rest.join(" "), ctx, pi.exec.bind(pi));
               break;
             }
-            const { handleReleaseCommand } = await import("./release-runner.js");
+            const { handleReleaseCommand } = await import("./release-runner.ts");
             await handleReleaseCommand(subArgs, ctx);
             break;
           }
           case "summary": {
-            const { handleSummaryCommand } = await import("./summary-runner.js");
+            const { handleSummaryCommand } = await import("./summary-runner.ts");
             const instruction = await handleSummaryCommand(ctx, pi, subArgs);
             if (instruction) {
               // Same dispatch as /git commit <instruction>, without re-entering the busy guard.
-              const { handleCommitCommand } = await import("./runner.js");
+              const { handleCommitCommand } = await import("./runner.ts");
               await handleCommitCommand(instruction, ctx);
             }
             break;
           }
           case "sync": {
-            const { handleSyncCommand } = await import("./routine-runner.js");
+            const { handleSyncCommand } = await import("./routine-runner.ts");
             await handleSyncCommand(ctx);
             break;
           }
           case "undo": {
-            const { handleUndoCommand } = await import("./routine-runner.js");
+            const { handleUndoCommand } = await import("./routine-runner.ts");
             await handleUndoCommand(ctx);
             break;
           }
           case "unstage": {
-            const { handleUnstageCommand } = await import("./routine-runner.js");
+            const { handleUnstageCommand } = await import("./routine-runner.ts");
             await handleUnstageCommand(ctx, subArgs);
             break;
           }
           case "discard": {
-            const { handleDiscardCommand } = await import("./routine-runner.js");
+            const { handleDiscardCommand } = await import("./routine-runner.ts");
             await handleDiscardCommand(ctx, subArgs);
             break;
           }
           case "status":
           case "": {
-            const { handleStatusCommand } = await import("./routine-runner.js");
+            const { handleStatusCommand } = await import("./routine-runner.ts");
             await handleStatusCommand(ctx, pi);
             break;
           }

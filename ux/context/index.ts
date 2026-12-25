@@ -1,7 +1,7 @@
-export { registerContextCommand } from "./register.js";
-export { analyzeContext } from "./analyzer.js";
-export { handleContextCommand } from "./command.js";
-export { ContextViewerComponent } from "./component.js";
+export { registerContextCommand } from "./register.ts";
+export { analyzeContext } from "./analyzer.ts";
+export { handleContextCommand } from "./command.ts";
+export { ContextViewerComponent } from "./component.ts";
 export {
   buildContextLines,
   formatContextSummary,
@@ -16,7 +16,7 @@ export {
   CELL_FILLED_MESSAGES,
   CELL_FREE,
   CELL_BUFFER,
-} from "./format.js";
+} from "./format.ts";
 export type {
   CategoryBreakdown,
   CompactionInfo,
@@ -26,4 +26,4 @@ export type {
   LastTurnMetrics,
   GridCategory,
   CellSpec,
-} from "./types.js";
+} from "./types.ts";

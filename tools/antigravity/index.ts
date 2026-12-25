@@ -12,18 +12,18 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { PlanModeManager } from "../../ux/plan/manager.js";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
+import { PlanModeManager } from "../../ux/plan/manager.ts";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
 import {
   ANTIGRAVITY_TOOL_PERMISSIONS,
   parseAntigravityToolPermission,
   type AntigravityToolPermission,
-} from "../../ux/settings/types.js";
+} from "../../ux/settings/types.ts";
 import {
   clearAntigravityUsageState,
   refreshAntigravityUsageNow,
-} from "../../ux/usage/antigravity.js";
-import { EXTERNAL_AUTH_CHANGED } from "../../ux/usage/external-stats.js";
+} from "../../ux/usage/antigravity.ts";
+import { EXTERNAL_AUTH_CHANGED } from "../../ux/usage/external-stats.ts";
 import {
   registerModelCatalog,
   loadCachedModels,
@@ -32,14 +32,14 @@ import {
   catalogsEqual,
   isGatewayChildProcess,
   AGY_PROVIDER_ID,
-} from "./catalog.js";
-import { detectAgy } from "./detect.js";
+} from "./catalog.ts";
+import { detectAgy } from "./detect.ts";
 import {
   showAntigravityDialog,
   type AntigravityDialogAction,
   type AntigravityDialogNotice,
-} from "./dialog.js";
-import { registerPipeRenderer } from "./entry-renderer.js";
+} from "./dialog.ts";
+import { registerPipeRenderer } from "./entry-renderer.ts";
 import {
   canUseCustomTui,
   installAgyCli,
@@ -49,16 +49,16 @@ import {
   setupAgyCli,
   updateAgyCli,
   type TuiFlowSession,
-} from "./lifecycle.js";
-import { confirmAgyPrompt } from "./lifecycle-ui.js";
-import { createAgyLoginHook } from "./login-hook.js";
+} from "./lifecycle.ts";
+import { confirmAgyPrompt } from "./lifecycle-ui.ts";
+import { createAgyLoginHook } from "./login-hook.ts";
 import {
   getAgyPluginStatus,
   installAgyPlugin,
   syncGlobalAgyPlugin,
   uninstallAgyPlugin,
   type AgyPluginFeatures,
-} from "./plugin-sync.js";
+} from "./plugin-sync.ts";
 import {
   attachSession,
   closePipeProcess,
@@ -74,7 +74,7 @@ import {
   syncPipeProfileChange,
   syncPipeSession,
   type SyncPipeSessionResult,
-} from "./pipe.js";
+} from "./pipe.ts";
 import {
   createAgyProfile,
   DEFAULT_AGY_PROFILE_NAME,
@@ -85,7 +85,7 @@ import {
   normalizeAgyProfileName,
   setActiveAgyProfile,
   type AgyProfileInfo,
-} from "./profiles.js";
+} from "./profiles.ts";
 import {
   activeBinding,
   ensurePiSessionPersisted,
@@ -94,9 +94,9 @@ import {
   listAgySessions,
   looksLikeSessionId,
   type AgySessionSummary,
-} from "./session-bindings.js";
-import type { AgyModelEntry } from "./catalog.js";
-import type { AgyDetection } from "./types.js";
+} from "./session-bindings.ts";
+import type { AgyModelEntry } from "./catalog.ts";
+import type { AgyDetection } from "./types.ts";
 
 const LOGIN_USAGE_WAIT_MS = 5_000;
 

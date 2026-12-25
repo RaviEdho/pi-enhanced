@@ -1,4 +1,4 @@
-import type { FindSizeFilter, GitFileStatus, GlobConstraint, SearchQueryConstraints } from "./types.js";
+import type { FindSizeFilter, GitFileStatus, GlobConstraint, SearchQueryConstraints } from "./types.ts";
 
 /**
  * Parses user query into search constraints and core text pattern.

@@ -1,20 +1,20 @@
 import type { ApiKeyAuth, ApiKeyCredential, Provider, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { OpenAICompletionsOptions } from "@earendil-works/pi-ai/api/openai-completions";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { AccountStore } from "../../accounts/store.js";
-import { maskedKeyIdentity } from "../../ux/usage/identity.js";
-import { lazyStream } from "../lazy-stream.js";
-import { isProviderNetworkEnabled } from "../network.js";
-import { BASE_URL, PROVIDER_ID, PROVIDER_NAME } from "./constants.js";
-import { sailAccountId } from "./credentials.js";
-import { SailHttpError } from "./http.js";
+import { AccountStore } from "../../accounts/store.ts";
+import { maskedKeyIdentity } from "../../ux/usage/identity.ts";
+import { lazyStream } from "../lazy-stream.ts";
+import { isProviderNetworkEnabled } from "../network.ts";
+import { BASE_URL, PROVIDER_ID, PROVIDER_NAME } from "./constants.ts";
+import { sailAccountId } from "./credentials.ts";
+import { SailHttpError } from "./http.ts";
 import {
   buildSailModels,
   discoverSailModels,
   loadSailCatalog,
   removeSailCatalog,
   saveSailCatalog,
-} from "./models.js";
+} from "./models.ts";
 
 /** API-key provider for Sail Research inference (ASAP, Balanced, and Flex service tiers). */
 export function registerSailProvider(pi: ExtensionAPI): void {
@@ -97,14 +97,14 @@ export function registerSailProvider(pi: ExtensionAPI): void {
     simple: boolean,
   ) => lazyStream(model, options as SimpleStreamOptions | undefined, async () => {
     const [{ executeWithMultiAccountFailover }, { streamSail, canFailoverSail }] = await Promise.all([
-      import("../../accounts/wrapper.js"),
-      import("./stream.js"),
+      import("../../accounts/wrapper.ts"),
+      import("./stream.ts"),
     ]);
     const key = options?.apiKey?.trim();
     store.reloadIfModified(false, 0);
     const preferred = key ? store.list(PROVIDER_ID).find(account => account.apiKey === key) : undefined;
     if (preferred && options?.sessionId) {
-      const { AccountBalancer } = await import("../../accounts/balancer.js");
+      const { AccountBalancer } = await import("../../accounts/balancer.ts");
       AccountBalancer.getInstance().recordSessionBinding(options.sessionId, PROVIDER_ID, preferred.id);
     }
     if (key && !preferred) {

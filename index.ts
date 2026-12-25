@@ -1,16 +1,15 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { installLogoutHook } from "./accounts/logout.js";
-import { removeRetiredHyperData, removeRetiredInferHubData } from "./accounts/retired.js";
-import { registerProviders } from "./providers/index.js";
-import { registerTools } from "./tools/register.js";
-import { registerUX } from "./ux/register.js";
-import { registerDiscordGateway } from "./gateway/register.js";
-import { registerWhatsAppGateway } from "./gateway/whatsapp/register.js";
+import { installLogoutHook } from "./accounts/logout.ts";
+import { removeRetiredData } from "./accounts/retired.ts";
+import { registerProviders } from "./providers/index.ts";
+import { registerTools } from "./tools/register.ts";
+import { registerUX } from "./ux/register.ts";
+import { registerDiscordGateway } from "./gateway/register.ts";
+import { registerWhatsAppGateway } from "./gateway/whatsapp/register.ts";
 
 export default async function (pi: ExtensionAPI) {
   // Purge retired provider credentials before any account store is initialized.
-  await removeRetiredHyperData();
-  await removeRetiredInferHubData();
+  await removeRetiredData();
 
   // Register custom inference providers & dynamic model catalogs.
   await registerProviders(pi);

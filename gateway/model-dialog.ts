@@ -1,7 +1,7 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { SelectItem } from "@earendil-works/pi-tui";
-import { ModelPickerComponent } from "../ux/model-picker.js";
-import { currentChoiceLabel } from "./select-dialog.js";
+import { ModelPickerComponent } from "../ux/model-picker.ts";
+import { currentChoiceLabel } from "./select-dialog.ts";
 
 export async function selectDiscordModel(
   ctx: ExtensionCommandContext,

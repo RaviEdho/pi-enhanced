@@ -1,12 +1,12 @@
 import { existsSync } from "node:fs";
-import { executeCompoundSearch, parseCompoundSearch } from "./compound.js";
-import { formatScoutCliOutput } from "./daemon.js";
+import { executeCompoundSearch, parseCompoundSearch } from "./compound.ts";
+import { formatScoutCliOutput } from "./daemon.ts";
 import { spawnScoutDaemon } from "./daemon-client.mjs";
-import { disposeScoutIndex, executeParsedSearch } from "./engine.js";
-import { resolveTargetPath } from "./external.js";
-import { FrecencyTracker } from "./frecency.js";
-import { parseSearchCommand, type ParsedSearchCommand } from "./search-command.js";
-import { executeShellCommand } from "./shell-exec.js";
+import { disposeScoutIndex, executeParsedSearch } from "./engine.ts";
+import { resolveTargetPath } from "./external.ts";
+import { FrecencyTracker } from "./frecency.ts";
+import { parseSearchCommand, type ParsedSearchCommand } from "./search-command.ts";
+import { executeShellCommand } from "./shell-exec.ts";
 
 export { executeShellCommand };
 

@@ -26,16 +26,16 @@ import {
   AGY_PROVIDER_NAME,
   isGatewayChildProcess,
   type AgyModelEntry,
-} from "./catalog.js";
+} from "./catalog.ts";
 import {
   checkAgyAuthStatus,
   detectAgy,
   isAgyInstalled,
   resolveAgyCommand,
-} from "./detect.js";
-import { loginAgyCli, logoutAgyCli, setupAgyCli } from "./lifecycle.js";
-import { isPipeRunning } from "./pipe.js";
-import { getActiveAgyProfile } from "./profiles.js";
+} from "./detect.ts";
+import { loginAgyCli, logoutAgyCli, setupAgyCli } from "./lifecycle.ts";
+import { isPipeRunning } from "./pipe.ts";
+import { getActiveAgyProfile } from "./profiles.ts";
 
 const AUTH_PROBE_TTL_MS = 5_000;
 

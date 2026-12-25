@@ -1,8 +1,8 @@
-import { ALLOWANCE_TTL_MS, ALLOWANCE_URL, PROVIDER_ID, PROVIDER_NAME, REQUEST_TIMEOUT_MS, USAGE_URL } from "../../providers/tokenharbor/constants.js";
-import { tokenHarborCredentialHash } from "../../providers/tokenharbor/credentials.js";
-import { isProviderNetworkEnabled } from "../../providers/network.js";
-import type { ProviderUsageReport, QuotaBucket } from "./types.js";
-import { QUOTA_WINDOW } from "./windows.js";
+import { ALLOWANCE_TTL_MS, ALLOWANCE_URL, PROVIDER_ID, PROVIDER_NAME, REQUEST_TIMEOUT_MS, USAGE_URL } from "../../providers/tokenharbor/constants.ts";
+import { tokenHarborCredentialHash } from "../../providers/tokenharbor/credentials.ts";
+import { isProviderNetworkEnabled } from "../../providers/network.ts";
+import type { ProviderUsageReport, QuotaBucket } from "./types.ts";
+import { QUOTA_WINDOW } from "./windows.ts";
 
 interface Allowance {
   planName?: string;

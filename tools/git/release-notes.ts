@@ -1,6 +1,6 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { selectGitPicker } from "./review-dialog.js";
-import { RELEASE_AGENT_SYSTEM_PROMPT } from "./smart-prompts.js";
+import { selectGitPicker } from "./review-dialog.ts";
+import { RELEASE_AGENT_SYSTEM_PROMPT } from "./smart-prompts.ts";
 
 export type ReleaseNotesContext = Pick<ExtensionCommandContext, "model" | "modelRegistry" | "signal" | "ui">;
 

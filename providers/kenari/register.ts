@@ -1,12 +1,12 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ApiKeyAuth, ApiKeyCredential, Credential, OAuthAuth, Provider, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { AccountStore } from "../../accounts/store.js";
-import { lazyStream } from "../lazy-stream.js";
-import { isProviderNetworkEnabled } from "../network.js";
-import { KENARI_API_BASE_URL, PROVIDER_ID, PROVIDER_NAME } from "./constants.js";
-import { DEFAULT_KENARI_MODELS, fetchKenariModels, loadCachedModels } from "./models.js";
-import { getKenariApiKey, resolveKenariApiKey } from "./credentials.js";
-import { fetchKenariBillingInfo, fetchKenariPlans, filterKenariModelsForBilling, getCachedKenariBilling, getKenariPlanType, loadCachedPlans } from "./plan.js";
+import { AccountStore } from "../../accounts/store.ts";
+import { lazyStream } from "../lazy-stream.ts";
+import { isProviderNetworkEnabled } from "../network.ts";
+import { KENARI_API_BASE_URL, PROVIDER_ID, PROVIDER_NAME } from "./constants.ts";
+import { DEFAULT_KENARI_MODELS, fetchKenariModels, loadCachedModels } from "./models.ts";
+import { getKenariApiKey, resolveKenariApiKey } from "./credentials.ts";
+import { fetchKenariBillingInfo, fetchKenariPlans, filterKenariModelsForBilling, getCachedKenariBilling, getKenariPlanType, loadCachedPlans } from "./plan.ts";
 
 /** Register cached Kenari discovery; defer live requests and streaming code. */
 export async function registerKenariProvider(pi: ExtensionAPI): Promise<void> {
@@ -42,7 +42,7 @@ export async function registerKenariProvider(pi: ExtensionAPI): Promise<void> {
     async login(interaction) {
       const input = await interaction.prompt({ type: "secret", message: "Enter your Kenari API key:", placeholder: "kn-...", signal: interaction.signal });
       const key = input.trim();
-      const { validateAndStoreKenariApiKey } = await import("./oauth.js");
+      const { validateAndStoreKenariApiKey } = await import("./oauth.ts");
       await validateAndStoreKenariApiKey(key, interaction.signal, (message) => interaction.notify({ type: "progress", message }));
       return { type: "api_key", key };
     },
@@ -58,7 +58,7 @@ export async function registerKenariProvider(pi: ExtensionAPI): Promise<void> {
   const oauthAuth: OAuthAuth = {
     name: PROVIDER_NAME,
     async login(interaction) {
-      const { loginKenari } = await import("./oauth.js");
+      const { loginKenari } = await import("./oauth.ts");
       const credentials = await loginKenari({
         onAuth: (info) => interaction.notify({ type: "auth_url", ...info }),
         onDeviceCode: (info) => interaction.notify({ type: "device_code", ...info }),
@@ -70,7 +70,7 @@ export async function registerKenariProvider(pi: ExtensionAPI): Promise<void> {
       return { ...credentials, type: "oauth" };
     },
     async refresh(credential) {
-      const { refreshKenariToken } = await import("./oauth.js");
+      const { refreshKenariToken } = await import("./oauth.ts");
       return { ...await refreshKenariToken(credential), type: "oauth" };
     },
     async toAuth(credential) {
@@ -80,7 +80,7 @@ export async function registerKenariProvider(pi: ExtensionAPI): Promise<void> {
   const streamWithFailover: Provider<"openai-completions">["streamSimple"] = (model, transcript, options) =>
     lazyStream(model, options, async () => {
       const [{ executeWithMultiAccountFailover }, { streamKenari }] = await Promise.all([
-        import("../../accounts/wrapper.js"), import("./stream.js"),
+        import("../../accounts/wrapper.ts"), import("./stream.ts"),
       ]);
       return () => executeWithMultiAccountFailover(PROVIDER_ID, model, transcript, options,
         (m, ctx, opts, resolvedAuth) => streamKenari(m, ctx, opts, resolvedAuth));

@@ -13,14 +13,14 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import type { AskUserResultDetails } from "../feedback/types.js";
-import type { AntigravityToolPermission } from "../../ux/settings/types.js";
-import { AcpClient, AcpError, type AcpSpawnOptions } from "./acp-client.js";
-import { clampAgyContextUsage } from "./catalog.js";
-import { resolveAcpLaunchConfig, resolveAgyCommand } from "./detect.js";
-import { summarizeElicitationResponse } from "./elicitation.js";
-import { normalizeToolOutput } from "./normalize.js";
-import { parseSteps } from "./steps-widget.js";
+import type { AskUserResultDetails } from "../feedback/types.ts";
+import type { AntigravityToolPermission } from "../../ux/settings/types.ts";
+import { AcpClient, AcpError, type AcpSpawnOptions } from "./acp-client.ts";
+import { clampAgyContextUsage } from "./catalog.ts";
+import { resolveAcpLaunchConfig, resolveAgyCommand } from "./detect.ts";
+import { summarizeElicitationResponse } from "./elicitation.ts";
+import { normalizeToolOutput } from "./normalize.ts";
+import { parseSteps } from "./steps-widget.ts";
 import type {
   AgyExecutionMode,
   AntigravityProgress,
@@ -36,7 +36,7 @@ import type {
   SessionContent,
   SessionNewResult,
   SessionUpdate,
-} from "./types.js";
+} from "./types.ts";
 
 export interface ConversationConfig {
   model?: string;

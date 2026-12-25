@@ -13,13 +13,13 @@ import {
   extractCooldownMs,
   isAccountEligibleForModel,
   isRateLimitError,
-} from "./balancer.js";
-import { QuotaManager } from "./quota.js";
-import { AccountStore } from "./store.js";
-import type { ResolvedAccountAuth } from "./types.js";
-import { EnhancedSettingsStore } from "../ux/settings/store.js";
-import { OPENCODE_GO_ID } from "../providers/opencode-go/credentials.js";
-import { usageAccountIdentity } from "../ux/usage/identity.js";
+} from "./balancer.ts";
+import { QuotaManager } from "./quota.ts";
+import { AccountStore } from "./store.ts";
+import type { ResolvedAccountAuth } from "./types.ts";
+import { EnhancedSettingsStore } from "../ux/settings/store.ts";
+import { OPENCODE_GO_ID } from "../providers/opencode-go/credentials.ts";
+import { usageAccountIdentity } from "../ux/usage/identity.ts";
 
 export type StreamSimpleExecutor = (
   model: Model<Api>,

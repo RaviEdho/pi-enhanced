@@ -1,12 +1,12 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerCodexFilter } from "./codex/index.js";
-import { registerCommandCodeProvider } from "./commandcode/register.js";
-import { registerKenariProvider } from "./kenari/register.js";
-import { registerTokenHarborProvider } from "./tokenharbor/register.js";
-import { registerOpenKodoProvider } from "./openkodo/register.js";
-import { registerSailProvider } from "./sail/register.js";
-import { registerOllamaProvider } from "./ollama/index.js";
-import { registerOpenCodeGoProvider } from "./opencode-go/register.js";
+import { registerCodexFilter } from "./codex/index.ts";
+import { registerCommandCodeProvider } from "./commandcode/register.ts";
+import { registerKenariProvider } from "./kenari/register.ts";
+import { registerTokenHarborProvider } from "./tokenharbor/register.ts";
+import { registerOpenKodoProvider } from "./openkodo/register.ts";
+import { registerSailProvider } from "./sail/register.ts";
+import { registerOllamaProvider } from "./ollama/index.ts";
+import { registerOpenCodeGoProvider } from "./opencode-go/register.ts";
 
 /**
  * Registers all custom inference providers and dynamic plan filters:

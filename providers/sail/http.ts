@@ -1,4 +1,4 @@
-import { MODELS_URL, REQUEST_TIMEOUT_MS } from "./constants.js";
+import { MODELS_URL, REQUEST_TIMEOUT_MS } from "./constants.ts";
 
 export type RecordValue = Record<string, unknown>;
 

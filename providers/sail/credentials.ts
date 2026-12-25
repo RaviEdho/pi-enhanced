@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { PROVIDER_ID } from "./constants.js";
+import { PROVIDER_ID } from "./constants.ts";
 
 /** Non-reversible credential fingerprint for local cache filenames and account IDs. */
 export function sailCredentialHash(apiKey: string): string {

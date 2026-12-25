@@ -9,7 +9,7 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Container, TruncatedText, type TUI } from "@earendil-works/pi-tui";
-import type { AntigravityStep, AntigravityStepStatus } from "./types.js";
+import type { AntigravityStep, AntigravityStepStatus } from "./types.ts";
 
 type Theme = ExtensionContext["ui"]["theme"];
 

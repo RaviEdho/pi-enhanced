@@ -1,4 +1,4 @@
-export { registerUsageCommand } from "./register.js";
-export { registerUsageFooter } from "./footer.js";
-export type { CollectUsageOptions, CollectUsageResult, UsageViewerOptions } from "./command.js";
-export { collectUsageReports, UsageViewerComponent } from "./command.js";
+export { registerUsageCommand } from "./register.ts";
+export { registerUsageFooter } from "./footer.ts";
+export type { CollectUsageOptions, CollectUsageResult, UsageViewerOptions } from "./command.ts";
+export { collectUsageReports, UsageViewerComponent } from "./command.ts";

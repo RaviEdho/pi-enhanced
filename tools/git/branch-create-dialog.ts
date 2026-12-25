@@ -1,8 +1,8 @@
 import { getSettingsListTheme, keyHint, rawKeyHint, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Input, Loader, matchesKey, visibleWidth, type Component, type Focusable, type TuiMouseEvent } from "@earendil-works/pi-tui";
-import { DialogFrame, renderDialogActions } from "../../ux/dialog.js";
-import { branchNameProblem } from "./branch-runner.js";
-import { selectGitMenu, type GitMenuAction } from "./review-dialog.js";
+import { DialogFrame, renderDialogActions } from "../../ux/dialog.ts";
+import { branchNameProblem } from "./branch-runner.ts";
+import { selectGitMenu, type GitMenuAction } from "./review-dialog.ts";
 
 const SUGGEST = "Suggest branch names";
 const PLACEHOLDER = "Type a custom branch name…";

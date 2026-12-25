@@ -10,9 +10,9 @@ import {
   DOCS_PRICING_URL,
   MODELS_URL,
   PROVIDER_ID,
-} from "./constants.js";
-import { sailCredentialHash } from "./credentials.js";
-import { fetchSailText, probeSailKey, record } from "./http.js";
+} from "./constants.ts";
+import { sailCredentialHash } from "./credentials.ts";
+import { fetchSailText, probeSailKey, record } from "./http.ts";
 
 export type SailServiceTier = "asap" | "balanced" | "flex";
 

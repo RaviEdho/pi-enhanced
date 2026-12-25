@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { PlanModeManager } from "../../ux/plan/manager.js";
-import { execGit } from "./git.js";
-import { startGitProgress } from "./progress.js";
-import type { ReleaseBump } from "./release-version-selector.js";
-import { selectGitReview } from "./review-dialog.js";
+import { PlanModeManager } from "../../ux/plan/manager.ts";
+import { execGit } from "./git.ts";
+import { startGitProgress } from "./progress.ts";
+import type { ReleaseBump } from "./release-version-selector.ts";
+import { selectGitReview } from "./review-dialog.ts";
 
 const execFileAsync = promisify(execFile);
 const FILES = ["package.json", "package-lock.json"];

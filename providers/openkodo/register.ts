@@ -1,14 +1,14 @@
 import type { Provider, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { OpenAICompletionsOptions } from "@earendil-works/pi-ai/api/openai-completions";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { AccountStore } from "../../accounts/store.js";
-import { maskedKeyIdentity } from "../../ux/usage/identity.js";
-import { lazyStream } from "../lazy-stream.js";
-import { isProviderNetworkEnabled } from "../network.js";
-import { BASE_URL, PROVIDER_ID, PROVIDER_NAME } from "./constants.js";
-import { openKodoAccountId } from "./credentials.js";
-import { OpenKodoHttpError, probeOpenKodoKey } from "./http.js";
-import { buildOpenKodoModels, discoverOpenKodoModels, loadOpenKodoCatalog, removeOpenKodoCatalog, saveOpenKodoCatalog } from "./models.js";
+import { AccountStore } from "../../accounts/store.ts";
+import { maskedKeyIdentity } from "../../ux/usage/identity.ts";
+import { lazyStream } from "../lazy-stream.ts";
+import { isProviderNetworkEnabled } from "../network.ts";
+import { BASE_URL, PROVIDER_ID, PROVIDER_NAME } from "./constants.ts";
+import { openKodoAccountId } from "./credentials.ts";
+import { OpenKodoHttpError, probeOpenKodoKey } from "./http.ts";
+import { buildOpenKodoModels, discoverOpenKodoModels, loadOpenKodoCatalog, removeOpenKodoCatalog, saveOpenKodoCatalog } from "./models.ts";
 
 /** Failover on 429 and 402 only; auth, plan-exclusion (403), and billing policy errors never rotate. */
 export function canFailoverOpenKodo(error: unknown): boolean {
@@ -77,12 +77,12 @@ export function registerOpenKodoProvider(pi: ExtensionAPI): void {
     transcript: Parameters<Provider<"openai-completions">["streamSimple"]>[1],
     options: SimpleStreamOptions | OpenAICompletionsOptions | undefined, simple: boolean) => lazyStream(model, options as SimpleStreamOptions | undefined, async () => {
     const [{ executeWithMultiAccountFailover }, { streamOpenKodo }] = await Promise.all([
-      import("../../accounts/wrapper.js"), import("./stream.js"),
+      import("../../accounts/wrapper.ts"), import("./stream.ts"),
     ]);
     const account = options?.apiKey?.trim()
       ? store.list(PROVIDER_ID).find(account => account.apiKey === options.apiKey?.trim()) : undefined;
     if (account && options?.sessionId) {
-      const { AccountBalancer } = await import("../../accounts/balancer.js");
+      const { AccountBalancer } = await import("../../accounts/balancer.ts");
       AccountBalancer.getInstance().recordSessionBinding(options.sessionId, PROVIDER_ID, account.id);
     }
     return () => executeWithMultiAccountFailover(PROVIDER_ID,

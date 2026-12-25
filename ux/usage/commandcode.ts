@@ -6,15 +6,15 @@ import {
   PROVIDER_NAME,
   SUBSCRIPTIONS_URL,
   USAGE_SUMMARY_URL,
-} from "../../providers/commandcode/constants.js";
-import { COMMANDCODE_FREE_CREDIT_GUIDANCE, getPlanDisplayName, isCommandCodeFreePlan } from "../../providers/commandcode/plan.js";
-import { QUOTA_WINDOW, QUOTA_WINDOW_LABEL, QUOTA_WINDOW_SHORT_LABEL } from "./windows.js";
+} from "../../providers/commandcode/constants.ts";
+import { COMMANDCODE_FREE_CREDIT_GUIDANCE, getPlanDisplayName, isCommandCodeFreePlan } from "../../providers/commandcode/plan.ts";
+import { QUOTA_WINDOW, QUOTA_WINDOW_LABEL, QUOTA_WINDOW_SHORT_LABEL } from "./windows.ts";
 import type {
   CommandCodeCreditsResponse,
   CommandCodeSubscriptionsResponse,
   CommandCodeUsageSummaryResponse,
-} from "../../providers/commandcode/types.js";
-import type { ProviderUsageReport, QuotaBucket, QuotaGroup } from "./types.js";
+} from "../../providers/commandcode/types.ts";
+import type { ProviderUsageReport, QuotaBucket, QuotaGroup } from "./types.ts";
 
 /**
  * Normalizes a Command Code reset timestamp into an ISO 8601 string.

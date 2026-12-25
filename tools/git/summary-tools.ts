@@ -2,8 +2,8 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { DiffPageProperties, GitDiffPager, SUMMARY_DIFF_PAGE_CHARS, type DiffPageInput } from "./diff.js";
-import type { GitSummaryProposal } from "./types.js";
+import { DiffPageProperties, GitDiffPager, SUMMARY_DIFF_PAGE_CHARS, type DiffPageInput } from "./diff.ts";
+import type { GitSummaryProposal } from "./types.ts";
 
 /** Capture a structured result, keeping action instructions separate from display labels. */
 export function createSummaryProposalTool(onProposal: (proposal: GitSummaryProposal) => void): ToolDefinition<any, unknown> {

@@ -4,8 +4,8 @@
  * Free, zero-auth public fallback reader (https://r.jina.ai/).
  */
 
-import { FetchProvider } from "./base.js";
-import type { FetchParams, FetchResponse } from "./types.js";
+import { FetchProvider } from "./base.ts";
+import type { FetchParams, FetchResponse } from "./types.ts";
 
 const JINA_READER_BASE = "https://r.jina.ai/";
 

@@ -1,13 +1,13 @@
 import type { BeforeAgentStartEvent, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { EnhancedSettingsStore } from "../settings/store.js";
-import { buildNonhumanPrompt, buildRuntimeMechanicsGuidelines } from "./nonhuman.js";
+import { EnhancedSettingsStore } from "../settings/store.ts";
+import { buildNonhumanPrompt, buildRuntimeMechanicsGuidelines } from "./nonhuman.ts";
 
 export {
   buildNonhumanPrompt,
   buildRuntimeMechanicsGuidelines,
   type NonhumanPromptOptions,
   type NonhumanSurface,
-} from "./nonhuman.js";
+} from "./nonhuman.ts";
 
 /**
  * Registers always-on Scout/Compressor runtime tool guidelines and the

@@ -3,10 +3,10 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { resolveSessionToolState } from "../../ux/settings/session.js";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { registerSearchLoginProviders } from "./login.js";
-import { createWebFetchToolDefinition, createWebSearchToolDefinition } from "./tools.js";
+import { resolveSessionToolState } from "../../ux/settings/session.ts";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import { registerSearchLoginProviders } from "./login.ts";
+import { createWebFetchToolDefinition, createWebSearchToolDefinition } from "./tools.ts";
 
 const WEB_TOOL_NAMES = ["web_search", "web_fetch"];
 export const WEB_TOOL_SESSION_ENTRY = "web-tool-session-state";
@@ -123,8 +123,8 @@ export function registerWebSearch(pi: ExtensionAPI): void {
   });
 }
 
-export type * from "./types.js";
-export type * from "./fetch/types.js";
+export type * from "./types.ts";
+export type * from "./fetch/types.ts";
 export {
   createWebFetchToolDefinition,
   createWebSearchToolDefinition,

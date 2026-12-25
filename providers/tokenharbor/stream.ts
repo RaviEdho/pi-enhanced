@@ -5,10 +5,10 @@ import {
 } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import type { OpenAICompletionsOptions } from "@earendil-works/pi-ai/api/openai-completions";
-import type { ResolvedAccountAuth } from "../../accounts/types.js";
-import type { TokenHarborModel } from "./models.js";
-import { isTokenHarborModelAllowed, verifyTokenHarborRequest } from "./access.js";
-import { isTokenHarborEffortSupported, withTokenHarborReasoning } from "./reasoning.js";
+import type { ResolvedAccountAuth } from "../../accounts/types.ts";
+import type { TokenHarborModel } from "./models.ts";
+import { isTokenHarborModelAllowed, verifyTokenHarborRequest } from "./access.ts";
+import { isTokenHarborEffortSupported, withTokenHarborReasoning } from "./reasoning.ts";
 
 /** Never rotate credentials to bypass an intentional spending, access, or account-quota boundary. */
 export function canFailoverTokenHarbor(error: unknown): boolean {

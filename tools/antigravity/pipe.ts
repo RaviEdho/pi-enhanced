@@ -12,7 +12,7 @@
 
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
-import { openConversation, PIPE_IDLE_TIMEOUT_MS, type Conversation } from "./acp-session.js";
+import { openConversation, PIPE_IDLE_TIMEOUT_MS, type Conversation } from "./acp-session.ts";
 import {
   AGY_PROVIDER_ID,
   clampAgyContextUsage,
@@ -22,9 +22,9 @@ import {
   loadCachedModels,
   toAgentConfig,
   type AgyModelEntry,
-} from "./catalog.js";
-import { detectAgy, getConfiguredAgyToolPermission } from "./detect.js";
-import { PipeLoader } from "./loader.js";
+} from "./catalog.ts";
+import { detectAgy, getConfiguredAgyToolPermission } from "./detect.ts";
+import { PipeLoader } from "./loader.ts";
 import {
   clearExternalTurnStats,
   EXTERNAL_TURN_SETTLED,
@@ -34,11 +34,11 @@ import {
   registerExternalCompactor,
   setExternalProviderTier,
   updateExternalContext,
-} from "../../ux/usage/external-stats.js";
-import { clearToolComponents, confirmToolPermission, isLiveChecklistCall, isToolCallSettled, trackToolCall } from "./tool-components.js";
-import { clearStepsWidget, updateStepsWidget } from "./steps-widget.js";
-import { handleElicitationRequest } from "./elicitation.js";
-import { ensureTuiProbed, repaint, setUiContext } from "./live-ui.js";
+} from "../../ux/usage/external-stats.ts";
+import { clearToolComponents, confirmToolPermission, isLiveChecklistCall, isToolCallSettled, trackToolCall } from "./tool-components.ts";
+import { clearStepsWidget, updateStepsWidget } from "./steps-widget.ts";
+import { handleElicitationRequest } from "./elicitation.ts";
+import { ensureTuiProbed, repaint, setUiContext } from "./live-ui.ts";
 import {
   attachIdlePipeCompactHook,
   attachPipeEditorHooks,
@@ -52,18 +52,18 @@ import {
   parseCompactCommand,
   restorePipeQueuesToEditor,
   shiftPipeFollowUp,
-} from "./pipe-input.js";
-import { disposeInstalledSpinner, hideBorderSpinner, setBorderSpinnerMessage, showBorderSpinner } from "./border-spinner.js";
-import { flushThinking, setThinking, resetThinking } from "./thinking-block.js";
+} from "./pipe-input.ts";
+import { disposeInstalledSpinner, hideBorderSpinner, setBorderSpinnerMessage, showBorderSpinner } from "./border-spinner.ts";
+import { flushThinking, setThinking, resetThinking } from "./thinking-block.ts";
 import {
   clearStreamBlocks,
   finalizeStreamTurn,
   flushStreamSegment,
   markStreamTextRendered,
   updateStreamSegment,
-} from "./stream-block.js";
-import { formatTurnSummary, formatWorkingDuration } from "../../ux/timer/index.js";
-import { buildSummary } from "./entry-renderer.js";
+} from "./stream-block.ts";
+import { formatTurnSummary, formatWorkingDuration } from "../../ux/timer/index.ts";
+import { buildSummary } from "./entry-renderer.ts";
 import {
   activeBinding,
   clearBinding,
@@ -77,21 +77,21 @@ import {
   persistBinding,
   restorePipeSessionSelection,
   resumeBinding,
-} from "./session-bindings.js";
+} from "./session-bindings.ts";
 import {
   diffReplayedTurns,
   extractLocalSessionTurns,
   loadAgySession,
   type LoadedAgySession,
   type ReplayedTurn,
-} from "./session-sync.js";
-import { estimateTurnCost } from "./pricing.js";
-import { promptPlanApproval } from "../../ux/plan/gate.js";
-import { PlanModeManager } from "../../ux/plan/manager.js";
-import { MANUAL_CONTINUE_PROMPT } from "../../ux/continue/prompt.js";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import type { AntigravityToolPermission } from "../../ux/settings/types.js";
-import type { AgyDetection, AgyExecutionMode, AntigravityStep, PromptUsage, ToolCallRecord } from "./types.js";
+} from "./session-sync.ts";
+import { estimateTurnCost } from "./pricing.ts";
+import { promptPlanApproval } from "../../ux/plan/gate.ts";
+import { PlanModeManager } from "../../ux/plan/manager.ts";
+import { MANUAL_CONTINUE_PROMPT } from "../../ux/continue/prompt.ts";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import type { AntigravityToolPermission } from "../../ux/settings/types.ts";
+import type { AgyDetection, AgyExecutionMode, AntigravityStep, PromptUsage, ToolCallRecord } from "./types.ts";
 
 export const PIPE_ENTRY_TYPE = "antigravity-turn";
 export const PIPE_USER_ENTRY_TYPE = "antigravity-user";

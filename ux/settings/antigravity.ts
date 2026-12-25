@@ -1,6 +1,6 @@
-import { isAgyModelRef } from "../../tools/antigravity/catalog.js";
-import { AGY_USAGE_PROVIDER_ID } from "../usage/antigravity.js";
-import { MODEL_SETTING_SESSION_VALUE, type EnhancedSettingKey } from "./types.js";
+import { isAgyModelRef } from "../../tools/antigravity/catalog.ts";
+import { AGY_USAGE_PROVIDER_ID } from "../usage/antigravity.ts";
+import { MODEL_SETTING_SESSION_VALUE, type EnhancedSettingKey } from "./types.ts";
 
 export interface ExternalDisabledSetting {
   /** Short lowercase reason used in CLI list/get/set output. */

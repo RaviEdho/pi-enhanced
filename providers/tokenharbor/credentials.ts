@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { PROVIDER_ID } from "./constants.js";
+import { PROVIDER_ID } from "./constants.ts";
 
 /** Credential identifiers are not evidence that two keys belong to separate accounts. */
 export function tokenHarborCredentialHash(key: string): string {

@@ -7,27 +7,27 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { PlanModeManager } from "../../ux/plan/manager.js";
-import { buildNonhumanPrompt, buildRuntimeMechanicsGuidelines } from "../../ux/prompt/nonhuman.js";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { clampEffort, isAgyModel, isGatewayChildProcess, loadCachedModels } from "../antigravity/catalog.js";
-import { handleElicitationRequest } from "../antigravity/elicitation.js";
-import { runAntigravityTask } from "../antigravity/run.js";
-import { confirmToolPermission, isToolCallSettled } from "../antigravity/tool-components.js";
-import type { AntigravityEffort, ToolCallRecord } from "../antigravity/types.js";
-import { registerSearchInterceptor } from "../scout/interceptor.js";
-import { registerCompressorToolResult } from "../compressor/index.js";
+import { PlanModeManager } from "../../ux/plan/manager.ts";
+import { buildNonhumanPrompt, buildRuntimeMechanicsGuidelines } from "../../ux/prompt/nonhuman.ts";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import { clampEffort, isAgyModel, isGatewayChildProcess, loadCachedModels } from "../antigravity/catalog.ts";
+import { handleElicitationRequest } from "../antigravity/elicitation.ts";
+import { runAntigravityTask } from "../antigravity/run.ts";
+import { confirmToolPermission, isToolCallSettled } from "../antigravity/tool-components.ts";
+import type { AntigravityEffort, ToolCallRecord } from "../antigravity/types.ts";
+import { registerSearchInterceptor } from "../scout/interceptor.ts";
+import { registerCompressorToolResult } from "../compressor/index.ts";
 import {
   createWebFetchToolDefinition,
   createWebSearchToolDefinition,
-} from "../web/tools.js";
+} from "../web/tools.ts";
 import type {
   EscalationPayload,
   SubagentProgress,
   SubagentResult,
   SubagentRunOptions,
   SubagentTokenUsage,
-} from "./types.js";
+} from "./types.ts";
 
 const DEFAULT_SUBAGENT_SYSTEM_PROMPT = `You are a focused, autonomous subagent running in an isolated execution sandbox.
 Your role is to accomplish the delegated task directly, thoroughly, and concisely.

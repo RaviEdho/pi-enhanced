@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseQueryConstraints } from "./matcher.js";
-import type { FindSizeFilter, GlobConstraint, GrepOutputMode, LineFilterSpec, SearchQueryConstraints } from "./types.js";
+import { parseQueryConstraints } from "./matcher.ts";
+import type { FindSizeFilter, GlobConstraint, GrepOutputMode, LineFilterSpec, SearchQueryConstraints } from "./types.ts";
 
 const MAX_DIRECTORY_DEPTH = 15;
 

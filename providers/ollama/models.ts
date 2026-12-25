@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
-import { fetchOllamaPricing, findOllamaModelPricing, type OllamaPricingMap } from "./pricing.js";
+import { fetchOllamaPricing, findOllamaModelPricing, type OllamaPricingMap } from "./pricing.ts";
 
 export const OLLAMA_PROVIDER_ID = "ollama-cloud";
 export const OLLAMA_BASE_URL = "https://ollama.com/v1";

@@ -1,5 +1,5 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { selectGatewayOption } from "./select-dialog.js";
+import { selectGatewayOption } from "./select-dialog.ts";
 
 interface TimezoneChoice {
   id: string;

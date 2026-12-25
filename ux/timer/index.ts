@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { EnhancedSettingsStore } from "../settings/store.js";
+import { EnhancedSettingsStore } from "../settings/store.ts";
 
 /**
  * Formats elapsed seconds into concise duration string:

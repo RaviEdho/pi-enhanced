@@ -23,14 +23,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TUI } from "@earendil-works/pi-tui";
 import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
-import { isGatewayChildProcess } from "./catalog.js";
+import { isGatewayChildProcess } from "./catalog.ts";
 import {
   checkAgyAuthStatus,
   detectAgy,
   getDefaultAgyInstallPath,
   isAgyOnPath,
   resolveAgyCommand,
-} from "./detect.js";
+} from "./detect.ts";
 import {
   AgyFlowHost,
   AgyLoginDialog,
@@ -45,10 +45,10 @@ import {
   type AgyConfirmContent,
   type AgyFlowView,
   type AgyProgressDialogOptions,
-} from "./lifecycle-ui.js";
-import { closePipeProcess } from "./pipe.js";
-import { getActiveAgyProfileName, getAgyCliEnv, updateAgyProfileEmail } from "./profiles.js";
-import type { AgyAuthStatus, AgyDetection } from "./types.js";
+} from "./lifecycle-ui.ts";
+import { closePipeProcess } from "./pipe.ts";
+import { getActiveAgyProfileName, getAgyCliEnv, updateAgyProfileEmail } from "./profiles.ts";
+import type { AgyAuthStatus, AgyDetection } from "./types.ts";
 
 export const AGY_TERMS_URL = "https://antigravity.google/terms/";
 export const AGY_INSTALL_SH_URL = "https://antigravity.google/cli/install.sh";

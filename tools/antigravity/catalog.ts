@@ -14,10 +14,10 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { AcpError, AcpClient } from "./acp-client.js";
-import { resolveAcpLaunchConfig } from "./detect.js";
-import { getAgyModelsCachePath } from "./profiles.js";
-import type { SessionNewResult } from "./types.js";
+import { AcpError, AcpClient } from "./acp-client.ts";
+import { resolveAcpLaunchConfig } from "./detect.ts";
+import { getAgyModelsCachePath } from "./profiles.ts";
+import type { SessionNewResult } from "./types.ts";
 
 export const AGY_PROVIDER_ID = "google-antigravity";
 export const AGY_PROVIDER_NAME = "Google Antigravity";

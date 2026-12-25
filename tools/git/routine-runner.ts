@@ -1,17 +1,17 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { PlanModeManager } from "../../ux/plan/manager.js";
-import { readGitStatus, type GitStatus } from "../../ux/usage/git-status.js";
+import { PlanModeManager } from "../../ux/plan/manager.ts";
+import { readGitStatus, type GitStatus } from "../../ux/usage/git-status.ts";
 import {
   execGit,
   getCurrentBranch,
   isGitRepository,
   pushCommit,
-} from "./git.js";
-import { confirmGitReview, selectGitMenu } from "./review-dialog.js";
-import { gitStatusActions, readMenuContext } from "./status-menu.js";
-import { readTagPushWorkflow, type TagPushWorkflow } from "./tag-workflows.js";
+} from "./git.ts";
+import { confirmGitReview, selectGitMenu } from "./review-dialog.ts";
+import { gitStatusActions, readMenuContext } from "./status-menu.ts";
+import { readTagPushWorkflow, type TagPushWorkflow } from "./tag-workflows.ts";
 
 /** Unstage the entire repository without changing files, HEAD, or operation metadata. */
 export async function handleUnstageCommand(ctx: ExtensionCommandContext, args = ""): Promise<void> {
@@ -298,36 +298,36 @@ export async function handleStatusCommand(ctx: ExtensionCommandContext, pi: Exte
     const choice = await selectGitMenu(ctx, "Git Status", gitMenuRows(status, tagPush), actions);
 
     if (choice === "/git resolve") {
-      const { handleResolveCommand } = await import("./resolve-runner.js");
+      const { handleResolveCommand } = await import("./resolve-runner.ts");
       await handleResolveCommand("", ctx);
     } else if (choice === "/git summary staged" || choice === "/git summary unstaged") {
-      const { handleSummaryCommand } = await import("./summary-runner.js");
+      const { handleSummaryCommand } = await import("./summary-runner.ts");
       const instruction = await handleSummaryCommand(ctx, pi, choice === "/git summary staged" ? "staged" : "unstaged");
       if (instruction) {
-        const { handleCommitCommand } = await import("./runner.js");
+        const { handleCommitCommand } = await import("./runner.ts");
         await handleCommitCommand(instruction, ctx);
       }
     } else if (choice === "/git release ship") {
-      const { handleReleaseWorkflow } = await import("./release-workflow.js");
+      const { handleReleaseWorkflow } = await import("./release-workflow.ts");
       await handleReleaseWorkflow("ship", "", ctx, pi.exec.bind(pi));
     } else if (choice === "/git release npm") {
-      const { handleNpmReleaseCommand } = await import("./npm-release-runner.js");
+      const { handleNpmReleaseCommand } = await import("./npm-release-runner.ts");
       await handleNpmReleaseCommand(ctx);
     } else if (choice === "/git commit") {
-      const { handleCommitCommand } = await import("./runner.js");
+      const { handleCommitCommand } = await import("./runner.ts");
       await handleCommitCommand("", ctx);
     } else if (choice === "/git unstage") {
       await handleUnstageCommand(ctx);
     } else if (choice === "/git sync") {
       await handleSyncCommand(ctx);
     } else if (choice === "/git pr") {
-      const { handlePrCommand } = await import("./pr-runner.js");
+      const { handlePrCommand } = await import("./pr-runner.ts");
       await handlePrCommand("", ctx, pi);
     } else if (choice === "/git pr review") {
-      const { handlePrReviewCommand } = await import("./pr-review-runner.js");
+      const { handlePrReviewCommand } = await import("./pr-review-runner.ts");
       await handlePrReviewCommand("", ctx, pi);
     } else if (choice === "/git branches") {
-      const { handleBranchesMenu } = await import("./branch-menu.js");
+      const { handleBranchesMenu } = await import("./branch-menu.ts");
       await handleBranchesMenu(ctx, pi);
     } else if (choice === "/git undo") {
       await handleUndoCommand(ctx);

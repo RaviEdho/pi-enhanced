@@ -13,17 +13,17 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { AccountStore } from "../../accounts/store.js";
-import { lazyStream } from "../lazy-stream.js";
-import { isProviderNetworkEnabled } from "../network.js";
+import { AccountStore } from "../../accounts/store.ts";
+import { lazyStream } from "../lazy-stream.ts";
+import { isProviderNetworkEnabled } from "../network.ts";
 import {
   COMMANDCODE_PROVIDER_V1_URL,
   PROVIDER_ID as COMMANDCODE_PROVIDER_ID,
   PROVIDER_NAME as COMMANDCODE_PROVIDER_NAME,
-} from "./constants.js";
-import { DEFAULT_COMMANDCODE_MODELS, fetchCommandCodeModels, loadCachedModels } from "./models.js";
-import { getCommandCodeApiKey, resolveCommandCodeApiKey } from "./credentials.js";
-import { fetchBillingInfo, isModelAllowedForBilling } from "./plan.js";
+} from "./constants.ts";
+import { DEFAULT_COMMANDCODE_MODELS, fetchCommandCodeModels, loadCachedModels } from "./models.ts";
+import { getCommandCodeApiKey, resolveCommandCodeApiKey } from "./credentials.ts";
+import { fetchBillingInfo, isModelAllowedForBilling } from "./plan.ts";
 
 /** Register Command Code without startup requests or inference-only imports. */
 export async function registerCommandCodeProvider(pi: ExtensionAPI): Promise<void> {
@@ -56,7 +56,7 @@ export async function registerCommandCodeProvider(pi: ExtensionAPI): Promise<voi
       const input = await interaction.prompt({ type: "secret", message: "Enter your Command Code API key from https://commandcode.ai/studio/billing:", placeholder: "Paste Command Code API key..." });
       const key = input.trim();
       if (!key) throw new Error("No Command Code API key provided");
-      const { validateAndStoreCommandCodeApiKey } = await import("./oauth.js");
+      const { validateAndStoreCommandCodeApiKey } = await import("./oauth.ts");
       await validateAndStoreCommandCodeApiKey(key, (message) => interaction.notify({ type: "progress", message }));
       return { type: "api_key", key };
     },
@@ -72,7 +72,7 @@ export async function registerCommandCodeProvider(pi: ExtensionAPI): Promise<voi
   const oauthAuth: OAuthAuth = {
     name: COMMANDCODE_PROVIDER_NAME,
     async login(interaction) {
-      const { loginCommandCode } = await import("./oauth.js");
+      const { loginCommandCode } = await import("./oauth.ts");
       const credentials = await loginCommandCode({
         onAuth: (info) => interaction.notify({ type: "auth_url", ...info }),
         onDeviceCode: (info) => interaction.notify({ type: "device_code", ...info }),
@@ -85,7 +85,7 @@ export async function registerCommandCodeProvider(pi: ExtensionAPI): Promise<voi
       return { ...credentials, type: "oauth", access: getCommandCodeApiKey(credentials) } as OAuthCredential;
     },
     async refresh(credential, signal) {
-      const { refreshCommandCodeToken } = await import("./oauth.js");
+      const { refreshCommandCodeToken } = await import("./oauth.ts");
       return { ...await refreshCommandCodeToken(credential, signal), type: "oauth" } as OAuthCredential;
     },
     async toAuth(credential) {
@@ -95,7 +95,7 @@ export async function registerCommandCodeProvider(pi: ExtensionAPI): Promise<voi
   const streamWithFailover = (model: Model<Api>, transcript: TranscriptContext, options: SimpleStreamOptions | undefined) =>
     lazyStream(model, options, async () => {
       const [{ executeWithMultiAccountFailover }, { streamCommandCode }] = await Promise.all([
-        import("../../accounts/wrapper.js"), import("./stream.js"),
+        import("../../accounts/wrapper.ts"), import("./stream.ts"),
       ]);
       return () => executeWithMultiAccountFailover(COMMANDCODE_PROVIDER_ID, model, transcript, options,
         (m, ctx, opts, resolvedAuth) => streamCommandCode(m, ctx, opts, resolvedAuth));

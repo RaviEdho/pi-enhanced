@@ -1,5 +1,5 @@
-import { FrecencyTracker } from "./frecency.js";
-import type { FileCountItem, FindResultItem, GitFileStatus, SearchMatch } from "./types.js";
+import { FrecencyTracker } from "./frecency.ts";
+import type { FileCountItem, FindResultItem, GitFileStatus, SearchMatch } from "./types.ts";
 
 const MAX_OUTPUT_CHARS = 3500;
 const MAX_LINE_LENGTH = 160;

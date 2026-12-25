@@ -8,13 +8,13 @@ import {
   API_TIMEOUT_MS,
   KENARI_USER_AGENT,
   PLANS_URL,
-} from "./constants.js";
+} from "./constants.ts";
 import type {
   KenariAccountBilling,
   KenariBalanceResponse,
   KenariPlan,
   KenariQuotaResponse,
-} from "./types.js";
+} from "./types.ts";
 
 export const DEFAULT_KENARI_PLANS: KenariPlan[] = [
   {

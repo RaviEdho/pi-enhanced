@@ -9,10 +9,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { formatTurnSummary, type TurnSummary } from "../../ux/timer/index.js";
-import type { PipeTurnEntry } from "./pipe.js";
-import type { ToolCallRecord } from "./types.js";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import { formatTurnSummary, type TurnSummary } from "../../ux/timer/index.ts";
+import type { PipeTurnEntry } from "./pipe.ts";
+import type { ToolCallRecord } from "./types.ts";
 import {
   formatCallHeader,
   formatToolRecordResult,
@@ -22,15 +22,15 @@ import {
   renderToolEntry,
   styleLines,
   trackToolCall,
-} from "./tool-components.js";
+} from "./tool-components.ts";
 import {
   createThinkingComponent,
   hasRenderedThinkingTurn,
   isLiveThinkingSegment,
   markThinkingTurnRendered,
   renderThinkingEntry,
-} from "./thinking-block.js";
-import { isLiveStreamedTurn, isLiveStreamTextOnly, renderStreamEntry } from "./stream-block.js";
+} from "./thinking-block.ts";
+import { isLiveStreamedTurn, isLiveStreamTextOnly, renderStreamEntry } from "./stream-block.ts";
 
 type Theme = ExtensionContext["ui"]["theme"];
 

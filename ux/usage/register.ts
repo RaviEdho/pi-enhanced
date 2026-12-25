@@ -2,13 +2,13 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // Both public and Discord usage commands share the same first-use module load.
 let usageModulesPromise: Promise<[
-  typeof import("./command.js"),
-  typeof import("./format.js"),
+  typeof import("./command.ts"),
+  typeof import("./format.ts"),
 ]> | undefined;
 
 function loadUsageModules() {
   return usageModulesPromise ??= Promise.all([
-    import("./command.js"), import("./format.js"),
+    import("./command.ts"), import("./format.ts"),
   ]).catch((error) => {
     usageModulesPromise = undefined;
     throw error;

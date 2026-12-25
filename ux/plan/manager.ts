@@ -1,9 +1,9 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getPlanModeDirective, IMPLEMENT_MODE_DIRECTIVE } from "./prompt.js";
-import { isFeedbackToolActive } from "../../tools/feedback/index.js";
-import { isWebActive } from "../../tools/web/index.js";
-import { isSafeBashCommand } from "./safe-bash.js";
-import type { PlanModeState } from "./types.js";
+import { getPlanModeDirective, IMPLEMENT_MODE_DIRECTIVE } from "./prompt.ts";
+import { isFeedbackToolActive } from "../../tools/feedback/index.ts";
+import { isWebActive } from "../../tools/web/index.ts";
+import { isSafeBashCommand } from "./safe-bash.ts";
+import type { PlanModeState } from "./types.ts";
 
 export const PLAN_MODE_ENTRY_TYPE = "plan-mode";
 export const PLAN_MODE_DIRECTIVE_TYPE = "plan-mode-directive";

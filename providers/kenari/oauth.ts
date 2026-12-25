@@ -3,8 +3,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { hostname } from "node:os";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
-import { AccountStore } from "../../accounts/store.js";
-import { oauthErrorHtml, oauthSuccessHtml } from "../oauth-page.js";
+import { AccountStore } from "../../accounts/store.ts";
+import { oauthErrorHtml, oauthSuccessHtml } from "../oauth-page.ts";
 import {
   ACCOUNT_BALANCE_URL,
   ACCOUNT_QUOTA_URL,
@@ -14,15 +14,15 @@ import {
   KENARI_USER_AGENT,
   LOGIN_TIMEOUT_MS,
   PROVIDER_ID,
-} from "./constants.js";
-import { cacheKenariBillingSnapshot, getKenariPlanType } from "./plan.js";
-import { fetchKenariModels } from "./models.js";
+} from "./constants.ts";
+import { cacheKenariBillingSnapshot, getKenariPlanType } from "./plan.ts";
+import { fetchKenariModels } from "./models.ts";
 import type {
   KenariAccountBilling,
   KenariBalanceResponse,
   KenariCliTokenResponse,
   KenariQuotaResponse,
-} from "./types.js";
+} from "./types.ts";
 
 /**
  * Validates a Kenari API key by querying quota or balance.
@@ -58,7 +58,7 @@ export async function validateKenariApiKey(
   return cacheKenariBillingSnapshot(apiKey, quota, balance);
 }
 
-export { getKenariApiKey, resolveKenariApiKey } from "./credentials.js";
+export { getKenariApiKey, resolveKenariApiKey } from "./credentials.ts";
 
 /**
  * Refreshes credentials. Since Kenari uses persistent API keys, this is a pass-through.

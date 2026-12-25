@@ -5,21 +5,21 @@
  * and post-filters results leniently.
  */
 
-import { SearchProvider } from "./providers/base.js";
-import { BraveSearchProvider } from "./providers/brave.js";
-import { ExaSearchProvider } from "./providers/exa.js";
-import { ParallelSearchProvider } from "./providers/parallel.js";
-import { TavilySearchProvider } from "./providers/tavily.js";
-import { TinyFishSearchProvider } from "./providers/tinyfish.js";
-import { applyQueryConstraints, parseSearchQuery } from "./query.js";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
+import { SearchProvider } from "./providers/base.ts";
+import { BraveSearchProvider } from "./providers/brave.ts";
+import { ExaSearchProvider } from "./providers/exa.ts";
+import { ParallelSearchProvider } from "./providers/parallel.ts";
+import { TavilySearchProvider } from "./providers/tavily.ts";
+import { TinyFishSearchProvider } from "./providers/tinyfish.ts";
+import { applyQueryConstraints, parseSearchQuery } from "./query.ts";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
 import {
   DEFAULT_SEARCH_PROVIDER_ORDER,
   resolveProviderOrder,
   type SearchParams,
   type SearchProviderId,
   type SearchResponse,
-} from "./types.js";
+} from "./types.ts";
 
 export class SearchPipeline {
   private static instance?: SearchPipeline;

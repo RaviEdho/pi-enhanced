@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
-import type { GitStatus } from "../../ux/usage/git-status.js";
-import { execGit } from "./git.js";
-import type { GitMenuAction } from "./review-dialog.js";
+import type { GitStatus } from "../../ux/usage/git-status.ts";
+import { execGit } from "./git.ts";
+import type { GitMenuAction } from "./review-dialog.ts";
 
 interface MenuContext {
   status?: GitStatus;

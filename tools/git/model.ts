@@ -1,8 +1,8 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { MODEL_SETTING_SESSION_VALUE } from "../../ux/settings/types.js";
-import { resolveSessionThinkingLevel } from "../../ux/thinking-levels.js";
-import { isAgyModel } from "../antigravity/catalog.js";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import { MODEL_SETTING_SESSION_VALUE } from "../../ux/settings/types.ts";
+import { resolveSessionThinkingLevel } from "../../ux/thinking-levels.ts";
+import { isAgyModel } from "../antigravity/catalog.ts";
 
 /** Resolve the model and thinking level shared by commit and summary. */
 export function resolveGitAgentOptions(ctx: ExtensionCommandContext) {

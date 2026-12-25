@@ -1,4 +1,4 @@
-import type { ParsedOutput, ParserResult } from "../types.js";
+import type { ParsedOutput, ParserResult } from "../types.ts";
 
 const LOCKFILE_PATTERN =
   /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum|composer\.lock|flake\.lock|poetry\.lock|mix\.lock)$/i;

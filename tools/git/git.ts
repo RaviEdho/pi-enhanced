@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { CommitProposal, GitStagedOverview } from "./types.js";
+import type { CommitProposal, GitStagedOverview } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
 

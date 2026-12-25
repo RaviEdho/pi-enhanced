@@ -5,7 +5,7 @@ import {
   Container, SettingsList, Spacer, Text, type Component, type Focusable, type Input, type SettingItem,
   type TUI, type TuiMouseEvent, type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { currentChoiceLabel } from "./select-dialog.js";
+import { currentChoiceLabel } from "./select-dialog.ts";
 
 interface SettingRow {
   id: string;

@@ -5,14 +5,14 @@ import {
   KENARI_USER_AGENT,
   PROVIDER_ID,
   PROVIDER_NAME,
-} from "../../providers/kenari/constants.js";
-import { cacheKenariBillingSnapshot, getKenariPlanType } from "../../providers/kenari/plan.js";
-import { QUOTA_WINDOW, QUOTA_WINDOW_LABEL, QUOTA_WINDOW_SHORT_LABEL } from "./windows.js";
+} from "../../providers/kenari/constants.ts";
+import { cacheKenariBillingSnapshot, getKenariPlanType } from "../../providers/kenari/plan.ts";
+import { QUOTA_WINDOW, QUOTA_WINDOW_LABEL, QUOTA_WINDOW_SHORT_LABEL } from "./windows.ts";
 import type {
   KenariBalanceResponse,
   KenariQuotaResponse,
-} from "../../providers/kenari/types.js";
-import type { ProviderUsageReport, QuotaBucket, QuotaGroup } from "./types.js";
+} from "../../providers/kenari/types.ts";
+import type { ProviderUsageReport, QuotaBucket, QuotaGroup } from "./types.ts";
 
 /**
  * Fetches subscription quota windows and prepaid balance from Kenari.

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { GitFileStatus } from "./types.js";
+import type { GitFileStatus } from "./types.ts";
 
 interface FrecencyEntry {
   count: number;

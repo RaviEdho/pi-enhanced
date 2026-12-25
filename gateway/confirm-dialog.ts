@@ -1,7 +1,7 @@
 import type { Component, TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { matchesKey, SelectList, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { getSelectListTheme, keyHint, type KeybindingsManager, type Theme } from "@earendil-works/pi-coding-agent";
-import { DialogFrame } from "../ux/dialog.js";
+import { DialogFrame } from "../ux/dialog.ts";
 
 const SECTION_HEADINGS = new Set(["ACCESS", "UNATTENDED TOOLS", "WORKSPACE", "SECURITY"]);
 

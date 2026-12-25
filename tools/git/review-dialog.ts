@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
 import { keyHint, rawKeyHint, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
-import { DialogFrame, renderDialogActions } from "../../ux/dialog.js";
+import { DialogFrame, renderDialogActions } from "../../ux/dialog.ts";
 
 type ReviewContext = Pick<ExtensionCommandContext, "ui" | "mode">;
 type ReviewTheme = ExtensionCommandContext["ui"]["theme"];

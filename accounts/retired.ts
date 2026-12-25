@@ -46,56 +46,88 @@ interface RetiredProviderSpec {
   cachePaths: string[];
 }
 
-async function removeRetiredProviderData(
-  spec: RetiredProviderSpec,
+const RETIRED_HYPER_SPEC: RetiredProviderSpec = {
+  providerId: "hyper",
+  label: "Hyper",
+  cachePaths: ["hyper-models-cache.json"],
+};
+
+const RETIRED_INFERHUB_SPEC: RetiredProviderSpec = {
+  providerId: "inferhub",
+  label: "InferHub",
+  cachePaths: ["inferhub"],
+};
+
+async function removeRetiredProvidersData(
+  specs: readonly RetiredProviderSpec[],
   accountDir = join(homedir(), ".pi/agent"),
   agentDir = getAgentDir()
 ): Promise<void> {
-  const { providerId, label, cachePaths } = spec;
+  if (specs.length === 0) return;
+  const labels = specs.map((spec) => spec.label).join("/");
+  const providerIds = new Set(specs.map((spec) => spec.providerId));
+  const prefixes = specs.map((spec) => `${spec.providerId}:`);
+
   // AccountStore historically used the default home directory even when Pi's
   // own credential directory was overridden. Clean both without creating files.
   for (const path of new Set([join(accountDir, "auth.json"), join(agentDir, "auth.json")])) {
     if (!existsSync(path)) continue;
     try {
       const auth = readJson(path);
-      if (!isRecord(auth) || !Object.hasOwn(auth, providerId)) continue;
+      if (!isRecord(auth)) continue;
+      const presentIds = specs.map((spec) => spec.providerId).filter((id) => Object.hasOwn(auth, id));
+      if (presentIds.length === 0) continue;
       // Use Pi's credential API for locked deletion and shared auth-cache invalidation.
       const runtime = await ModelRuntime.create({ authPath: path, modelsPath: null, refreshOnCreate: false });
-      await runtime.logout(providerId);
+      for (const providerId of presentIds) {
+        await runtime.logout(providerId);
+      }
     } catch {
-      warnCleanup(label, path);
+      warnCleanup(labels, path);
     }
   }
 
-  updateJson(label, join(accountDir, "accounts.json"), (data) => {
+  updateJson(labels, join(accountDir, "accounts.json"), (data) => {
     if (Array.isArray(data.accounts)) {
-      data.accounts = data.accounts.filter((account) => !isRecord(account) || account.provider !== providerId);
+      data.accounts = data.accounts.filter((account) => !isRecord(account) || !providerIds.has(String(account.provider)));
     }
-    if (isRecord(data.activeAccounts)) delete data.activeAccounts[providerId];
+    if (isRecord(data.activeAccounts)) {
+      for (const providerId of providerIds) delete data.activeAccounts[providerId];
+    }
     if (isRecord(data.sessionBindings)) {
       for (const binding of Object.values(data.sessionBindings)) {
-        if (isRecord(binding)) delete binding[providerId];
+        if (!isRecord(binding)) continue;
+        for (const providerId of providerIds) delete binding[providerId];
       }
     }
   });
 
-  updateJson(label, join(accountDir, "quota-cache.json"), (data) => {
+  updateJson(labels, join(accountDir, "quota-cache.json"), (data) => {
     for (const [id, entry] of Object.entries(data)) {
-      if (id.startsWith(`${providerId}:`) ||
-        (isRecord(entry) && isRecord(entry.report) && entry.report.providerId === providerId)) {
+      if (prefixes.some((prefix) => id.startsWith(prefix)) ||
+        (isRecord(entry) && isRecord(entry.report) && providerIds.has(String(entry.report.providerId)))) {
         delete data[id];
       }
     }
   });
 
-  for (const relativePath of cachePaths) {
-    const cachePath = join(accountDir, relativePath);
-    try {
-      rmSync(cachePath, { recursive: true, force: true });
-    } catch {
-      warnCleanup(label, cachePath);
+  for (const spec of specs) {
+    for (const relativePath of spec.cachePaths) {
+      const cachePath = join(accountDir, relativePath);
+      try {
+        rmSync(cachePath, { recursive: true, force: true });
+      } catch {
+        warnCleanup(spec.label, cachePath);
+      }
     }
   }
+}
+
+export async function removeRetiredData(
+  accountDir = join(homedir(), ".pi/agent"),
+  agentDir = getAgentDir()
+): Promise<void> {
+  await removeRetiredProvidersData([RETIRED_HYPER_SPEC, RETIRED_INFERHUB_SPEC], accountDir, agentDir);
 }
 
 /**
@@ -107,11 +139,7 @@ export async function removeRetiredHyperData(
   accountDir = join(homedir(), ".pi/agent"),
   agentDir = getAgentDir()
 ): Promise<void> {
-  await removeRetiredProviderData(
-    { providerId: "hyper", label: "Hyper", cachePaths: ["hyper-models-cache.json"] },
-    accountDir,
-    agentDir
-  );
+  await removeRetiredProvidersData([RETIRED_HYPER_SPEC], accountDir, agentDir);
 }
 
 /**
@@ -123,9 +151,5 @@ export async function removeRetiredInferHubData(
   accountDir = join(homedir(), ".pi/agent"),
   agentDir = getAgentDir()
 ): Promise<void> {
-  await removeRetiredProviderData(
-    { providerId: "inferhub", label: "InferHub", cachePaths: ["inferhub"] },
-    accountDir,
-    agentDir
-  );
+  await removeRetiredProvidersData([RETIRED_INFERHUB_SPEC], accountDir, agentDir);
 }

@@ -1,14 +1,14 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerContextCommand } from "./context/register.js";
-import { registerContinueShortcut } from "./continue/index.js";
-import { registerPlanMode } from "./plan/index.js";
-import { registerNonhumanPrompt } from "./prompt/index.js";
-import { registerSettingsEnhancedCommand } from "./settings/register.js";
-import { registerAutomaticSessionTitle } from "./session-title.js";
-import { registerCompactionThreshold } from "./threshold.js";
-import { registerWorkingTimer } from "./timer/index.js";
-import { registerUsageFooter } from "./usage/footer.js";
-import { registerUsageCommand } from "./usage/register.js";
+import { registerContextCommand } from "./context/register.ts";
+import { registerContinueShortcut } from "./continue/index.ts";
+import { registerPlanMode } from "./plan/index.ts";
+import { registerNonhumanPrompt } from "./prompt/index.ts";
+import { registerSettingsEnhancedCommand } from "./settings/register.ts";
+import { registerAutomaticSessionTitle } from "./session-title.ts";
+import { registerCompactionThreshold } from "./threshold.ts";
+import { registerWorkingTimer } from "./timer/index.ts";
+import { registerUsageFooter } from "./usage/footer.ts";
+import { registerUsageCommand } from "./usage/register.ts";
 
 /** Startup entry point: avoid the public barrels that re-export command UIs. */
 export function registerUX(pi: ExtensionAPI): void {

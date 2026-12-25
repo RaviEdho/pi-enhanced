@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import { QuotaManager } from "../../accounts/quota.js";
-import { isProviderNetworkEnabled } from "../../providers/network.js";
-import { resolveAgyCommand } from "../../tools/antigravity/detect.js";
-import { getActiveAgyUsageIdentity, getAgyCliEnv } from "../../tools/antigravity/profiles.js";
-import { clearExternalProviderTier } from "./external-stats.js";
-import type { ProviderUsageReport, QuotaBucket, QuotaGroup } from "./types.js";
-import { normalizeWindowToken, QUOTA_WINDOW, quotaWindowLabel, quotaWindowSeconds } from "./windows.js";
+import { QuotaManager } from "../../accounts/quota.ts";
+import { isProviderNetworkEnabled } from "../../providers/network.ts";
+import { resolveAgyCommand } from "../../tools/antigravity/detect.ts";
+import { getActiveAgyUsageIdentity, getAgyCliEnv } from "../../tools/antigravity/profiles.ts";
+import { clearExternalProviderTier } from "./external-stats.ts";
+import type { ProviderUsageReport, QuotaBucket, QuotaGroup } from "./types.ts";
+import { normalizeWindowToken, QUOTA_WINDOW, quotaWindowLabel, quotaWindowSeconds } from "./windows.ts";
 
 export const AGY_USAGE_PROVIDER_ID = "google-antigravity";
 export const AGY_USAGE_PROVIDER_NAME = "Google Antigravity";

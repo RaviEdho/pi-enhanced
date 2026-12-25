@@ -1,12 +1,12 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { computeTimeElapsedFraction } from "../ux/usage/timing.js";
-import type { ProviderUsageReport, QuotaBucket } from "../ux/usage/types.js";
-import { usageAccountIdentity } from "../ux/usage/identity.js";
-import { AccountStore } from "./store.js";
-import type { AccountCredential } from "./types.js";
-import { OPENCODE_GO_ID } from "../providers/opencode-go/credentials.js";
+import { computeTimeElapsedFraction } from "../ux/usage/timing.ts";
+import type { ProviderUsageReport, QuotaBucket } from "../ux/usage/types.ts";
+import { usageAccountIdentity } from "../ux/usage/identity.ts";
+import { AccountStore } from "./store.ts";
+import type { AccountCredential } from "./types.ts";
+import { OPENCODE_GO_ID } from "../providers/opencode-go/credentials.ts";
 
 export const DEFAULT_CACHE_TTL_MS = 30 * 1000; // 30 seconds cache TTL
 
@@ -231,10 +231,10 @@ export class QuotaManager {
       const report = await this.refreshReport(account.id, async (): Promise<ProviderUsageReport> => {
         let report: ProviderUsageReport;
         if (account.provider === "ollama-cloud") {
-          const { fetchOllamaCloudUsage } = await import("../ux/usage/ollama-cloud.js");
+          const { fetchOllamaCloudUsage } = await import("../ux/usage/ollama-cloud.ts");
           report = await fetchOllamaCloudUsage(token, usageAccountIdentity(account), signal);
         } else if (account.provider === "openai-codex") {
-          const { fetchCodexUsage } = await import("../ux/usage/codex.js");
+          const { fetchCodexUsage } = await import("../ux/usage/codex.ts");
           report = await fetchCodexUsage({
             accessToken: token,
             accountId: account.accountId,
@@ -243,7 +243,7 @@ export class QuotaManager {
             signal,
           });
         } else if (account.provider === "commandcode") {
-          const { fetchCommandCodeUsage } = await import("../ux/usage/commandcode.js");
+          const { fetchCommandCodeUsage } = await import("../ux/usage/commandcode.ts");
           report = await fetchCommandCodeUsage(
             token,
             usageAccountIdentity(account),
@@ -251,19 +251,19 @@ export class QuotaManager {
             account.planType
           );
         } else if (account.provider === OPENCODE_GO_ID) {
-          const { fetchOpenCodeGoUsage } = await import("../ux/usage/opencode-go.js");
+          const { fetchOpenCodeGoUsage } = await import("../ux/usage/opencode-go.ts");
           report = await fetchOpenCodeGoUsage(token, usageAccountIdentity(account), signal);
         } else if (account.provider === "openkodo") {
-          const { fetchOpenKodoUsage } = await import("../ux/usage/openkodo.js");
+          const { fetchOpenKodoUsage } = await import("../ux/usage/openkodo.ts");
           report = await fetchOpenKodoUsage(token, usageAccountIdentity(account), signal);
         } else if (account.provider === "sail") {
-          const { fetchSailUsage } = await import("../ux/usage/sail.js");
+          const { fetchSailUsage } = await import("../ux/usage/sail.ts");
           report = await fetchSailUsage(token, usageAccountIdentity(account), signal);
         } else if (account.provider === "tokenharbor") {
-          const { fetchTokenHarborUsage } = await import("../ux/usage/tokenharbor.js");
+          const { fetchTokenHarborUsage } = await import("../ux/usage/tokenharbor.ts");
           report = await fetchTokenHarborUsage(token, usageAccountIdentity(account), signal, account.planType);
         } else if (account.provider === "kenari") {
-          const { fetchKenariUsage } = await import("../ux/usage/kenari.js");
+          const { fetchKenariUsage } = await import("../ux/usage/kenari.ts");
           report = await fetchKenariUsage(
             token,
             usageAccountIdentity(account),

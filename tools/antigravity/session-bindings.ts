@@ -15,11 +15,11 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { AcpClient } from "./acp-client.js";
-import { type Conversation, type ConversationConfig, forkConversation, resumeConversation } from "./acp-session.js";
-import { AGY_PROVIDER_ID, isAgyModel } from "./catalog.js";
-import { resolveAcpLaunchConfig } from "./detect.js";
-import { DEFAULT_AGY_PROFILE_NAME, getActiveAgyProfileName } from "./profiles.js";
+import { AcpClient } from "./acp-client.ts";
+import { type Conversation, type ConversationConfig, forkConversation, resumeConversation } from "./acp-session.ts";
+import { AGY_PROVIDER_ID, isAgyModel } from "./catalog.ts";
+import { resolveAcpLaunchConfig } from "./detect.ts";
+import { DEFAULT_AGY_PROFILE_NAME, getActiveAgyProfileName } from "./profiles.ts";
 
 /** Custom entry name carrying this Pi session's Antigravity binding. */
 export const AGY_SESSION_ENTRY_TYPE = "antigravity-session";

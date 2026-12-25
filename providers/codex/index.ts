@@ -12,17 +12,17 @@ import {
 } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { AccountStore } from "../../accounts/store.js";
-import { lazyStream } from "../lazy-stream.js";
+import { AccountStore } from "../../accounts/store.ts";
+import { lazyStream } from "../lazy-stream.ts";
 import {
   DEFAULT_FALLBACK_FREE_MODELS,
   fetchLiveCodexCatalog,
   loadCachedCatalog,
   saveCachedCatalog,
-} from "./catalog.js";
-import { isVisibleCodexModel, mergeCodexModels } from "./models.js";
-import { getCodexAccountId, getCodexPlanType } from "./plan.js";
-import { isProviderNetworkEnabled } from "../network.js";
+} from "./catalog.ts";
+import { isVisibleCodexModel, mergeCodexModels } from "./models.ts";
+import { getCodexAccountId, getCodexPlanType } from "./plan.ts";
+import { isProviderNetworkEnabled } from "../network.ts";
 
 /**
  * Reads stored openai-codex credentials directly from ~/.pi/agent/auth.json or AccountStore.
@@ -156,7 +156,7 @@ export async function registerCodexFilter(pi: ExtensionAPI): Promise<void> {
 
     streamSimple(model: Model<Api>, transcript: TranscriptContext, options?: SimpleStreamOptions) {
       return lazyStream(model, options, async () => {
-        const { executeWithMultiAccountFailover } = await import("../../accounts/wrapper.js");
+        const { executeWithMultiAccountFailover } = await import("../../accounts/wrapper.ts");
         return () => executeWithMultiAccountFailover(
           "openai-codex", model, transcript, options,
           (m, ctx, opts, resolvedAuth) => baseCodex.streamSimple(m, ctx, { ...opts, apiKey: resolvedAuth.token }),

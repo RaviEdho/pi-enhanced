@@ -4,9 +4,9 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { AGY_USAGE_PROVIDER_ID } from "./usage/antigravity.js";
-import { COMPACTION_THRESHOLD_DEFAULT_VALUE } from "./settings/types.js";
-import { EnhancedSettingsStore } from "./settings/store.js";
+import { AGY_USAGE_PROVIDER_ID } from "./usage/antigravity.ts";
+import { COMPACTION_THRESHOLD_DEFAULT_VALUE } from "./settings/types.ts";
+import { EnhancedSettingsStore } from "./settings/store.ts";
 import {
   PI_DEFAULT_RESERVE_TOKENS,
   clearNativeReserveTokens,
@@ -14,8 +14,8 @@ import {
   syncNativeReserveTokens,
   thresholdTokensForPercent,
   defaultCompactionThresholdPercent,
-} from "./settings/compaction.js";
-import type { CompactionThreshold } from "./settings/types.js";
+} from "./settings/compaction.ts";
+import type { CompactionThreshold } from "./settings/types.ts";
 
 /**
  * Applies the pi-enhanced compaction percent to Pi.

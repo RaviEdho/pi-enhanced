@@ -1,10 +1,10 @@
-import { SESSION_THINKING_VALUE, THINKING_LEVELS, type SessionThinkingSetting } from "../thinking-levels.js";
-import { DEFAULT_FETCH_PROVIDER_ORDER, type FetchProviderId } from "../../tools/web/fetch/types.js";
+import { SESSION_THINKING_VALUE, THINKING_LEVELS, type SessionThinkingSetting } from "../thinking-levels.ts";
+import { DEFAULT_FETCH_PROVIDER_ORDER, type FetchProviderId } from "../../tools/web/fetch/types.ts";
 import {
   DEFAULT_SEARCH_PROVIDER_ORDER,
   resolveProviderOrder,
   type SearchProviderId,
-} from "../../tools/web/types.js";
+} from "../../tools/web/types.ts";
 
 export type SubagentExecutionMode = "background" | "sync";
 export type ContextUsageFormat = "pi" | "pi-enhanced" | "off";

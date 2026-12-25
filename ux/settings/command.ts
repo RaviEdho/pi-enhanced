@@ -1,20 +1,20 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { isFeedbackToolActive } from "../../tools/feedback/index.js";
-import { isSubagentActive } from "../../tools/subagent/index.js";
-import { isWebActive } from "../../tools/web/index.js";
-import { refreshProviderCatalogs } from "../../providers/refresh.js";
-import { findAvailablePickerModel, getAvailablePickerModels } from "../available-models.js";
-import { getThinkingLevelOptions, SESSION_THINKING_VALUE, THINKING_LEVELS } from "../thinking-levels.js";
-import { EnhancedSettingsComponent } from "./component.js";
-import { formatEnhancedSettings, formatSettingValue } from "./format.js";
-import { EnhancedSettingsStore } from "./store.js";
+import { isFeedbackToolActive } from "../../tools/feedback/index.ts";
+import { isSubagentActive } from "../../tools/subagent/index.ts";
+import { isWebActive } from "../../tools/web/index.ts";
+import { refreshProviderCatalogs } from "../../providers/refresh.ts";
+import { findAvailablePickerModel, getAvailablePickerModels } from "../available-models.ts";
+import { getThinkingLevelOptions, SESSION_THINKING_VALUE, THINKING_LEVELS } from "../thinking-levels.ts";
+import { EnhancedSettingsComponent } from "./component.ts";
+import { formatEnhancedSettings, formatSettingValue } from "./format.ts";
+import { EnhancedSettingsStore } from "./store.ts";
 import {
   TOOL_CACHE_SETTINGS,
   assessToolCacheWarning,
   describeToolCacheChange,
   describeToolCacheWarningReason,
   isToolCacheSetting,
-} from "./tool-cache.js";
+} from "./tool-cache.ts";
 import {
   MODEL_SETTING_SESSION_VALUE,
   ORDER_SETTING_IDS,
@@ -29,14 +29,14 @@ import {
   parseNumericSetting,
   parseOrderSetting,
   type EnhancedSettingKey,
-} from "./types.js";
-import { parseThresholdPercentValue } from "./compaction.js";
-import { isAgyModelRef } from "../../tools/antigravity/catalog.js";
+} from "./types.ts";
+import { parseThresholdPercentValue } from "./compaction.ts";
+import { isAgyModelRef } from "../../tools/antigravity/catalog.ts";
 import {
   getExternalDisabledKeyOverrides,
   getExternalDisabledSetting,
   supportsAntigravityModelSetting,
-} from "./antigravity.js";
+} from "./antigravity.ts";
 
 /**
  * Handles the /settings-enhanced command.
@@ -218,7 +218,7 @@ export async function handleSettingsEnhancedCommand(
       // Always sync (even without a window) so "default" clears a stale
       // native override; syncCompactionThresholdForWindow no-ops for percents
       // without a window.
-      void import("../threshold.js")
+      void import("../threshold.ts")
         .then(({ syncCompactionThresholdForWindow }) =>
           syncCompactionThresholdForWindow(value, contextWindow ?? 0)
         )

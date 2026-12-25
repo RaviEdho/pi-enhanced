@@ -1,10 +1,10 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, type Component, type TUI, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
-import { DialogFrame } from "../dialog.js";
-import { compactExternalContext, hasExternalCompactor } from "../usage/external-stats.js";
-import { analyzeContext } from "./analyzer.js";
-import { buildContextLines, formatNativeKeyHint } from "./format.js";
-import type { ContextAnalysis } from "./types.js";
+import { DialogFrame } from "../dialog.ts";
+import { compactExternalContext, hasExternalCompactor } from "../usage/external-stats.ts";
+import { analyzeContext } from "./analyzer.ts";
+import { buildContextLines, formatNativeKeyHint } from "./format.ts";
+import type { ContextAnalysis } from "./types.ts";
 
 /**
  * Interactive context usage viewer for Pi TUI.

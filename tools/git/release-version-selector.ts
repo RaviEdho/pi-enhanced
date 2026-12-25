@@ -1,5 +1,5 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { selectGitPicker } from "./review-dialog.js";
+import { selectGitPicker } from "./review-dialog.ts";
 
 const bumps = [
   { kind: "patch", label: "Patch", part: 2 },

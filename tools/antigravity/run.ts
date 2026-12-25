@@ -6,11 +6,11 @@
  * point: Pi may delegate a task to Antigravity, never use it as a model.
  */
 
-import { isGatewayChildProcess } from "./catalog.js";
-import { detectAgy, getConfiguredAgyToolPermission, resolveAgyCommand } from "./detect.js";
-import { runTaskAcp } from "./acp-session.js";
-import { runTaskHeadless } from "./headless.js";
-import type { AgyDetection, AntigravityTaskOptions, AntigravityTaskResult } from "./types.js";
+import { isGatewayChildProcess } from "./catalog.ts";
+import { detectAgy, getConfiguredAgyToolPermission, resolveAgyCommand } from "./detect.ts";
+import { runTaskAcp } from "./acp-session.ts";
+import { runTaskHeadless } from "./headless.ts";
+import type { AgyDetection, AntigravityTaskOptions, AntigravityTaskResult } from "./types.ts";
 
 export interface RunTaskOutcome {
   result?: AntigravityTaskResult;
@@ -55,11 +55,11 @@ export async function runAntigravityTask(options: AntigravityTaskOptions): Promi
   }
 }
 
-export { detectAgy } from "./detect.js";
+export { detectAgy } from "./detect.ts";
 export type {
   AgyDetection,
   AntigravityEffort,
   AntigravityProgress,
   AntigravityTaskOptions,
   AntigravityTaskResult,
-} from "./types.js";
+} from "./types.ts";

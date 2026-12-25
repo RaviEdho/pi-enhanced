@@ -1,8 +1,8 @@
 import os from "node:os";
 import path from "node:path";
-import { parseQueryConstraints } from "./matcher.js";
-import type { ParsedSearchCommand } from "./search-command.js";
-import type { FileCountItem, FindResultItem, GlobConstraint, GrepOutputMode, LineFilterSpec, SearchMatch, SearchQueryConstraints } from "./types.js";
+import { parseQueryConstraints } from "./matcher.ts";
+import type { ParsedSearchCommand } from "./search-command.ts";
+import type { FileCountItem, FindResultItem, GlobConstraint, GrepOutputMode, LineFilterSpec, SearchMatch, SearchQueryConstraints } from "./types.ts";
 
 export const PAGE_SIZE_FIND = 30;
 export const PAGE_SIZE_GREP = 35;
@@ -54,31 +54,31 @@ export interface GrepParams {
   lineFilters?: LineFilterSpec[];
 }
 
-let loadedIndexer: typeof import("./indexer.js") | undefined;
-let indexerPromise: Promise<typeof import("./indexer.js")> | undefined;
+let loadedIndexer: typeof import("./indexer.ts") | undefined;
+let indexerPromise: Promise<typeof import("./indexer.ts")> | undefined;
 let indexerGeneration = 0;
 
 // Jiti can expose incomplete exports to overlapping imports. Share every
 // first-use module load between find/grep, not just the indexer import.
 let scoutModulesPromise: Promise<[
-  typeof import("./cursor.js"),
-  typeof import("./external.js"),
-  typeof import("./formatter.js"),
-  typeof import("./frecency.js"),
+  typeof import("./cursor.ts"),
+  typeof import("./external.ts"),
+  typeof import("./formatter.ts"),
+  typeof import("./frecency.ts"),
 ]> | undefined;
 
 function loadScoutModules() {
   return scoutModulesPromise ??= Promise.all([
-    import("./cursor.js"), import("./external.js"), import("./formatter.js"), import("./frecency.js"),
+    import("./cursor.ts"), import("./external.ts"), import("./formatter.ts"), import("./frecency.ts"),
   ]).catch((error) => {
     scoutModulesPromise = undefined;
     throw error;
   });
 }
 
-export async function loadFileIndexer(): Promise<typeof import("./indexer.js")> {
+export async function loadFileIndexer(): Promise<typeof import("./indexer.ts")> {
   const generation = indexerGeneration;
-  const loaded = await (indexerPromise ??= import("./indexer.js").catch((error) => {
+  const loaded = await (indexerPromise ??= import("./indexer.ts").catch((error) => {
     indexerPromise = undefined;
     throw error;
   }));

@@ -2,8 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { OAuthCredentials } from "@earendil-works/pi-ai";
-import { AccountStore } from "../../accounts/store.js";
-import { PROVIDER_ID } from "./constants.js";
+import { AccountStore } from "../../accounts/store.ts";
+import { PROVIDER_ID } from "./constants.ts";
 
 /** Preserve env > pooled account > native auth-file precedence without loading OAuth. */
 export function resolveCommandCodeApiKey(): string | undefined {

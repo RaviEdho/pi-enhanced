@@ -4,8 +4,8 @@ import {
 } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import type { OpenAICompletionsOptions } from "@earendil-works/pi-ai/api/openai-completions";
-import { record } from "./http.js";
-import type { OpenKodoModel } from "./models.js";
+import { record } from "./http.ts";
+import type { OpenKodoModel } from "./models.ts";
 
 /** DeepSeek/GLM route thinking through `thinking`; compat sends reasoning_effort. */
 const THINKING_BLOCKED = new Set(["deepseek", "glm"]);

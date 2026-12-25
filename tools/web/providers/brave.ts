@@ -5,10 +5,10 @@
  * Authentication via BRAVE_API_KEY or /login brave.
  */
 
-import { resolveSearchApiKey } from "../auth.js";
-import { formatQuery, GOOGLE_QUERY_SYNTAX, parseSearchQuery } from "../query.js";
-import type { SearchParams, SearchResponse, SearchSource } from "../types.js";
-import { SearchProvider } from "./base.js";
+import { resolveSearchApiKey } from "../auth.ts";
+import { formatQuery, GOOGLE_QUERY_SYNTAX, parseSearchQuery } from "../query.ts";
+import type { SearchParams, SearchResponse, SearchSource } from "../types.ts";
+import { SearchProvider } from "./base.ts";
 
 const BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search";
 

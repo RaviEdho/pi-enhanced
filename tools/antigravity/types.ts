@@ -6,8 +6,8 @@
  * ignored rather than rejected so a newer agent does not break us.
  */
 
-import type { AskUserResultDetails } from "../feedback/types.js";
-import type { AntigravityToolPermission } from "../../ux/settings/types.js";
+import type { AskUserResultDetails } from "../feedback/types.ts";
+import type { AntigravityToolPermission } from "../../ux/settings/types.ts";
 
 /** A single JSON-RPC envelope on the stdio transport. */
 export interface JsonRpcMessage {

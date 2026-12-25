@@ -27,9 +27,9 @@ import {
   type SelectiveDiffSnapshot,
   type StashedState,
   type UnselectedHunkMention,
-} from "./git.js";
-import { CommitStatusBroadcaster } from "./editor.js";
-import { CommitConfirmationDialog } from "./dialog.js";
+} from "./git.ts";
+import { CommitStatusBroadcaster } from "./editor.ts";
+import { CommitConfirmationDialog } from "./dialog.ts";
 import {
   formatCommitFiles,
   formatCost,
@@ -37,18 +37,18 @@ import {
   formatDuration,
   formatPlanForEditor,
   parsePlanFromEditor,
-} from "./format.js";
-import { COMMIT_AGENT_SYSTEM_PROMPT, SELECTIVE_COMMIT_AGENT_SYSTEM_PROMPT } from "./prompt.js";
-import { createCommitTools } from "./tools.js";
-import { resolveGitAgentOptions } from "./model.js";
-import { startGitProgress } from "./progress.js";
-import { confirmGitReview, selectGitPicker } from "./review-dialog.js";
+} from "./format.ts";
+import { COMMIT_AGENT_SYSTEM_PROMPT, SELECTIVE_COMMIT_AGENT_SYSTEM_PROMPT } from "./prompt.ts";
+import { createCommitTools } from "./tools.ts";
+import { resolveGitAgentOptions } from "./model.ts";
+import { startGitProgress } from "./progress.ts";
+import { confirmGitReview, selectGitPicker } from "./review-dialog.ts";
 import type {
   CommitConfirmationResult,
   CommitPlanProposal,
   CommitProposal,
   CommitUsageCost,
-} from "./types.js";
+} from "./types.ts";
 
 export async function handleCommitCommand(args: string, ctx: ExtensionCommandContext): Promise<void> {
   const cwd = ctx.cwd;

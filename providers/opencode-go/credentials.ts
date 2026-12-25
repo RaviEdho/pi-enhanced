@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { AccountCredential } from "../../accounts/types.js";
+import type { AccountCredential } from "../../accounts/types.ts";
 
 export const OPENCODE_GO_ID = "opencode-go";
 export const OPENCODE_GO_NAME = "OpenCode Go";

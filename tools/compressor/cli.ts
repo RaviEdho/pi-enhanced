@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { appendCompressorFooter, runFilterPipeline } from "./pipeline.js";
-import { writeRecallTempFile } from "./recall.js";
+import { appendCompressorFooter, runFilterPipeline } from "./pipeline.ts";
+import { writeRecallTempFile } from "./recall.ts";
 
 const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
 

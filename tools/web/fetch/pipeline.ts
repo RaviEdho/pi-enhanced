@@ -5,20 +5,20 @@
  * and formats extracted page content within strict token/character budgets.
  */
 
-import { ExaFetchProvider } from "./exa.js";
-import { JinaFetchProvider } from "./jina.js";
-import { ParallelFetchProvider } from "./parallel.js";
-import { TavilyFetchProvider } from "./tavily.js";
-import { TinyFishFetchProvider } from "./tinyfish.js";
-import { EnhancedSettingsStore } from "../../../ux/settings/store.js";
+import { ExaFetchProvider } from "./exa.ts";
+import { JinaFetchProvider } from "./jina.ts";
+import { ParallelFetchProvider } from "./parallel.ts";
+import { TavilyFetchProvider } from "./tavily.ts";
+import { TinyFishFetchProvider } from "./tinyfish.ts";
+import { EnhancedSettingsStore } from "../../../ux/settings/store.ts";
 import {
   DEFAULT_FETCH_PROVIDER_ORDER,
   resolveFetchProviderOrder,
   type FetchParams,
   type FetchProviderId,
   type FetchResponse,
-} from "./types.js";
-import { FetchProvider } from "./base.js";
+} from "./types.ts";
+import { FetchProvider } from "./base.ts";
 
 const DEFAULT_MAX_CHARACTERS = 15000;
 

@@ -1,17 +1,17 @@
 import type { ExtensionAPI, ToolResultEvent } from "@earendil-works/pi-coding-agent";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
 
 // Share first-use imports across parallel result hooks and /recall.
 // Jiti can otherwise expose classes before their modules finish initializing.
 let compressorModulesPromise: Promise<[
-  typeof import("./pipeline.js"),
-  typeof import("./recall.js"),
-  typeof import("./tracker.js"),
+  typeof import("./pipeline.ts"),
+  typeof import("./recall.ts"),
+  typeof import("./tracker.ts"),
 ]> | undefined;
 
 function loadCompressorModules() {
   return compressorModulesPromise ??= Promise.all([
-    import("./pipeline.js"), import("./recall.js"), import("./tracker.js"),
+    import("./pipeline.ts"), import("./recall.ts"), import("./tracker.ts"),
   ]).catch((error) => {
     compressorModulesPromise = undefined;
     throw error;

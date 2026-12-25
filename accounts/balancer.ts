@@ -1,15 +1,15 @@
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
-import { DEFAULT_FALLBACK_FREE_MODELS, loadCachedCatalog } from "../providers/codex/catalog.js";
-import { getCodexPlanType } from "../providers/codex/plan.js";
-import { isModelAllowedForBilling } from "../providers/commandcode/plan.js";
-import { isTokenHarborModelAllowed } from "../providers/tokenharbor/access.js";
-import { OPENCODE_GO_ID } from "../providers/opencode-go/credentials.js";
-import type { ProviderUsageReport } from "../ux/usage/types.js";
-import { DEFAULT_CACHE_TTL_MS, QuotaManager } from "./quota.js";
-import { getHighestTierAccounts } from "./priority.js";
-import { AccountStore, SUPPORTED_PROVIDERS } from "./store.js";
-import type { AccountCredential, ResolvedAccountAuth } from "./types.js";
-import { EnhancedSettingsStore } from "../ux/settings/store.js";
+import { DEFAULT_FALLBACK_FREE_MODELS, loadCachedCatalog } from "../providers/codex/catalog.ts";
+import { getCodexPlanType } from "../providers/codex/plan.ts";
+import { isModelAllowedForBilling } from "../providers/commandcode/plan.ts";
+import { isTokenHarborModelAllowed } from "../providers/tokenharbor/access.ts";
+import { OPENCODE_GO_ID } from "../providers/opencode-go/credentials.ts";
+import type { ProviderUsageReport } from "../ux/usage/types.ts";
+import { DEFAULT_CACHE_TTL_MS, QuotaManager } from "./quota.ts";
+import { getHighestTierAccounts } from "./priority.ts";
+import { AccountStore, SUPPORTED_PROVIDERS } from "./store.ts";
+import type { AccountCredential, ResolvedAccountAuth } from "./types.ts";
+import { EnhancedSettingsStore } from "../ux/settings/store.ts";
 
 const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes default cooldown on 429
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000; // Refresh if within 5 minutes of expiring

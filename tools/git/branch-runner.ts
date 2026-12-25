@@ -4,8 +4,8 @@ import {
   getCurrentBranch,
   getWorkingTreeStatus,
   isGitRepository,
-} from "./git.js";
-import { selectGitPicker, showGitDetails } from "./review-dialog.js";
+} from "./git.ts";
+import { selectGitPicker, showGitDetails } from "./review-dialog.ts";
 
 export async function pickLocalBranch(ctx: ExtensionCommandContext, currentBranch: string, rpcTitle: string, print = false): Promise<void> {
   const branches = (await execGit(["for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip=2)", "refs/heads/"], ctx.cwd))

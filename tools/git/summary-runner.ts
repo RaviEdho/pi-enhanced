@@ -2,13 +2,13 @@ import {
   createAgentSession, DefaultResourceLoader, getAgentDir, SessionManager, SettingsManager,
   type ExtensionAPI, type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
-import { execGit, isGitRepository } from "./git.js";
-import { resolveGitAgentOptions } from "./model.js";
-import { promptWithGitProgress, startGitProgress } from "./progress.js";
-import { selectGitPicker } from "./review-dialog.js";
-import { GitSummaryDialog, type GitSummaryAction } from "./summary-dialog.js";
-import { createSummaryProposalTool, createSummaryTools } from "./summary-tools.js";
-import type { GitSummaryProposal } from "./types.js";
+import { execGit, isGitRepository } from "./git.ts";
+import { resolveGitAgentOptions } from "./model.ts";
+import { promptWithGitProgress, startGitProgress } from "./progress.ts";
+import { selectGitPicker } from "./review-dialog.ts";
+import { GitSummaryDialog, type GitSummaryAction } from "./summary-dialog.ts";
+import { createSummaryProposalTool, createSummaryTools } from "./summary-tools.ts";
+import type { GitSummaryProposal } from "./types.ts";
 
 /** Inspect staged, unstaged tracked, and untracked paths without changing the index. */
 export async function getSummaryChanges(cwd: string): Promise<{ staged: string[]; unstaged: string[]; untracked: string[] }> {

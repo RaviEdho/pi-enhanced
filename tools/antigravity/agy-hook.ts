@@ -2,10 +2,10 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { analyzeShellCommand, containsGitShowBlobCommand } from "../compressor/command.js";
-import { parseCompoundSearch } from "../scout/compound.js";
+import { analyzeShellCommand, containsGitShowBlobCommand } from "../compressor/command.ts";
+import { parseCompoundSearch } from "../scout/compound.ts";
 import { resolveScoutSocketPath, spawnScoutDaemon } from "../scout/daemon-client.mjs";
-import { parseSearchCommand } from "../scout/search-command.js";
+import { parseSearchCommand } from "../scout/search-command.ts";
 
 interface PreToolUseInput {
   hookEventName?: string;

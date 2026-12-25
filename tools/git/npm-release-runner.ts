@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
 import { promisify, stripVTControlCharacters } from "node:util";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { PlanModeManager } from "../../ux/plan/manager.js";
-import { execGit, isGitRepository } from "./git.js";
-import { selectReleaseVersion } from "./release-version-selector.js";
-import { confirmGitReview } from "./review-dialog.js";
+import { PlanModeManager } from "../../ux/plan/manager.ts";
+import { execGit, isGitRepository } from "./git.ts";
+import { selectReleaseVersion } from "./release-version-selector.ts";
+import { confirmGitReview } from "./review-dialog.ts";
 
 const execFileAsync = promisify(execFile);
 const WORKFLOW = "npm-release.yml";
@@ -70,7 +70,7 @@ export async function handleNpmReleaseCommand(ctx: ExtensionCommandContext): Pro
   if (!choice) return;
   let bumpedSha: string | undefined;
   if (choice !== STAGE_CURRENT) {
-    const { prepareNpmVersion } = await import("./npm-version-runner.js");
+    const { prepareNpmVersion } = await import("./npm-version-runner.ts");
     bumpedSha = await prepareNpmVersion(ctx, choice);
     if (!bumpedSha) return;
   }

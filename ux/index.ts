@@ -1,4 +1,4 @@
-export { registerUX } from "./register.js";
+export { registerUX } from "./register.ts";
 
 export {
   analyzeContext,
@@ -13,9 +13,9 @@ export {
   type ContextCategory,
   type ContextItem,
   type LastTurnMetrics,
-} from "./context/index.js";
-export { registerContinueShortcut } from "./continue/index.js";
-export { registerAutomaticSessionTitle } from "./session-title.js";
+} from "./context/index.ts";
+export { registerContinueShortcut } from "./continue/index.ts";
+export { registerAutomaticSessionTitle } from "./session-title.ts";
 export {
   PlanModeEditor,
   PlanModeManager,
@@ -26,7 +26,7 @@ export {
   PLAN_MODE_DIRECTIVE,
   IMPLEMENT_MODE_DIRECTIVE,
   type PlanModeState,
-} from "./plan/index.js";
+} from "./plan/index.ts";
 export {
   buildTurnSummary,
   buildWorkingMessage,
@@ -40,8 +40,8 @@ export {
   TURN_SUMMARY_ENTRY_TYPE,
   type RunMetrics,
   type TurnSummary,
-} from "./timer/index.js";
-export { registerUsageCommand, registerUsageFooter } from "./usage/index.js";
+} from "./timer/index.ts";
+export { registerUsageCommand, registerUsageFooter } from "./usage/index.ts";
 export {
   EnhancedSettingsComponent,
   EnhancedSettingsStore,
@@ -54,4 +54,4 @@ export {
   type EnhancedSettings,
   type SettingDefinition,
   type SubagentExecutionMode,
-} from "./settings/index.js";
+} from "./settings/index.ts";

@@ -1,4 +1,4 @@
-import type { ParsedOutput, ParserResult } from "../types.js";
+import type { ParsedOutput, ParserResult } from "../types.ts";
 
 /** Keep unknown output rather than guessing a green result or a failure tail. */
 function compact(lines: string[], noise: (line: string) => boolean): ParsedOutput {

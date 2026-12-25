@@ -1,8 +1,8 @@
 import type { ExtensionContext, ThemeColor, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { Text } from "@earendil-works/pi-tui";
-import type { QuestionnaireResult } from "./component.js";
-import { isFeedbackToolActive } from "./index.js";
+import type { QuestionnaireResult } from "./component.ts";
+import { isFeedbackToolActive } from "./index.ts";
 import {
   AskUserParametersSchema,
   normalizeQuestionnaireItem,
@@ -11,11 +11,11 @@ import {
   type AskUserResultDetails,
   type QuestionItem,
   type SingleAnswerDetail,
-} from "./types.js";
+} from "./types.ts";
 
 const CUSTOM_CHOICE_LABEL = "✎ Type custom answer...";
 // Avoid partially initialized component exports during sibling ask_user calls.
-let questionnaireModulePromise: Promise<typeof import("./component.js")> | undefined;
+let questionnaireModulePromise: Promise<typeof import("./component.ts")> | undefined;
 
 export interface AskUserRenderableResult {
   isError?: boolean;
@@ -159,7 +159,7 @@ export function createAskUserToolDefinition(): ToolDefinition<
       // 3. Primary: Dedicated interactive questionnaire component with Left/Right navigation
       if (ctx.mode === "tui" && typeof (ctx.ui as any)?.custom === "function") {
         try {
-          const { QuestionnaireComponent } = await (questionnaireModulePromise ??= import("./component.js").catch((error) => {
+          const { QuestionnaireComponent } = await (questionnaireModulePromise ??= import("./component.ts").catch((error) => {
             questionnaireModulePromise = undefined;
             throw error;
           }));

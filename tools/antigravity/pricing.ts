@@ -10,8 +10,8 @@
 
 import { calculateCost, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
-import { AGY_PROVIDER_ID, splitModelId } from "./catalog.js";
-import type { PromptUsage } from "./types.js";
+import { AGY_PROVIDER_ID, splitModelId } from "./catalog.ts";
+import type { PromptUsage } from "./types.ts";
 
 const REFERENCE_PROVIDERS = ["google", "google-vertex", "anthropic"] as const;
 type ReferenceProvider = (typeof REFERENCE_PROVIDERS)[number];

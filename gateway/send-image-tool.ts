@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { discordRequest } from "./history-tool.js";
+import { discordRequest } from "./history-tool.ts";
 
 const Parameters = Type.Object({
   source: Type.String({ minLength: 1, maxLength: 2048, description: "Image file inside the current workspace (relative or absolute path), or a public HTTPS image URL. PNG, JPEG, GIF, or WebP; maximum 10 MiB." }),

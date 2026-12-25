@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ProviderUsageReport, QuotaBucket } from "./types.js";
+import type { ProviderUsageReport, QuotaBucket } from "./types.ts";
 
 /** Ollama documents both credit balances and legacy limits at /api/balance.
  * It does not identify the plan, or specify a duration for legacy session limits.

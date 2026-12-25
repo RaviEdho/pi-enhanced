@@ -1,7 +1,7 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { analyzeContext } from "./analyzer.js";
-import { ContextViewerComponent } from "./component.js";
-import { formatContextSummary } from "./format.js";
+import { analyzeContext } from "./analyzer.ts";
+import { ContextViewerComponent } from "./component.ts";
+import { formatContextSummary } from "./format.ts";
 
 /**
  * Handles the /context command.

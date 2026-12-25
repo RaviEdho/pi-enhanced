@@ -1,5 +1,5 @@
-import { formatSearchResponseForLLM } from "../web/formatter.js";
-import type { SearchSource } from "../web/types.js";
+import { formatSearchResponseForLLM } from "../web/formatter.ts";
+import type { SearchSource } from "../web/types.ts";
 
 /**
  * Normalise Antigravity command output.

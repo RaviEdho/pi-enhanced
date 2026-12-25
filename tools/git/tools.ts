@@ -7,9 +7,9 @@ import {
   getFileDiff,
   getStagedOverview,
   type SelectiveDiffSnapshot,
-} from "./git.js";
-import type { CommitActionEntry, CommitHunkSelection, CommitPlanProposal, CommitProposal } from "./types.js";
-import { DiffPageProperties, GitDiffPager, type DiffPageInput } from "./diff.js";
+} from "./git.ts";
+import type { CommitActionEntry, CommitHunkSelection, CommitPlanProposal, CommitProposal } from "./types.ts";
+import { DiffPageProperties, GitDiffPager, type DiffPageInput } from "./diff.ts";
 
 function normalizeCommitBody(value: unknown): string {
   const invalidBody = () => new Error(

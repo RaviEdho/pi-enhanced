@@ -5,7 +5,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { PlanModeManager } from "./manager.js";
+import { PlanModeManager } from "./manager.ts";
 
 /**
  * Checks whether an assistant message contains a structured implementation plan artifact.

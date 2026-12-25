@@ -3,12 +3,12 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Model } from "@earendil-works/pi-ai";
-import { withTokenHarborReasoning, type TokenHarborReasoning } from "./reasoning.js";
-import { tokenHarborCredentialHash } from "./credentials.js";
+import { withTokenHarborReasoning, type TokenHarborReasoning } from "./reasoning.ts";
+import { tokenHarborCredentialHash } from "./credentials.ts";
 import {
   CATALOG_TTL_MS, METADATA_TTL_MS, MODELS_URL, PROVIDER_ID,
   REQUEST_TIMEOUT_MS, TOKENHARBOR_BASE_URL, TOKENHARBOR_ORIGIN,
-} from "./constants.js";
+} from "./constants.ts";
 
 type RecordValue = Record<string, unknown>;
 type Cost = Model<"openai-completions">["cost"];

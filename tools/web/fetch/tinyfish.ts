@@ -4,9 +4,9 @@
  * Connects to TinyFish Fetch API (https://api.fetch.tinyfish.ai).
  */
 
-import { resolveSearchApiKey } from "../auth.js";
-import { FetchProvider } from "./base.js";
-import type { FetchParams, FetchResponse } from "./types.js";
+import { resolveSearchApiKey } from "../auth.ts";
+import { FetchProvider } from "./base.ts";
+import type { FetchParams, FetchResponse } from "./types.ts";
 
 const TINYFISH_FETCH_URL = "https://api.fetch.tinyfish.ai";
 

@@ -1,14 +1,14 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { getCodexAccountId, getCodexEmail, getCodexPlanType } from "../../providers/codex/plan.js";
-import type { ProviderUsageReport, QuotaBucket, QuotaGroup } from "./types.js";
+import { getCodexAccountId, getCodexEmail, getCodexPlanType } from "../../providers/codex/plan.ts";
+import type { ProviderUsageReport, QuotaBucket, QuotaGroup } from "./types.ts";
 import {
   quotaWindowLabel,
   quotaWindowShortLabel,
   windowLabelForSeconds,
   windowTokenForSeconds,
-} from "./windows.js";
+} from "./windows.ts";
 
 const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const TOKEN_URL = "https://auth.openai.com/oauth/token";

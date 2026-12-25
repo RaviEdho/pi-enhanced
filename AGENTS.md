@@ -81,7 +81,7 @@ README.md                    User documentation
 ### Package structure and TypeScript
 
 - Keep `index.ts` at the repository root; do not add redundant nesting such as `pi-enhanced/pi-enhanced/`. The manifest must declare `"pi": { "extensions": ["./index.ts"] }`.
-- Use NodeNext module resolution. **All relative TypeScript imports must use `.js` extensions**, e.g. `import { foo } from "./bar.js";`.
+- Use NodeNext module resolution with `allowImportingTsExtensions` (`noEmit: true`). **All relative TypeScript imports targeting `.ts` modules must use `.ts` extensions**, e.g. `import { foo } from "./bar.ts";` (use `.js`/`.mjs` only for actual JavaScript files on disk). Writing `.js` for `.ts` files triggers Jiti's multi-pass fallback resolution (~59k failed `statSync` probes on boot, adding ~3 s to startup).
 - Host-provided packages `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, and `@earendil-works/pi-agent-core` belong in `peerDependencies` with `"*"` and in `devDependencies`, **never** `dependencies` (avoids duplicate packages during `pi install`).
 - Run `npm run typecheck` after code changes, whether or not a commit is requested. See documentation-only checks below.
 

@@ -2,7 +2,7 @@
  * Abstract base class for web search providers.
  */
 
-import type { SearchParams, SearchProviderId, SearchResponse } from "../types.js";
+import type { SearchParams, SearchProviderId, SearchResponse } from "../types.ts";
 
 export abstract class SearchProvider {
   abstract readonly id: SearchProviderId;

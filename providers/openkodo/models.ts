@@ -3,9 +3,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Model, ModelThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
-import { BASE_URL, MODELS_TIMEOUT_MS, MODELS_URL, PROVIDER_ID, PUBLIC_CATALOG_URL } from "./constants.js";
-import { openKodoCredentialHash } from "./credentials.js";
-import { fetchOpenKodoJson, record } from "./http.js";
+import { BASE_URL, MODELS_TIMEOUT_MS, MODELS_URL, PROVIDER_ID, PUBLIC_CATALOG_URL } from "./constants.ts";
+import { openKodoCredentialHash } from "./credentials.ts";
+import { fetchOpenKodoJson, record } from "./http.ts";
 
 /** Pi reasoning levels, mapped only when OpenKodo advertises the exact name. */
 const LEVELS: ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];

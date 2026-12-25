@@ -2,7 +2,7 @@
  * Token-budgeted formatter for web search responses.
  */
 
-import type { SearchResponse } from "./types.js";
+import type { SearchResponse } from "./types.ts";
 
 function truncateSnippet(text: string, maxChars = 280): string {
   const clean = text.replace(/\s+/g, " ").trim();

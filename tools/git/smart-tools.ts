@@ -5,8 +5,8 @@ import {
   getBranchDiffSummary,
   getBranchFullDiff,
   getConflictFiles,
-} from "./git.js";
-import { DiffPageProperties, GitDiffPager, SUMMARY_DIFF_PAGE_CHARS, type DiffPageInput } from "./diff.js";
+} from "./git.ts";
+import { DiffPageProperties, GitDiffPager, SUMMARY_DIFF_PAGE_CHARS, type DiffPageInput } from "./diff.ts";
 
 export interface PullRequestProposal {
   title: string;

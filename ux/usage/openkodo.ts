@@ -1,9 +1,9 @@
-import { openKodoCredentialHash } from "../../providers/openkodo/credentials.js";
-import { fetchOpenKodoJson, record } from "../../providers/openkodo/http.js";
-import { PROVIDER_ID, PROVIDER_NAME, USAGE_URL } from "../../providers/openkodo/constants.js";
-import { isProviderNetworkEnabled } from "../../providers/network.js";
-import type { ProviderUsageReport, QuotaBucket } from "./types.js";
-import { QUOTA_WINDOW, quotaWindowLabel } from "./windows.js";
+import { openKodoCredentialHash } from "../../providers/openkodo/credentials.ts";
+import { fetchOpenKodoJson, record } from "../../providers/openkodo/http.ts";
+import { PROVIDER_ID, PROVIDER_NAME, USAGE_URL } from "../../providers/openkodo/constants.ts";
+import { isProviderNetworkEnabled } from "../../providers/network.ts";
+import type { ProviderUsageReport, QuotaBucket } from "./types.ts";
+import { QUOTA_WINDOW, quotaWindowLabel } from "./windows.ts";
 
 const MICROS = 1_000_000;
 const FIVE_HOUR_SECONDS = 5 * 3600;

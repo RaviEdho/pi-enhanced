@@ -2,7 +2,7 @@
  * Abstract base class for Web Fetch providers.
  */
 
-import type { FetchParams, FetchProviderId, FetchResponse } from "./types.js";
+import type { FetchParams, FetchProviderId, FetchResponse } from "./types.ts";
 
 export abstract class FetchProvider {
   abstract readonly id: FetchProviderId;

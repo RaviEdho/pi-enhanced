@@ -9,12 +9,12 @@ export {
   supportsAntigravityModelSetting,
   type ExternalDisabledContext,
   type ExternalDisabledSetting,
-} from "./antigravity.js";
-export { registerSettingsEnhancedCommand } from "./register.js";
-export { handleSettingsEnhancedCommand } from "./command.js";
-export { EnhancedSettingsComponent } from "./component.js";
-export { formatEnhancedSettings, formatSettingValue } from "./format.js";
-export { EnhancedSettingsStore } from "./store.js";
+} from "./antigravity.ts";
+export { registerSettingsEnhancedCommand } from "./register.ts";
+export { handleSettingsEnhancedCommand } from "./command.ts";
+export { EnhancedSettingsComponent } from "./component.ts";
+export { formatEnhancedSettings, formatSettingValue } from "./format.ts";
+export { EnhancedSettingsStore } from "./store.ts";
 export {
   DEFAULT_ENHANCED_SETTINGS,
   SETTING_DEFINITIONS,
@@ -28,7 +28,7 @@ export {
   type EnhancedSettings,
   type SettingDefinition,
   type SubagentExecutionMode,
-} from "./types.js";
+} from "./types.ts";
 export {
   PI_DEFAULT_RESERVE_TOKENS,
   clearNativeReserveTokens,
@@ -43,4 +43,4 @@ export {
   syncNativeReserveTokens,
   thresholdTokensForPercent,
   thresholdValues,
-} from "./compaction.js";
+} from "./compaction.ts";

@@ -13,15 +13,15 @@ import {
   getConfiguredAgyToolPermission,
   resolveAgyCommand,
   supportsAgySettingsFlag,
-} from "./detect.js";
-import { getAgyCliEnv } from "./profiles.js";
-import { normalizeToolOutput } from "./normalize.js";
+} from "./detect.ts";
+import { getAgyCliEnv } from "./profiles.ts";
+import { normalizeToolOutput } from "./normalize.ts";
 import type {
   AntigravityProgress,
   AntigravityTaskOptions,
   AntigravityTaskResult,
   PromptUsage,
-} from "./types.js";
+} from "./types.ts";
 
 const HEADLESS_IDLE_TIMEOUT_MS = 600_000;
 const MAX_TIMER_MS = 2_147_483_647;

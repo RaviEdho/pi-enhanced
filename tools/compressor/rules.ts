@@ -1,4 +1,4 @@
-import type { DeclarativeRule } from "./types.js";
+import type { DeclarativeRule } from "./types.ts";
 
 export const DECLARATIVE_RULES: DeclarativeRule[] = [
   {

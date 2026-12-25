@@ -1,8 +1,8 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildNonhumanPrompt, buildRuntimeMechanicsGuidelines } from "../../ux/prompt/nonhuman.js";
-import { getAgyGeminiDir } from "./profiles.js";
+import { buildNonhumanPrompt, buildRuntimeMechanicsGuidelines } from "../../ux/prompt/nonhuman.ts";
+import { getAgyGeminiDir } from "./profiles.ts";
 
 export type PluginScope = "global" | "workspace";
 

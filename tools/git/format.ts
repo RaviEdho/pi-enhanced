@@ -1,4 +1,4 @@
-import type { CommitHunkSelection, CommitProposal, CommitUsageCost } from "./types.js";
+import type { CommitHunkSelection, CommitProposal, CommitUsageCost } from "./types.ts";
 
 /**
  * Format token counts compactly (e.g. 850, 1.2k, 25k, 1.5M).

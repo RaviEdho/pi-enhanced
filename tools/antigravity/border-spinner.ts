@@ -14,9 +14,9 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CustomEditor } from "@earendil-works/pi-coding-agent";
 import { Loader, type Component, type TUI } from "@earendil-works/pi-tui";
-import { PlanModeManager } from "../../ux/plan/manager.js";
-import { clampEffort, loadCachedModels } from "./catalog.js";
-import { currentPipeEffort } from "./pipe.js";
+import { PlanModeManager } from "../../ux/plan/manager.ts";
+import { clampEffort, loadCachedModels } from "./catalog.ts";
+import { currentPipeEffort } from "./pipe.ts";
 
 type EditorTheme = Parameters<NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>>[1];
 type Keybindings = Parameters<NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>>[2];

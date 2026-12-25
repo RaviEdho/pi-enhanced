@@ -1,7 +1,7 @@
-import type { QuotaBarMode } from "../settings/types.js";
-import type { QuotaBucket } from "./types.js";
-import { normalizeWindowToken, quotaWindowSeconds, QUOTA_WINDOW } from "./windows.js";
-import { computeTimeElapsedFraction } from "./timing.js";
+import type { QuotaBarMode } from "../settings/types.ts";
+import type { QuotaBucket } from "./types.ts";
+import { normalizeWindowToken, quotaWindowSeconds, QUOTA_WINDOW } from "./windows.ts";
+import { computeTimeElapsedFraction } from "./timing.ts";
 
 export function isValueBucket(bucket: QuotaBucket): boolean {
   const window = normalizeWindowToken(bucket.window);

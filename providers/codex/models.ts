@@ -1,5 +1,5 @@
 import type { Api, Model, ThinkingLevelMap } from "@earendil-works/pi-ai";
-import type { CodexModelSummary } from "./types.js";
+import type { CodexModelSummary } from "./types.ts";
 
 export function isVisibleCodexModel(model: CodexModelSummary): boolean {
   return model.supportedInApi !== false && model.visibility !== "hide";

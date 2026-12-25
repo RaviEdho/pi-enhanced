@@ -1,11 +1,11 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { AccountCredential, AccountStoreData } from "./types.js";
-import { tokenHarborAccountId } from "../providers/tokenharbor/credentials.js";
-import { openKodoAccountId } from "../providers/openkodo/credentials.js";
-import { sailAccountId } from "../providers/sail/credentials.js";
-import { OPENCODE_GO_ID, openCodeGoAccountId } from "../providers/opencode-go/credentials.js";
+import type { AccountCredential, AccountStoreData } from "./types.ts";
+import { tokenHarborAccountId } from "../providers/tokenharbor/credentials.ts";
+import { openKodoAccountId } from "../providers/openkodo/credentials.ts";
+import { sailAccountId } from "../providers/sail/credentials.ts";
+import { OPENCODE_GO_ID, openCodeGoAccountId } from "../providers/opencode-go/credentials.ts";
 
 const STORE_VERSION = 2;
 const FILE_CHECK_INTERVAL_MS = 250;

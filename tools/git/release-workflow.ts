@@ -2,11 +2,11 @@ import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { PlanModeManager } from "../../ux/plan/manager.js";
-import { chooseReleaseNotes, type ReleaseNotesContext } from "./release-notes.js";
-import { isReleaseBump, nextReleaseVersion, selectReleaseVersion } from "./release-version-selector.js";
-import { confirmGitReview } from "./review-dialog.js";
-import { readTagPushWorkflow } from "./tag-workflows.js";
+import { PlanModeManager } from "../../ux/plan/manager.ts";
+import { chooseReleaseNotes, type ReleaseNotesContext } from "./release-notes.ts";
+import { isReleaseBump, nextReleaseVersion, selectReleaseVersion } from "./release-version-selector.ts";
+import { confirmGitReview } from "./review-dialog.ts";
+import { readTagPushWorkflow } from "./tag-workflows.ts";
 
 const USAGE = "/git release ship [patch|minor|major|X.Y.Z], push <tag>, or status <tag>";
 const remote = "origin";

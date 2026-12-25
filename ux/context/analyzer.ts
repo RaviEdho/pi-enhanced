@@ -1,27 +1,27 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
-import { EnhancedSettingsStore } from "../settings/store.js";
+import { EnhancedSettingsStore } from "../settings/store.ts";
 import {
   PI_DEFAULT_RESERVE_TOKENS,
   isCompactionThresholdPercent,
   reserveTokensForThresholdPercent,
   thresholdTokensForPercent,
-} from "../settings/compaction.js";
+} from "../settings/compaction.ts";
 import {
   COMPACTION_THRESHOLD_DEFAULT_PERCENT,
   COMPACTION_THRESHOLD_DEFAULT_VALUE,
   SETTING_DEFINITIONS,
-} from "../settings/types.js";
-import type { CompactionThreshold } from "../settings/types.js";
-import { AGY_USAGE_PROVIDER_ID } from "../usage/antigravity.js";
-import { getExternalTurnStats } from "../usage/external-stats.js";
+} from "../settings/types.ts";
+import type { CompactionThreshold } from "../settings/types.ts";
+import { AGY_USAGE_PROVIDER_ID } from "../usage/antigravity.ts";
+import { getExternalTurnStats } from "../usage/external-stats.ts";
 import type {
   CategoryBreakdown,
   CompactionInfo,
   ContextAnalysis,
   ContextItem,
   LastTurnMetrics,
-} from "./types.js";
+} from "./types.ts";
 
 const DEFAULT_CONTEXT_WINDOW = 200000;
 

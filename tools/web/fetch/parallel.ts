@@ -4,9 +4,9 @@
  * Connects to Parallel Extract API (https://api.parallel.ai/v1beta/extract).
  */
 
-import { resolveSearchApiKey } from "../auth.js";
-import { FetchProvider } from "./base.js";
-import type { FetchParams, FetchResponse } from "./types.js";
+import { resolveSearchApiKey } from "../auth.ts";
+import { FetchProvider } from "./base.ts";
+import type { FetchParams, FetchResponse } from "./types.ts";
 
 const PARALLEL_EXTRACT_URL = "https://api.parallel.ai/v1beta/extract";
 

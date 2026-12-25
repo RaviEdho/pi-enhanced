@@ -9,8 +9,8 @@ import {
   COMMANDCODE_USER_AGENT,
   MODELS_URL,
   PROVIDER_ID,
-} from "./constants.js";
-import type { CommandCodeModelsResponse, CommandCodeRawModel } from "./types.js";
+} from "./constants.ts";
+import type { CommandCodeModelsResponse, CommandCodeRawModel } from "./types.ts";
 
 const CACHE_FILE_PATH = join(
   homedir(),

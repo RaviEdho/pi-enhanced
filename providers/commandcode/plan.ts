@@ -2,12 +2,12 @@ import {
   API_TIMEOUT_MS,
   CREDITS_URL,
   SUBSCRIPTIONS_URL,
-} from "./constants.js";
+} from "./constants.ts";
 import type {
   AccountBillingInfo,
   CommandCodeCreditsResponse,
   CommandCodeSubscriptionsResponse,
-} from "./types.js";
+} from "./types.ts";
 
 // Manual snapshots of the "Models included" tables:
 // https://commandcode.ai/docs/plans/goat

@@ -13,10 +13,10 @@ import type {
   TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import { matchesKey } from "@earendil-works/pi-tui";
-import { DialogFrame } from "../dialog.js";
-import { AccountBalancer } from "../../accounts/balancer.js";
-import { QuotaManager } from "../../accounts/quota.js";
-import { AccountStore } from "../../accounts/store.js";
+import { DialogFrame } from "../dialog.ts";
+import { AccountBalancer } from "../../accounts/balancer.ts";
+import { QuotaManager } from "../../accounts/quota.ts";
+import { AccountStore } from "../../accounts/store.ts";
 import {
   AGY_QUOTA_CACHE_KEY,
   AGY_USAGE_PROVIDER_ID,
@@ -24,26 +24,26 @@ import {
   clearAntigravityUsageState,
   fetchAntigravityUsage,
   isAntigravityUnconfiguredError,
-} from "./antigravity.js";
-import { isAgyInstalled } from "../../tools/antigravity/detect.js";
-import { hasActiveAgyModelsCache } from "../../tools/antigravity/profiles.js";
-import { getExternalProviderTier } from "./external-stats.js";
-import { isGatewayChildProcess } from "../../tools/antigravity/catalog.js";
-import { fetchCodexUsage } from "./codex.js";
-import { fetchCommandCodeUsage } from "./commandcode.js";
-import { fetchKenariUsage } from "./kenari.js";
-import { fetchTokenHarborUsage } from "./tokenharbor.js";
-import { fetchOpenKodoUsage } from "./openkodo.js";
-import { fetchSailUsage } from "./sail.js";
-import { getOpenCodeGoEnvAccount, OPENCODE_GO_ID, OPENCODE_GO_NAME } from "../../providers/opencode-go/credentials.js";
-import { fetchOpenCodeGoUsage } from "./opencode-go.js";
-import { USAGE_TTL_MS as OPENKODO_USAGE_TTL_MS } from "../../providers/openkodo/constants.js";
-import { USAGE_TTL_MS as SAIL_USAGE_TTL_MS } from "../../providers/sail/constants.js";
-import { ALLOWANCE_TTL_MS } from "../../providers/tokenharbor/constants.js";
-import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.js";
-import { fallbackUsageIdentity, usageAccountIdentity } from "./identity.js";
-import { buildUsageLines, formatUsageText } from "./format.js";
-import type { ProviderUsageReport, SessionUsageInfo } from "./types.js";
+} from "./antigravity.ts";
+import { isAgyInstalled } from "../../tools/antigravity/detect.ts";
+import { hasActiveAgyModelsCache } from "../../tools/antigravity/profiles.ts";
+import { getExternalProviderTier } from "./external-stats.ts";
+import { isGatewayChildProcess } from "../../tools/antigravity/catalog.ts";
+import { fetchCodexUsage } from "./codex.ts";
+import { fetchCommandCodeUsage } from "./commandcode.ts";
+import { fetchKenariUsage } from "./kenari.ts";
+import { fetchTokenHarborUsage } from "./tokenharbor.ts";
+import { fetchOpenKodoUsage } from "./openkodo.ts";
+import { fetchSailUsage } from "./sail.ts";
+import { getOpenCodeGoEnvAccount, OPENCODE_GO_ID, OPENCODE_GO_NAME } from "../../providers/opencode-go/credentials.ts";
+import { fetchOpenCodeGoUsage } from "./opencode-go.ts";
+import { USAGE_TTL_MS as OPENKODO_USAGE_TTL_MS } from "../../providers/openkodo/constants.ts";
+import { USAGE_TTL_MS as SAIL_USAGE_TTL_MS } from "../../providers/sail/constants.ts";
+import { ALLOWANCE_TTL_MS } from "../../providers/tokenharbor/constants.ts";
+import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.ts";
+import { fallbackUsageIdentity, usageAccountIdentity } from "./identity.ts";
+import { buildUsageLines, formatUsageText } from "./format.ts";
+import type { ProviderUsageReport, SessionUsageInfo } from "./types.ts";
 
 function fallbackCacheKey(provider: string, ...parts: string[]): string {
   return `usage-fallback:${provider}:${createHash("sha256").update(JSON.stringify(parts)).digest("hex")}`;

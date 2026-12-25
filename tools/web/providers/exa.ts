@@ -5,10 +5,10 @@
  * is configured, or falls back to Exa's public MCP endpoint.
  */
 
-import { resolveSearchApiKey } from "../auth.js";
-import { parseSearchQuery } from "../query.js";
-import type { SearchParams, SearchResponse, SearchSource } from "../types.js";
-import { SearchProvider } from "./base.js";
+import { resolveSearchApiKey } from "../auth.ts";
+import { parseSearchQuery } from "../query.ts";
+import type { SearchParams, SearchResponse, SearchSource } from "../types.ts";
+import { SearchProvider } from "./base.ts";
 
 const EXA_API_URL = "https://api.exa.ai/search";
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";

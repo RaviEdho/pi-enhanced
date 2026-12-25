@@ -10,17 +10,17 @@
  */
 
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { diffPart, extractAcpToolOutput, loadSessionHistory, textContent } from "./acp-session.js";
-import { clampAgyContextUsage } from "./catalog.js";
-import { normalizeToolOutput } from "./normalize.js";
-import { AGY_SESSION_ENTRY_TYPE, isGoneSessionError } from "./session-bindings.js";
+import { diffPart, extractAcpToolOutput, loadSessionHistory, textContent } from "./acp-session.ts";
+import { clampAgyContextUsage } from "./catalog.ts";
+import { normalizeToolOutput } from "./normalize.ts";
+import { AGY_SESSION_ENTRY_TYPE, isGoneSessionError } from "./session-bindings.ts";
 import type {
   AntigravityTier,
   SessionContent,
   SessionNewResult,
   SessionUpdate,
   ToolCallRecord,
-} from "./types.js";
+} from "./types.ts";
 
 export interface ReplayedTurn {
   prompt: string;

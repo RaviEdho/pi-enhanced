@@ -4,9 +4,9 @@
  * Connects to Exa Contents API (https://api.exa.ai/contents).
  */
 
-import { resolveSearchApiKey } from "../auth.js";
-import { FetchProvider } from "./base.js";
-import type { FetchParams, FetchResponse } from "./types.js";
+import { resolveSearchApiKey } from "../auth.ts";
+import { FetchProvider } from "./base.ts";
+import type { FetchParams, FetchResponse } from "./types.ts";
 
 const EXA_CONTENTS_URL = "https://api.exa.ai/contents";
 

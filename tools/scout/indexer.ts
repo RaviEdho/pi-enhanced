@@ -2,10 +2,10 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { rankFirstBatch, TopK } from "./ranking.js";
-import { classifyLine } from "./classifier.js";
-import { FileContentCache, type FileContent } from "./content-cache.js";
-import { FrecencyTracker } from "./frecency.js";
+import { rankFirstBatch, TopK } from "./ranking.ts";
+import { classifyLine } from "./classifier.ts";
+import { FileContentCache, type FileContent } from "./content-cache.ts";
+import { FrecencyTracker } from "./frecency.ts";
 import {
   fuzzyMatch,
   isHiddenPathExcluded,
@@ -13,10 +13,10 @@ import {
   matchesDepthRange,
   parseQueryConstraints,
   scoreFindPath,
-} from "./matcher.js";
-import { compileLineFilters, formatLineForFilter } from "./line-filter.js";
-import type { FileCountItem, GitFileStatus, GlobConstraint, GrepOutputMode, IndexedFile, LineFilterSpec, SearchMatch, SearchQueryConstraints } from "./types.js";
-import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.js";
+} from "./matcher.ts";
+import { compileLineFilters, formatLineForFilter } from "./line-filter.ts";
+import type { FileCountItem, GitFileStatus, GlobConstraint, GrepOutputMode, IndexedFile, LineFilterSpec, SearchMatch, SearchQueryConstraints } from "./types.ts";
+import { DEFAULT_IGNORED_DIRS, isHiddenDirectory, readScoutVisibilitySettings } from "./visibility.ts";
 
 const execFileAsync = promisify(execFile);
 const GIT_REFRESH_INTERVAL_MS = 10_000;

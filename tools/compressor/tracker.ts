@@ -1,4 +1,4 @@
-import type { GainRecord, GainSummary } from "./types.js";
+import type { GainRecord, GainSummary } from "./types.ts";
 
 export class GainTracker {
   private static instance: GainTracker;

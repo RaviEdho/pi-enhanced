@@ -41,7 +41,7 @@ export function createWorkingDirectoryTool(): ToolDefinition<typeof Parameters> 
       if (cwd === realpathSync(ctx.cwd)) {
         return { content: [{ type: "text", text: `Already working in ${cwd}.` }], details: { cwd, changed: false } };
       }
-      const { jobManager } = await import("../tools/subagent/jobs.js");
+      const { jobManager } = await import("../tools/subagent/jobs.ts");
       if (jobManager.getRunningJobs().length > 0) {
         throw new Error("Wait for background subagents to finish or cancel them before switching workspaces.");
       }

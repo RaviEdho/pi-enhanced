@@ -1,8 +1,8 @@
-export { registerDiscordGateway } from "./register.js";
-export { handleDiscordCommand } from "./command.js";
+export { registerDiscordGateway } from "./register.ts";
+export { handleDiscordCommand } from "./command.ts";
 export {
   getDiscordGatewayPaths,
   readDiscordGatewayConfig,
   type DiscordGatewayConfig,
   type DiscordGatewayStatus,
-} from "./storage.js";
+} from "./storage.ts";

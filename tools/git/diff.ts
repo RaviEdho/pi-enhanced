@@ -1,7 +1,7 @@
 import { Type } from "typebox";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { compressGitDiff, type GitDiffCompression } from "../compressor/git-diff.js";
-import { GainTracker } from "../compressor/tracker.js";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import { compressGitDiff, type GitDiffCompression } from "../compressor/git-diff.ts";
+import { GainTracker } from "../compressor/tracker.ts";
 
 export const COMMIT_DIFF_PAGE_CHARS = 16_000;
 export const SUMMARY_DIFF_PAGE_CHARS = 32_000;

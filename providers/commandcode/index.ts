@@ -1,7 +1,7 @@
-export { registerCommandCodeProvider } from "./register.js";
-export * from "./constants.js";
-export * from "./models.js";
-export * from "./oauth.js";
-export * from "./plan.js";
-export * from "./stream.js";
-export * from "./types.js";
+export { registerCommandCodeProvider } from "./register.ts";
+export * from "./constants.ts";
+export * from "./models.ts";
+export * from "./oauth.ts";
+export * from "./plan.ts";
+export * from "./stream.ts";
+export * from "./types.ts";

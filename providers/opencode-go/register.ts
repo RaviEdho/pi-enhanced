@@ -1,9 +1,9 @@
 import type { Api, ApiStreamOptions, Model, Provider, StreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { AccountStore } from "../../accounts/store.js";
-import { lazyStream } from "../lazy-stream.js";
-import { isOpenCodeGoEndpoint, OPENCODE_GO_ID, openCodeGoAccountId } from "./credentials.js";
+import { AccountStore } from "../../accounts/store.ts";
+import { lazyStream } from "../lazy-stream.ts";
+import { isOpenCodeGoEndpoint, OPENCODE_GO_ID, openCodeGoAccountId } from "./credentials.ts";
 
 /** Only retry recognized rate limits, not policy budgets, billing or access errors. */
 export function canFailoverOpenCodeGo(error: unknown): boolean {
@@ -41,7 +41,7 @@ export function registerOpenCodeGoProvider(pi: ExtensionAPI): void {
     if (accounts.length < 2 || !active?.apiKey || (key && key !== active.apiKey)) return start(key);
     return lazyStream(model, options, async () => {
       const [{ AccountBalancer }, { executeWithMultiAccountFailover }] = await Promise.all([
-        import("../../accounts/balancer.js"), import("../../accounts/wrapper.js"),
+        import("../../accounts/balancer.ts"), import("../../accounts/wrapper.ts"),
       ]);
       const boundId = AccountBalancer.getInstance().getBoundAccountId(options?.sessionId, OPENCODE_GO_ID);
       const preferred = accounts.find((account) => account.id === boundId) ?? active;

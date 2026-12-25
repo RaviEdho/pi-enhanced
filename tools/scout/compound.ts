@@ -1,12 +1,12 @@
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isGitShowBlobCommand } from "../compressor/command.js";
-import { runFilterPipeline } from "../compressor/pipeline.js";
-import { executeParsedSearch } from "./engine.js";
-import { appendScoutFooter } from "./formatter.js";
-import { parseSearchCommand, type ParsedSearchCommand } from "./search-command.js";
-import { executeShellCommand } from "./shell-exec.js";
+import { isGitShowBlobCommand } from "../compressor/command.ts";
+import { runFilterPipeline } from "../compressor/pipeline.ts";
+import { executeParsedSearch } from "./engine.ts";
+import { appendScoutFooter } from "./formatter.ts";
+import { parseSearchCommand, type ParsedSearchCommand } from "./search-command.ts";
+import { executeShellCommand } from "./shell-exec.ts";
 
 export type CompoundOp = "&&" | "||" | ";";
 

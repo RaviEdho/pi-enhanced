@@ -1,12 +1,12 @@
 import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
-import { runSubagent } from "./run.js";
+import { runSubagent } from "./run.ts";
 import {
   type BackgroundJob,
   MAX_SUBAGENT_OUTPUT_CHARS,
   type SubagentReportDetails,
   type SubagentRunOptions,
-} from "./types.js";
+} from "./types.ts";
 
 const MAX_CONCURRENT_JOBS = 3;
 const MAX_STORED_JOBS = 20;

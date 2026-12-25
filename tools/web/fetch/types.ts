@@ -28,7 +28,7 @@ export const FETCH_PROVIDER_LABELS: Record<FetchProviderId, string> = {
  * newly added provider still participates. Empty/invalid input falls back to
  * the default order. Delegates to the shared search-order resolver.
  */
-export { resolveProviderOrder as resolveFetchProviderOrder } from "../types.js";
+export { resolveProviderOrder as resolveFetchProviderOrder } from "../types.ts";
 
 export interface FetchParams {
   url: string;

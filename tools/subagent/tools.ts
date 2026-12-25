@@ -1,16 +1,16 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { EnhancedSettingsStore } from "../../ux/settings/store.js";
-import { isSubagentActive } from "./index.js";
-import { jobManager } from "./jobs.js";
-import { resolveAgySubagentExecution, resolveSubagentModelOptions } from "./model.js";
-import { runSubagent } from "./run.js";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
+import { isSubagentActive } from "./index.ts";
+import { jobManager } from "./jobs.ts";
+import { resolveAgySubagentExecution, resolveSubagentModelOptions } from "./model.ts";
+import { runSubagent } from "./run.ts";
 import {
   type BackgroundJob,
   MAX_SUBAGENT_OUTPUT_CHARS,
   type SubagentResult,
-} from "./types.js";
+} from "./types.ts";
 
 const SubagentParametersSchema = Type.Object({
   task: Type.String({
