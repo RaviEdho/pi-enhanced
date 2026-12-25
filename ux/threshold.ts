@@ -4,7 +4,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { AGY_USAGE_PROVIDER_ID } from "./usage/antigravity.ts";
+import { AGY_PROVIDER_ID as AGY_USAGE_PROVIDER_ID } from "../tools/antigravity/catalog.ts";
 import { COMPACTION_THRESHOLD_DEFAULT_VALUE } from "./settings/types.ts";
 import { EnhancedSettingsStore } from "./settings/store.ts";
 import {

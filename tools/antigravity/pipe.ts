@@ -13,16 +13,15 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import { openConversation, PIPE_IDLE_TIMEOUT_MS, type Conversation } from "./acp-session.ts";
+import { isAgyModel, loadCachedModels, toAgentConfig, type AgyModelEntry, AGY_PROVIDER_ID, clampAgyContextUsage, clampEffort, getAgyContextWindow } from "./catalog.ts";
 import {
-  AGY_PROVIDER_ID,
-  clampAgyContextUsage,
-  clampEffort,
-  getAgyContextWindow,
-  isAgyModel,
-  loadCachedModels,
-  toAgentConfig,
-  type AgyModelEntry,
-} from "./catalog.ts";
+  currentPipeEffort,
+  hasPriorPipeTurn,
+  isPipeArmed,
+  isPipeRunning,
+  pipeSharedState,
+  rejectIfPipeBusy,
+} from "./pipe-state.ts";
 import { detectAgy, getConfiguredAgyToolPermission } from "./detect.ts";
 import { PipeLoader } from "./loader.ts";
 import {
@@ -190,30 +189,63 @@ export interface SyncPipeSessionResult {
   error?: string;
 }
 
+let _conversationEffort: string | undefined;
+let _sessionBinding: { sessionId: string; cwd: string } | undefined;
+let _pendingResume: string | undefined;
+let _pendingForkFrom: string | undefined;
+
 const state: PipeState = {
-  armed: false,
+  get armed() {
+    return pipeSharedState.armed;
+  },
+  set armed(value: boolean) {
+    pipeSharedState.armed = value;
+  },
+  get running() {
+    return pipeSharedState.running;
+  },
+  set running(value: boolean) {
+    pipeSharedState.running = value;
+  },
+  get conversationEffort() {
+    return _conversationEffort;
+  },
+  set conversationEffort(value: string | undefined) {
+    _conversationEffort = value;
+    pipeSharedState.conversationEffort = value;
+  },
+  get sessionBinding() {
+    return _sessionBinding;
+  },
+  set sessionBinding(value: { sessionId: string; cwd: string } | undefined) {
+    _sessionBinding = value;
+    pipeSharedState.hasSessionBinding = Boolean(value);
+  },
+  get pendingResume() {
+    return _pendingResume;
+  },
+  set pendingResume(value: string | undefined) {
+    _pendingResume = value;
+    pipeSharedState.hasPendingResume = Boolean(value);
+  },
+  get pendingForkFrom() {
+    return _pendingForkFrom;
+  },
+  set pendingForkFrom(value: string | undefined) {
+    _pendingForkFrom = value;
+    pipeSharedState.hasPendingForkFrom = Boolean(value);
+  },
   conversationResumed: false,
   cwd: process.cwd(),
-  running: false,
 };
 
-export function isPipeArmed(): boolean {
-  return state.armed;
-}
-
-export function isPipeRunning(): boolean {
-  return state.running;
-}
-
-/**
- * If Antigravity pipe mode is currently executing a turn, warn the user and
- * return `true` so callers do not start a concurrent turn.
- */
-export function rejectIfPipeBusy(ctx: ExtensionContext): boolean {
-  if (!state.running) return false;
-  notifyWarning(ctx, "Antigravity is already running a turn. Wait for it to finish or cancel it first.");
-  return true;
-}
+export {
+  currentPipeEffort,
+  hasPriorPipeTurn,
+  isPipeArmed,
+  isPipeRunning,
+  rejectIfPipeBusy,
+};
 
 /**
  * Whether `ctx` still belongs to the active session.
@@ -230,26 +262,6 @@ function ctxIsLive(ctx: ExtensionContext): boolean {
   } catch {
     return false;
   }
-}
-
-/** Whether the active transcript branch has prior Antigravity activity to continue from. */export function hasPriorPipeTurn(ctx: ExtensionContext): boolean {
-  if (activeBinding(ctx) || state.sessionBinding || state.pendingResume || state.pendingForkFrom) {
-    return true;
-  }
-  const branch = ctx.sessionManager?.getBranch?.() ?? [];
-  return branch.some(
-    (entry) => entry.type === "custom" && entry.customType === PIPE_ENTRY_TYPE
-  );
-}
-
-/**
- * The thinking level the currently running turn was configured with, clamped to
- * what the model offers. Only defined while a turn is actively running — once
- * idle, callers should follow live `ctx.thinkingLevel` (clamped) so `/thinking`
- * and Shift+Tab immediately update the editor border colour.
- */
-export function currentPipeEffort(): string | undefined {
-  return state.running ? state.conversationEffort : undefined;
 }
 
 function lookupModel(model: Model<Api> | undefined): AgyModelEntry | undefined {
@@ -1679,117 +1691,34 @@ export async function runPipeCompact(
   return { ok: true, message: detail };
 }
 
-/** Wire pipe-mode handlers. Call once at extension load. */
-export function registerPipeMode(pi: ExtensionAPI): void {
-  registerExternalCompactor(AGY_PROVIDER_ID, async (rawCtx) => {
-    const ctx = rawCtx as ExtensionContext;
-    return await runPipeCompact(pi, ctx, undefined, {
-      quietSpinner: true,
-      silentStatus: true,
-    });
-  });
-  const syncModel = (model: Model<Api> | undefined): boolean => {
-    const armed = isAgyModel(model);
-    const wasArmed = state.armed;
-    state.armed = armed;
-    if (armed && model?.id) {
-      const existingContext = getExternalTurnStats(AGY_PROVIDER_ID)?.context;
-      if (existingContext) {
-        const nextSize = getAgyContextWindow(model.id);
-        if (existingContext.size !== nextSize) {
-          updateExternalContext(AGY_PROVIDER_ID, { used: existingContext.used, size: nextSize });
-        }
+let pipeSubscriptionsBound = false;
+let pipeSessionInitialized = false;
+
+function syncPipeModelState(model: Model<Api> | undefined): boolean {
+  const armed = isAgyModel(model);
+  const wasArmed = state.armed;
+  state.armed = armed;
+  if (armed && model?.id) {
+    const existingContext = getExternalTurnStats(AGY_PROVIDER_ID)?.context;
+    if (existingContext) {
+      const nextSize = getAgyContextWindow(model.id);
+      if (existingContext.size !== nextSize) {
+        updateExternalContext(AGY_PROVIDER_ID, { used: existingContext.used, size: nextSize });
       }
     }
-    if (wasArmed && !armed) {
-      // Leaving Antigravity models ends the live conversation but keeps the
-      // binding, so returning to an Antigravity model resumes it rather than
-      // silently discarding its history.
-      releaseConversation();
-    }
-    return armed;
-  };
-
-  pi.on("model_select", async (event, ctx) => {
-    const armed = syncModel(event.model);
-    if (armed) await checkStaleBinding(pi, ctx);
-  });
-
-  pi.on("session_start", async (event, ctx) => {
-    state.cwd = ctx.cwd;
-    state.detection = undefined;
-    emittedToolCalls = new Set<string>();
-    settledToolCalls = new Set<string>();
-    setUiContext(ctx.ui);
-    if (ctx.hasUI) {
-      clearStepsWidget(ctx);
-      ensureTuiProbed(ctx);
-      installIdlePipeEditorHooks(pi, ctx);
-    }
-    clearPipeQueues(ctx);
-    rehydrateExternalStats(ctx);
-    // `/resume`, `/fork`, and `/reload` render transcript entries *before*
-    // `session_start` fires, so only clear on fresh startup/new (outgoing
-    // sessions already cleared in `session_shutdown`).
-    if (event.reason === "startup" || event.reason === "new") {
-      clearToolComponents();
-      clearStreamBlocks();
-      resetThinking();
-    }
+  }
+  if (wasArmed && !armed) {
+    // Leaving Antigravity models ends the live conversation but keeps the
+    // binding, so returning to an Antigravity model resumes it rather than
+    // silently discarding its history.
     releaseConversation();
-    // Resuming an Antigravity session is automatic: the binding lives in the
-    // transcript, so `pi -r`/`--continue`/`--session` continue where they left
-    // off. A binding inherited through a fork is forked via `session/fork` on
-    // the first turn so the fork keeps the parent's history on its own id.
-    state.pendingResume = undefined;
-    state.stalenessChecked = false;
-    const bound = activeBinding(ctx);
-    const owned = ownsBinding(ctx, bound);
-    state.sessionBinding = owned ? bound : undefined;
-    state.pendingForkFrom = !owned && bound ? bound.sessionId : undefined;
-    await restorePipeSessionSelection(pi, ctx, event.reason);
-    if (syncModel(ctx.model)) {
-      if (ctx.hasUI) repaint();
-      await checkStaleBinding(pi, ctx);
-    }
-  });
+  }
+  return armed;
+}
 
-  pi.on("session_tree", (_event, ctx) => {
-    rehydrateExternalStats(ctx);
-    clearToolComponents();
-    clearStreamBlocks();
-    resetThinking();
-    clearStepsWidget(ctx);
-    if (ctx.hasUI) repaint();
-  });
-
-  pi.on("session_shutdown", async () => {
-    // Pi invalidates the extension ctx right after this handler returns
-    // (`session_shutdown` → `dispose()` → `invalidate()`), and every access
-    // to it then throws. A pipe turn can still be running (for example a
-    // long `run_command` or an open elicitation), so stop it and tear down
-    // the border spinner *now*: its animation timer reads the editor border
-    // color (and through it `ctx.thinkingLevel`) on every frame, and a frame
-    // after invalidation would crash Pi with an uncaught exception.
-    state.controller?.abort();
-    disposeInstalledSpinner();
-    releaseConversation();
-    state.sessionBinding = undefined;
-    state.pendingResume = undefined;
-    state.pendingForkFrom = undefined;
-    state.stalenessChecked = false;
-    state.syncInFlight = undefined;
-    state.armed = false;
-    state.running = false;
-    clearPipeQueues();
-    emittedToolCalls = new Set<string>();
-    settledToolCalls = new Set<string>();
-    setUiContext(undefined);
-    clearToolComponents();
-    clearStreamBlocks();
-    resetThinking();
-    clearExternalTurnStats(AGY_PROVIDER_ID);
-  });
+export function ensurePipeSubscriptions(): void {
+  if (pipeSubscriptionsBound) return;
+  pipeSubscriptionsBound = true;
 
   PlanModeManager.getInstance().onModeChange(() => {
     if (!state.armed || state.running || !state.conversation) return;
@@ -1807,23 +1736,165 @@ export function registerPipeMode(pi: ExtensionAPI): void {
       releaseConversation();
     }
   });
+}
+
+export async function handlePipeModelSelect(
+  pi: ExtensionAPI,
+  event: { model?: Model<Api> },
+  ctx: ExtensionContext
+): Promise<void> {
+  ensurePipeSubscriptions();
+  const armed = syncPipeModelState(event.model);
+  if (armed) {
+    if (!pipeSessionInitialized) {
+      pipeSessionInitialized = true;
+      state.cwd = ctx.cwd;
+      setUiContext(ctx.ui);
+      if (ctx.hasUI) {
+        clearStepsWidget(ctx);
+        ensureTuiProbed(ctx);
+        installIdlePipeEditorHooks(pi, ctx);
+      }
+      rehydrateExternalStats(ctx);
+    }
+    await checkStaleBinding(pi, ctx);
+  }
+}
+
+export async function handlePipeSessionStart(
+  pi: ExtensionAPI,
+  event: { reason?: string },
+  ctx: ExtensionContext
+): Promise<void> {
+  ensurePipeSubscriptions();
+  pipeSessionInitialized = true;
+  state.cwd = ctx.cwd;
+  state.detection = undefined;
+  emittedToolCalls = new Set<string>();
+  settledToolCalls = new Set<string>();
+  setUiContext(ctx.ui);
+  if (ctx.hasUI) {
+    clearStepsWidget(ctx);
+    ensureTuiProbed(ctx);
+    installIdlePipeEditorHooks(pi, ctx);
+  }
+  clearPipeQueues(ctx);
+  rehydrateExternalStats(ctx);
+  // `/resume`, `/fork`, and `/reload` render transcript entries *before*
+  // `session_start` fires, so only clear on fresh startup/new (outgoing
+  // sessions already cleared in `session_shutdown`).
+  if (event.reason === "startup" || event.reason === "new") {
+    clearToolComponents();
+    clearStreamBlocks();
+    resetThinking();
+  }
+  releaseConversation();
+  // Resuming an Antigravity session is automatic: the binding lives in the
+  // transcript, so `pi -r`/`--continue`/`--session` continue where they left
+  // off. A binding inherited through a fork is forked via `session/fork` on
+  // the first turn so the fork keeps the parent's history on its own id.
+  state.pendingResume = undefined;
+  state.stalenessChecked = false;
+  const bound = activeBinding(ctx);
+  const owned = ownsBinding(ctx, bound);
+  state.sessionBinding = owned ? bound : undefined;
+  state.pendingForkFrom = !owned && bound ? bound.sessionId : undefined;
+  await restorePipeSessionSelection(pi, ctx, event.reason);
+  if (syncPipeModelState(ctx.model)) {
+    if (ctx.hasUI) repaint();
+    await checkStaleBinding(pi, ctx);
+  }
+}
+
+export function handlePipeSessionTree(ctx: ExtensionContext): void {
+  rehydrateExternalStats(ctx);
+  clearToolComponents();
+  clearStreamBlocks();
+  resetThinking();
+  clearStepsWidget(ctx);
+  if (ctx.hasUI) repaint();
+}
+
+export async function handlePipeSessionShutdown(): Promise<void> {
+  // Pi invalidates the extension ctx right after this handler returns
+  // (`session_shutdown` → `dispose()` → `invalidate()`), and every access
+  // to it then throws. A pipe turn can still be running (for example a
+  // long `run_command` or an open elicitation), so stop it and tear down
+  // the border spinner *now*: its animation timer reads the editor border
+  // color (and through it `ctx.thinkingLevel`) on every frame, and a frame
+  // after invalidation would crash Pi with an uncaught exception.
+  state.controller?.abort();
+  disposeInstalledSpinner();
+  releaseConversation();
+  pipeSessionInitialized = false;
+  state.sessionBinding = undefined;
+  state.pendingResume = undefined;
+  state.pendingForkFrom = undefined;
+  state.stalenessChecked = false;
+  state.syncInFlight = undefined;
+  state.armed = false;
+  state.running = false;
+  clearPipeQueues();
+  emittedToolCalls = new Set<string>();
+  settledToolCalls = new Set<string>();
+  setUiContext(undefined);
+  clearToolComponents();
+  clearStreamBlocks();
+  resetThinking();
+  clearExternalTurnStats(AGY_PROVIDER_ID);
+}
+
+export async function handlePipeInput(
+  pi: ExtensionAPI,
+  event: { text: string; images?: ReadonlyArray<ImageContent> },
+  ctx: ExtensionContext
+): Promise<{ action: "continue" | "handled" }> {
+  if (!state.armed) return { action: "continue" };
+  const images = (event.images ?? []).filter(
+    (image): image is ImageContent => Boolean(image?.data && image?.mimeType)
+  );
+  const text = event.text.trim();
+  if (!text && images.length === 0) return { action: "continue" };
+
+  const compact = images.length === 0 ? parseCompactCommand(text) : undefined;
+  if (compact) {
+    await runPipeCompact(pi, ctx, compact.instructions);
+    return { action: "handled" };
+  }
+
+  await runPipeWithPlanLoop(pi, ctx, text, { images });
+  return { action: "handled" };
+}
+
+/** Wire pipe-mode handlers. Call once at extension load. */
+export function registerPipeMode(pi: ExtensionAPI): void {
+  ensurePipeSubscriptions();
+  registerExternalCompactor(AGY_PROVIDER_ID, async (rawCtx) => {
+    const ctx = rawCtx as ExtensionContext;
+    return await runPipeCompact(pi, ctx, undefined, {
+      quietSpinner: true,
+      silentStatus: true,
+    });
+  });
+
+  pi.on("model_select", async (event, ctx) => {
+    await handlePipeModelSelect(pi, event, ctx);
+  });
+
+  pi.on("session_start", async (event, ctx) => {
+    await handlePipeSessionStart(pi, event, ctx);
+  });
+
+  pi.on("session_tree", (_event, ctx) => {
+    handlePipeSessionTree(ctx);
+  });
+
+  pi.on("session_shutdown", async () => {
+    await handlePipeSessionShutdown();
+  });
 
   pi.on("input", async (event, ctx) => {
-    if (!state.armed) return { action: "continue" as const };
-    const images = (event.images ?? []).filter(
-      (image): image is ImageContent => Boolean(image?.data && image?.mimeType)
-    );
-    const text = event.text.trim();
-    if (!text && images.length === 0) return { action: "continue" as const };
-
-    const compact = images.length === 0 ? parseCompactCommand(text) : undefined;
-    if (compact) {
-      await runPipeCompact(pi, ctx, compact.instructions);
-      return { action: "handled" as const };
-    }
-
-    await runPipeWithPlanLoop(pi, ctx, text, { images });
-    return { action: "handled" as const };
+    return await handlePipeInput(pi, event, ctx);
   });
 }
 

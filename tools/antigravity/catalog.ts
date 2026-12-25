@@ -14,10 +14,17 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { AcpError, AcpClient } from "./acp-client.ts";
-import { resolveAcpLaunchConfig } from "./detect.ts";
+import { createLazyLoader } from "../../lazy-load.ts";
 import { getAgyModelsCachePath } from "./profiles.ts";
 import type { SessionNewResult } from "./types.ts";
+
+const acpDiscovery = createLazyLoader(async () => {
+  const [{ AcpClient }, { resolveAcpLaunchConfig }] = await Promise.all([
+    import("./acp-client.ts"),
+    import("./detect.ts"),
+  ]);
+  return { AcpClient, resolveAcpLaunchConfig };
+});
 
 export const AGY_PROVIDER_ID = "google-antigravity";
 export const AGY_PROVIDER_NAME = "Google Antigravity";
@@ -149,6 +156,8 @@ export function clearCachedModels(): void {
 
 /** Discover selectable models via one short-lived ACP handshake. */
 export async function discoverModels(cwd: string, signal?: AbortSignal): Promise<AgyModelEntry[] | undefined> {
+  if (signal?.aborted) return undefined;
+  const { AcpClient, resolveAcpLaunchConfig } = await acpDiscovery.load();
   if (signal?.aborted) return undefined;
   const launch = await resolveAcpLaunchConfig();
   if (signal?.aborted) return undefined;
@@ -344,10 +353,12 @@ export function registerModelCatalog(
       maxTokens: MAX_OUTPUT_TOKENS,
       input: ["text", "image"],
       route() {
-        throw new AcpError(
+        const err = new Error(
           `'${AGY_PROVIDER_ID}/${model.id}' is handled by Antigravity's own agent loop (pipe mode), not by Pi. ` +
             "Pi never streams this model. If this appears, the turn bypassed pipe mode — report it."
         );
+        err.name = "AcpError";
+        throw err;
       },
     });
   }

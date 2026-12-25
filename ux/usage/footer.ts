@@ -5,32 +5,15 @@ import type {
   ReadonlyFooterDataProvider,
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { AccountBalancer, isAccountEligibleForModel } from "../../accounts/balancer.ts";
-import { DEFAULT_CACHE_TTL_MS, QuotaManager } from "../../accounts/quota.ts";
-import { AccountStore } from "../../accounts/store.ts";
-import { isProviderNetworkEnabled } from "../../providers/network.ts";
+import { createLazyLoader } from "../../lazy-load.ts";
 import { GIT_COMMAND_FINISHED } from "../../tools/git/events.ts";
-import {
-  AGY_FOOTER_CACHE_TTL_MS,
-  AGY_QUOTA_CACHE_KEY,
-  AGY_USAGE_PROVIDER_ID,
-  AGY_USAGE_TIMEOUT_MS,
-  fetchAntigravityUsage,
-  getAntigravityUsageFailure,
-} from "./antigravity.ts";
-import { getActiveAgyUsageIdentity } from "../../tools/antigravity/profiles.ts";
-import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.ts";
-import { getOpenKodoUsageFailure } from "./openkodo.ts";
-import { getSailUsageFailure } from "./sail.ts";
-import { getOpenCodeGoEnvAccount, isOpenCodeGoEndpoint, OPENCODE_GO_ID } from "../../providers/opencode-go/credentials.ts";
-import { getOpenCodeGoUsageFailure } from "./opencode-go.ts";
 import { PlanModeManager } from "../plan/manager.ts";
 import { EnhancedSettingsStore } from "../settings/store.ts";
 import { makeProgressBar } from "./format.ts";
 import { FooterStatsCache, type FooterStats } from "./stats.ts";
 import { formatGitStatus, GitStatusMonitor, type GitStatus } from "./git-status.ts";
-import { balanceDisplayValue, bucketDisplayFraction, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.ts";
-import type { ProviderUsageReport, QuotaBucket } from "./types.ts";
+import { bucketDisplayFraction, bucketTimeElapsed, hasValidReset } from "./buckets.ts";
+import type { QuotaBucket } from "./types.ts";
 import {
   EXTERNAL_AUTH_CHANGED,
   EXTERNAL_TURN_SETTLED,
@@ -39,8 +22,9 @@ import {
   type ExternalTurnStats,
   type TotalExternalTurnStats,
 } from "./external-stats.ts";
-import { fallbackUsageIdentity, usageAccountIdentity } from "./identity.ts";
 import { normalizeWindowToken, quotaWindowSeconds as resolveWindowSeconds, quotaWindowShortLabel, QUOTA_WINDOW } from "./windows.ts";
+
+const footerQuota = createLazyLoader(() => import("./footer-quota.ts"));
 
 function formatTokens(count: number): string {
   if (count < 1000) return count.toString();
@@ -75,42 +59,9 @@ function formatCwd(cwd: string, home: string | undefined): string {
   return relativeToHome === "" ? "~" : `~${sep}${relativeToHome}`;
 }
 
-interface KeyBuckets {
-  primary?: QuotaBucket;
-  secondary: QuotaBucket[];
-  balances: QuotaBucket[];
-}
-
 /** Resolve durations for ordering only; never invent a marker interval. */
 function quotaWindowSeconds(bucket: QuotaBucket): number {
   return resolveWindowSeconds(bucket.window, bucket.windowSeconds);
-}
-
-function extractKeyBuckets(report: ProviderUsageReport, modelId?: string): KeyBuckets {
-  const all = report.groups.flatMap((group) => group.buckets);
-  let balances = all.filter((bucket) => isValueBucket(bucket) && (bucket.balanceAmount ?? bucket.balanceUsd) !== 0);
-  if (report.providerId === "sail") {
-    balances = balances.filter((bucket) => bucket.bucketId === "sail-credits");
-  }
-  let windows = all.filter((bucket) => !isValueBucket(bucket));
-
-  if (report.providerId === AGY_USAGE_PROVIDER_ID) {
-    const model = (modelId || "").toLowerCase();
-    const prefix = model.includes("claude") || model.includes("gpt") ? "3p" : "gemini";
-    const filtered = windows.filter((bucket) => bucket.bucketId.toLowerCase().includes(prefix));
-    if (filtered.length > 0) windows = filtered;
-  } else if (report.providerId === "openai-codex") {
-    // Shared chat limits only, excluding feature-specific quotas.
-    windows = windows.filter((bucket) => bucket.bucketId === "codex-primary" || bucket.bucketId === "codex-secondary");
-  } else if (report.providerId === "tokenharbor") {
-    // Account Pass usage is not evidence that a paid model is Pass-covered.
-    // Keep free and Pass allowances distinct; never show a free budget for paid calls.
-    const bucketId = modelId?.endsWith(":free") ? "tokenharbor-free" : "tokenharbor-pass";
-    windows = windows.filter((bucket) => bucket.bucketId === bucketId);
-  }
-
-  windows.sort((a, b) => quotaWindowSeconds(b) - quotaWindowSeconds(a));
-  return { primary: windows[0], secondary: windows.slice(1), balances };
 }
 
 /** Fit mode, directory, Git and (with quota enabled) model on one line. */
@@ -189,89 +140,6 @@ function bucketWindowLabel(bucket: QuotaBucket): string {
 
 function quotaTimer(bucket: QuotaBucket, now: number): string {
   return bucket.resetTime && hasValidReset(bucket) ? ` (${formatFooterCountdown(bucket.resetTime, now)})` : "";
-}
-
-interface FooterUsage {
-  account: string;
-  primary?: QuotaBucket;
-  secondary?: QuotaBucket[];
-  details?: string[];
-  message?: string;
-}
-
-/** Keep the account, windows and ancillary details separate for responsive layout. */
-function describeUsageReport(report: ProviderUsageReport, account: string, modelId: string): FooterUsage {
-  if (report.error && report.groups.length === 0) {
-    return { account, message: "Quota unavailable" };
-  }
-  const { primary, secondary, balances } = extractKeyBuckets(report, modelId);
-  const details: string[] = [];
-  if (primary) {
-    if (primary.enabled === false) details.push("disabled");
-    else if (primary.exhausted === true) details.push("exhausted");
-    else if (primary.exhausted === false && primary.usedFraction >= 1) details.push("not exhausted");
-  }
-  for (const balance of balances) {
-    details.push(`${balance.displayName}: ${balanceDisplayValue(balance) || "unavailable"}`);
-  }
-  if (primary || details.length) {
-    return { account, primary, secondary: secondary.filter((bucket) => bucket.usedFraction > 0), details };
-  }
-  const hasZeroBalance = report.groups.some((group) => group.buckets.some((bucket) =>
-    isValueBucket(bucket) && (bucket.balanceAmount ?? bucket.balanceUsd) === 0
-  ));
-  if (hasZeroBalance || (report.providerId === "ollama-cloud" && report.groups.length > 0)) return { account };
-  const summary = report.providerId === "ollama-cloud" ? undefined : report.capacitySummaryShort || report.capacitySummary;
-  const message = summary || (report.error || report.quotaUnavailableReason ? "Quota unavailable" : "No quota limits reported");
-  return { account, message };
-}
-
-/** Look up the active account's cached quota data; layout never triggers a refresh. */
-function getFooterUsage(ctx: ExtensionContext, now: number): FooterUsage | undefined {
-  const model = ctx.model;
-  if (!model) return;
-
-  const isGo = model.provider === OPENCODE_GO_ID;
-  if (isGo && !isOpenCodeGoEndpoint(model.baseUrl)) return;
-  const balancer = AccountBalancer.getInstance();
-  const sessionId = ctx.sessionManager?.getSessionId?.();
-  const account = balancer.getSessionAccount(model.provider, sessionId, model.id)
-    ?? (isGo ? getOpenCodeGoEnvAccount() : undefined);
-
-  if (!account) {
-    if (model.provider === AGY_USAGE_PROVIDER_ID) {
-      const accountLabel = getActiveAgyUsageIdentity({ compact: true });
-      const report = QuotaManager.getInstance().getReport(AGY_QUOTA_CACHE_KEY)
-        ?? getAntigravityUsageFailure();
-      return report ? describeUsageReport(report, accountLabel, model.id)
-        : { account: accountLabel, message: isProviderNetworkEnabled() ? "···" : "offline" };
-    }
-    if (model.provider !== "ollama-cloud") return;
-    const auth = getOllamaFallbackAuth(250);
-    if (!auth) return;
-    const key = `ollama-cloud-fallback:${getOllamaCredentialId(auth.token)}`;
-    const report = QuotaManager.getInstance().getReport(key);
-    const identity = fallbackUsageIdentity(auth.label, auth.token);
-    return report ? describeUsageReport(report, identity, model.id)
-      : { account: identity, message: isProviderNetworkEnabled() ? "···" : "offline" };
-  }
-
-  const prefix = usageAccountIdentity(account);
-  // Check 429 cooldown
-  if (account.blockedUntil && account.blockedUntil > now) {
-    const remainingSec = Math.ceil((account.blockedUntil - now) / 1000);
-    const mins = Math.floor(remainingSec / 60);
-    const secs = remainingSec % 60;
-    const cooldownStr = mins > 0 ? `${mins}m${secs}s` : `${secs}s`;
-    return { account: prefix, message: `[COOLDOWN ~${cooldownStr}]` };
-  }
-
-  const report = QuotaManager.getInstance().getReport(account.id)
-    ?? (account.provider === "openkodo" && account.apiKey ? getOpenKodoUsageFailure(account.apiKey) : undefined)
-    ?? (account.provider === "sail" && account.apiKey ? getSailUsageFailure(account.apiKey) : undefined)
-    ?? (isGo && account.apiKey ? getOpenCodeGoUsageFailure(account.apiKey) : undefined);
-  return report ? describeUsageReport(report, prefix, model.id)
-    : { account: prefix, message: isProviderNetworkEnabled() ? "···" : "offline" };
 }
 
 interface FooterStatParts {
@@ -429,7 +297,7 @@ function renderFooterLine2(
 ): string {
   if (width <= 0) return "";
   const now = Date.now();
-  const usage = getFooterUsage(ctx, now);
+  const usage = footerQuota.peek()?.getFooterUsage(ctx, now);
   const statParts = buildStatsParts(stats, theme);
   const primary = usage?.primary;
   let left = formatStats(statParts);
@@ -516,121 +384,6 @@ const RUNNING_CACHE_TTL_MS = 15 * 1000; // 15 seconds cache TTL while model is a
 const TOOL_CALL_THROTTLE_MS = 15 * 1000; // Throttle tool call quota checks to once every 15s
 const IDLE_POLL_INTERVAL_MS = 2 * 60 * 1000; // Background idle quota poll every 2 minutes
 
-async function refreshAntigravityQuota(maxAgeMs = AGY_FOOTER_CACHE_TTL_MS): Promise<void> {
-  if (!isProviderNetworkEnabled()) return;
-  await QuotaManager.getInstance().refreshReport(
-    AGY_QUOTA_CACHE_KEY,
-    () => fetchAntigravityUsage(AbortSignal.timeout(AGY_USAGE_TIMEOUT_MS)),
-    maxAgeMs,
-  );
-}
-
-async function refreshOllamaFallback(): Promise<void> {
-  if (!isProviderNetworkEnabled()) return;
-  const auth = getOllamaFallbackAuth();
-  if (!auth) return;
-  await QuotaManager.getInstance().refreshReport(
-    `ollama-cloud-fallback:${getOllamaCredentialId(auth.token)}`,
-    () => fetchOllamaCloudUsage(auth.token, fallbackUsageIdentity(auth.label, auth.token), AbortSignal.timeout(5000)), 60_000,
-  );
-}
-
-/**
- * Triggers a non-blocking background quota refresh for all eligible candidate accounts
- * of the currently active model provider.
- */
-async function refreshCandidateAccounts(
-  ctx: ExtensionContext,
-  force: boolean = false
-): Promise<void> {
-  if (!isProviderNetworkEnabled()) return;
-  let model;
-  try {
-    model = ctx.model;
-  } catch {
-    return;
-  }
-  if (!model) return;
-
-  const store = AccountStore.getInstance();
-  const balancer = AccountBalancer.getInstance();
-  const allAccounts = store.list(model.provider);
-  if (model.provider === OPENCODE_GO_ID) {
-    if (!isOpenCodeGoEndpoint(model.baseUrl)) return;
-    const envAccount = allAccounts.length === 0 ? getOpenCodeGoEnvAccount() : undefined;
-    if (envAccount) allAccounts.push(envAccount);
-  }
-  const candidates = allAccounts.filter(
-    (acc) => !acc.disabledCause && isAccountEligibleForModel(acc, model.id)
-  );
-  if (candidates.length === 0) {
-    if (model.provider === "ollama-cloud") await refreshOllamaFallback();
-    else if (model.provider === AGY_USAGE_PROVIDER_ID) await refreshAntigravityQuota(force ? 0 : AGY_FOOTER_CACHE_TTL_MS);
-    return;
-  }
-
-  const quotaManager = QuotaManager.getInstance();
-  const maxAgeMs = force ? 0 : DEFAULT_CACHE_TTL_MS;
-
-  await Promise.allSettled(
-    candidates.map(async (account) => {
-      try {
-        const token = account.provider === "ollama-cloud" && account.apiKey ? account.apiKey : await balancer.ensureFreshToken(account);
-        await quotaManager.ensureFreshQuota(
-          account,
-          token,
-          account.provider === OPENCODE_GO_ID ? undefined : AbortSignal.timeout(5000),
-          maxAgeMs
-        );
-      } catch {
-        // Non-fatal background refresh error
-      }
-    })
-  );
-}
-
-/**
- * Triggers a non-blocking background quota refresh for the currently active session account.
- */
-async function refreshSessionAccountQuota(
-  ctx: ExtensionContext,
-  maxAgeMs: number = 0
-): Promise<void> {
-  if (!isProviderNetworkEnabled()) return;
-  let model;
-  try {
-    model = ctx.model;
-  } catch {
-    return;
-  }
-  if (!model) return;
-
-  const balancer = AccountBalancer.getInstance();
-  const sessionId = ctx.sessionManager?.getSessionId?.();
-  const isGo = model.provider === OPENCODE_GO_ID;
-  if (isGo && !isOpenCodeGoEndpoint(model.baseUrl)) return;
-  const account = balancer.getSessionAccount(model.provider, sessionId, model.id)
-    ?? (isGo ? getOpenCodeGoEnvAccount() : undefined);
-  if (!account) {
-    if (model.provider === "ollama-cloud") await refreshOllamaFallback();
-    else if (model.provider === AGY_USAGE_PROVIDER_ID) await refreshAntigravityQuota(maxAgeMs);
-    return;
-  }
-
-  const quotaManager = QuotaManager.getInstance();
-  try {
-    const token = account.provider === "ollama-cloud" && account.apiKey ? account.apiKey : await balancer.ensureFreshToken(account);
-    await quotaManager.ensureFreshQuota(
-      account,
-      token,
-      isGo ? undefined : AbortSignal.timeout(5000),
-      maxAgeMs
-    );
-  } catch {
-    // Non-fatal background refresh
-  }
-}
-
 /**
  * Registers the custom footer displaying:
  * - Line 1: Directory on left, Model ID & thinking level on far right.
@@ -642,6 +395,7 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
   let activeTui: { requestRender: () => void } | undefined;
   let gitMonitor: GitStatusMonitor | undefined;
   let idleTimer: NodeJS.Timeout | undefined;
+  let startupTimer: NodeJS.Timeout | undefined;
   let currentCtx: ExtensionContext | undefined;
   let lastToolCheckAt = 0;
   const statsCache = new FooterStatsCache();
@@ -673,15 +427,20 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
     unsubscribeExternalAuth = undefined;
   }
 
-  function bindListeners(): void {
-    unbindListeners();
-
-    // Re-render UI immediately whenever QuotaManager stores fresh quota reports or settings change
-    unsubscribeQuota = QuotaManager.getInstance().onQuotaUpdate(() => {
+  function bindQuotaListener(quotaMod: Awaited<ReturnType<typeof footerQuota.load>>): void {
+    if (unsubscribeQuota || !currentCtx) return;
+    unsubscribeQuota = quotaMod.onFooterQuotaUpdate(() => {
       if (EnhancedSettingsStore.getInstance().get("usage.showFooter")) {
         activeTui?.requestRender();
       }
     });
+  }
+
+  function bindListeners(): void {
+    unbindListeners();
+
+    const loaded = footerQuota.peek();
+    if (loaded) bindQuotaListener(loaded);
 
     unsubscribeSettings = EnhancedSettingsStore.getInstance().onChange((_settings, changedKey) => {
       if (
@@ -706,7 +465,7 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
     unsubscribeExternalTurn = pi.events.on(EXTERNAL_TURN_SETTLED, () => {
       gitMonitor?.scheduleRefresh();
       statsCache.invalidate();
-      if (currentCtx) refreshQuota(currentCtx, refreshSessionAccountQuota(currentCtx, 0));
+      if (currentCtx) refreshQuota(currentCtx, (mod) => mod.refreshSessionAccountQuota(currentCtx!, 0));
     });
 
     unsubscribeExternalAuth = pi.events.on(EXTERNAL_AUTH_CHANGED, () => {
@@ -716,10 +475,20 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
     });
   }
 
-  function refreshQuota(ctx: ExtensionContext, refresh: Promise<void>): void {
-    void refresh.then(() => {
+  function refreshQuota(
+    ctx: ExtensionContext,
+    run: (mod: Awaited<ReturnType<typeof footerQuota.load>>) => Promise<void>,
+  ): void {
+    void footerQuota.load().then(async (mod) => {
+      if (currentCtx !== ctx) return;
+      const wasUnbound = !unsubscribeQuota;
+      bindQuotaListener(mod);
+      if (wasUnbound && EnhancedSettingsStore.getInstance().get("usage.showFooter")) {
+        activeTui?.requestRender();
+      }
+      await run(mod);
       // A failed first Go/Antigravity lookup doesn't publish a successful cache update.
-      if (currentCtx === ctx && (ctx.model?.provider === OPENCODE_GO_ID || ctx.model?.provider === AGY_USAGE_PROVIDER_ID)) {
+      if (currentCtx === ctx && mod.needsPostRefreshRender(ctx.model?.provider)) {
         activeTui?.requestRender();
       }
     }).catch(() => {});
@@ -733,7 +502,11 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
       gitMonitor?.dispose();
       const monitor = new GitStatusMonitor(ctx.sessionManager.getCwd(), () => tui.requestRender());
       gitMonitor = monitor;
-      monitor.start();
+      // Defer initial git spawn until after first paint and input readiness.
+      const startGit = setTimeout(() => {
+        if (gitMonitor === monitor) monitor.start();
+      }, 50);
+      startGit.unref?.();
       const unsub = footerData?.onBranchChange?.(() => {
         monitor.scheduleRefresh();
         tui.requestRender();
@@ -741,6 +514,7 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
 
       return {
         dispose() {
+          clearTimeout(startGit);
           statsCache.invalidate();
           unsub?.();
           monitor.dispose();
@@ -784,19 +558,31 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
   }
 
   pi.on("session_start", async (_event, ctx) => {
+    if (startupTimer) {
+      clearTimeout(startupTimer);
+      startupTimer = undefined;
+    }
     statsCache.invalidate();
     currentCtx = ctx;
     bindListeners();
     applyFooter(ctx);
 
-    // Non-blocking fresh parallel check for all candidate accounts on startup
-    refreshQuota(ctx, refreshCandidateAccounts(ctx, true));
+    // Defer loading heavy quota scrapers & initial account polling past the
+    // initial TUI paint and input poll phase so first keystrokes are never blocked.
+    startupTimer = setTimeout(() => {
+      startupTimer = undefined;
+      if (currentCtx === ctx) {
+        refreshQuota(ctx, (mod) => mod.refreshCandidateAccounts(ctx, true));
+      }
+    }, 150);
+    startupTimer.unref?.();
 
     // Periodic idle background check every 2 minutes
     if (idleTimer) clearInterval(idleTimer);
     idleTimer = setInterval(() => {
       if (currentCtx && currentCtx.isIdle()) {
-        refreshQuota(currentCtx, refreshCandidateAccounts(currentCtx, false));
+        const active = currentCtx;
+        refreshQuota(active, (mod) => mod.refreshCandidateAccounts(active, false));
       }
     }, IDLE_POLL_INTERVAL_MS);
     idleTimer.unref?.();
@@ -812,7 +598,7 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
     const now = Date.now();
     if (now - lastToolCheckAt >= TOOL_CALL_THROTTLE_MS) {
       lastToolCheckAt = now;
-      refreshQuota(ctx, refreshSessionAccountQuota(ctx, RUNNING_CACHE_TTL_MS));
+      refreshQuota(ctx, (mod) => mod.refreshSessionAccountQuota(ctx, RUNNING_CACHE_TTL_MS));
     }
     return undefined;
   });
@@ -824,17 +610,21 @@ export function registerUsageFooter(pi: ExtensionAPI): void {
     statsCache.invalidate();
     currentCtx = ctx;
     // Turn completed: always trigger fresh quota fetch to capture latest token consumption
-    refreshQuota(ctx, refreshSessionAccountQuota(ctx, 0));
+    refreshQuota(ctx, (mod) => mod.refreshSessionAccountQuota(ctx, 0));
   });
 
   pi.on("model_select", (_event, ctx) => {
     statsCache.invalidate();
     currentCtx = ctx;
     // Non-blocking fresh parallel check for new model's candidate accounts
-    refreshQuota(ctx, refreshCandidateAccounts(ctx, true));
+    refreshQuota(ctx, (mod) => mod.refreshCandidateAccounts(ctx, true));
   });
 
   pi.on("session_shutdown", () => {
+    if (startupTimer) {
+      clearTimeout(startupTimer);
+      startupTimer = undefined;
+    }
     gitMonitor?.dispose();
     gitMonitor = undefined;
     statsCache.invalidate();

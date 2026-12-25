@@ -13,7 +13,7 @@ import {
   SETTING_DEFINITIONS,
 } from "../settings/types.ts";
 import type { CompactionThreshold } from "../settings/types.ts";
-import { AGY_USAGE_PROVIDER_ID } from "../usage/antigravity.ts";
+import { AGY_PROVIDER_ID as AGY_USAGE_PROVIDER_ID } from "../../tools/antigravity/catalog.ts";
 import { getExternalTurnStats } from "../usage/external-stats.ts";
 import type {
   CategoryBreakdown,

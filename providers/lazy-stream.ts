@@ -6,18 +6,7 @@ import {
   type Model,
   type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-
-let loadGate: Promise<void> = Promise.resolve();
-
-/**
- * Serialize lazy module loading so concurrent first-request streams across
- * providers never race inside jiti's non-reentrant TypeScript evaluator.
- */
-function serializeLoad<T>(load: () => Promise<T>): Promise<T> {
-  const run = loadGate.then(load, load);
-  loadGate = run.then(() => undefined, () => undefined);
-  return run;
-}
+import { serializeLazyLoad } from "../lazy-load.ts";
 
 /** Load inference-only code on the first request while retaining Pi's synchronous stream API. */
 export function lazyStream(
@@ -46,7 +35,7 @@ export function lazyStream(
   void (async () => {
     try {
       options?.signal?.throwIfAborted();
-      const start = await serializeLoad(async () => {
+      const start = await serializeLazyLoad(async () => {
         options?.signal?.throwIfAborted();
         return await load();
       });

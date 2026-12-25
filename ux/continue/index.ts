@@ -4,15 +4,17 @@ import type {
   InputEvent,
   InputEventResult,
 } from "@earendil-works/pi-coding-agent";
+import { createLazyLoader } from "../../lazy-load.ts";
 import { isAgyModel } from "../../tools/antigravity/catalog.ts";
 import {
   hasPriorPipeTurn,
   isPipeArmed,
   rejectIfPipeBusy,
-  runPipeContinuation,
-} from "../../tools/antigravity/pipe.ts";
+} from "../../tools/antigravity/pipe-state.ts";
 import { EnhancedSettingsStore } from "../settings/store.ts";
 import { MANUAL_CONTINUE_PROMPT } from "./prompt.ts";
+
+const pipeModule = createLazyLoader(() => import("../../tools/antigravity/pipe.ts"));
 
 /**
  * Registers the "." (literal dot) continue shortcut.
@@ -53,6 +55,7 @@ export function registerContinueShortcut(pi: ExtensionAPI): void {
       if (!hasPriorAssistantMessage && !hasPriorPipeTurn(ctx)) {
         return { action: "continue" };
       }
+      const { runPipeContinuation } = await pipeModule.load();
       await runPipeContinuation(pi, ctx, MANUAL_CONTINUE_PROMPT);
       return { action: "handled" };
     }

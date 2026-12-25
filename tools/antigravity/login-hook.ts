@@ -21,21 +21,18 @@ import type {
   Provider,
 } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createLazyLoader } from "../../lazy-load.ts";
 import {
   AGY_PROVIDER_ID,
   AGY_PROVIDER_NAME,
   isGatewayChildProcess,
   type AgyModelEntry,
 } from "./catalog.ts";
-import {
-  checkAgyAuthStatus,
-  detectAgy,
-  isAgyInstalled,
-  resolveAgyCommand,
-} from "./detect.ts";
-import { loginAgyCli, logoutAgyCli, setupAgyCli } from "./lifecycle.ts";
-import { isPipeRunning } from "./pipe.ts";
+import { isPipeRunning } from "./pipe-state.ts";
 import { getActiveAgyProfile } from "./profiles.ts";
+
+const detectModule = createLazyLoader(() => import("./detect.ts"));
+const lifecycleModule = createLazyLoader(() => import("./lifecycle.ts"));
 
 const AUTH_PROBE_TTL_MS = 5_000;
 
@@ -85,8 +82,9 @@ export interface AgyLoginHookController {
   restore(): void;
 }
 
-function hasLocalAgyBinary(): boolean {
-  return isAgyInstalled();
+function hasLocalAgyBinarySync(): boolean | undefined {
+  const detect = detectModule.peek();
+  return detect ? detect.isAgyInstalled() : undefined;
 }
 
 function stripAntigravityPrefix(message: string): string {
@@ -162,10 +160,12 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
   let cachedSignedIn: boolean | undefined;
   let lastProbeAt = 0;
   let probeInFlight: Promise<void> | undefined;
+  let deferredProbe: NodeJS.Timeout | undefined;
 
   const isSignedIn = (): boolean => {
     if (cachedSignedIn !== undefined) return cachedSignedIn;
-    return hasLocalAgyBinary() && options.hasModels();
+    const localInstalled = hasLocalAgyBinarySync();
+    return (localInstalled ?? true) && options.hasModels();
   };
 
   const setSignedIn = (signedIn: boolean | undefined): void => {
@@ -177,16 +177,24 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
     if (isGatewayChildProcess()) return;
     const now = Date.now();
     if (!force && (probeInFlight || now - lastProbeAt < AUTH_PROBE_TTL_MS)) return;
-    if (!hasLocalAgyBinary()) {
+    if (hasLocalAgyBinarySync() === false) {
       cachedSignedIn = false;
       lastProbeAt = now;
       return;
     }
 
-    const probe = checkAgyAuthStatus(resolveAgyCommand())
-      .then((status) => {
-        cachedSignedIn = status.supported ? status.signedIn : options.hasModels();
-        lastProbeAt = Date.now();
+    const probe = detectModule
+      .load()
+      .then(({ checkAgyAuthStatus, isAgyInstalled, resolveAgyCommand }) => {
+        if (!isAgyInstalled()) {
+          cachedSignedIn = false;
+          lastProbeAt = Date.now();
+          return;
+        }
+        return checkAgyAuthStatus(resolveAgyCommand()).then((status) => {
+          cachedSignedIn = status.supported ? status.signedIn : options.hasModels();
+          lastProbeAt = Date.now();
+        });
       })
       .catch(() => {
         // Keep last known state on transient probe failures.
@@ -198,6 +206,10 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
   };
 
   const restore = (): void => {
+    if (deferredProbe) {
+      clearTimeout(deferredProbe);
+      deferredProbe = undefined;
+    }
     restoreRuntime?.();
     restoreRuntime = undefined;
     hookedRuntime = undefined;
@@ -207,7 +219,17 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
   const attach = (ctx: ExtensionContext): void => {
     if (isGatewayChildProcess()) return;
     currentCtx = ctx;
-    refreshAuthStatus(false);
+    if (deferredProbe) {
+      clearTimeout(deferredProbe);
+      deferredProbe = undefined;
+    }
+    // Defer CLI auth probing past initial paint and input readiness; /login and
+    // /logout also trigger an immediate probe on demand.
+    deferredProbe = setTimeout(() => {
+      deferredProbe = undefined;
+      if (currentCtx === ctx) refreshAuthStatus(false);
+    }, 350);
+    deferredProbe.unref?.();
 
     const modelRegistry = ctx.modelRegistry as unknown as { runtime?: HookableModelRuntime };
     const runtime = modelRegistry?.runtime;
@@ -223,7 +245,8 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
 
     const resolveSignedIn = async (signal?: AbortSignal): Promise<boolean> => {
       if (isGatewayChildProcess()) return false;
-      if (!hasLocalAgyBinary()) {
+      const { isAgyInstalled } = await raceAbort(detectModule.load(), signal, "Cancelled");
+      if (!isAgyInstalled()) {
         cachedSignedIn = false;
         lastProbeAt = Date.now();
         return false;
@@ -344,10 +367,13 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
       }
 
       interaction?.notify?.({ type: "progress", message: "Checking Antigravity CLI..." });
+      const { detectAgy } = await raceAbort(detectModule.load(), interaction?.signal);
       const detection = await raceAbort(detectAgy(), interaction?.signal);
       if (interaction?.signal?.aborted) {
         throw new Error("Login cancelled");
       }
+
+      const { loginAgyCli, setupAgyCli } = await raceAbort(lifecycleModule.load(), interaction?.signal);
 
       let models: AgyModelEntry[] = [];
       let pluginSynced = false;
@@ -449,6 +475,7 @@ export function createAgyLoginHook(options: AgyLoginHookOptions): AgyLoginHookCo
               throw new Error("Logout cancelled");
             }
 
+            const { logoutAgyCli } = await raceAbort(lifecycleModule.load(), logoutOptions?.signal, "Logout cancelled");
             const result = await logoutAgyCli(activeCtx, {
               skipConfirm: true,
               signal: logoutOptions?.signal,

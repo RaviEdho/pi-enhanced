@@ -1,21 +1,44 @@
 import { existsSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createLazyLoader } from "../../lazy-load.ts";
 import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
-import { executeShellCommand } from "./cli.ts";
-import { executeCompoundSearch, parseCompoundSearch, type ParsedCompoundSearch } from "./compound.ts";
-import { disposeScoutIndex, executeParsedSearch } from "./engine.ts";
-import { resolveTargetPath } from "./external.ts";
-import { appendScoutFooter, formatCursorNoticeForShell, stripScoutCursorPrefix } from "./formatter.ts";
-import { FrecencyTracker } from "./frecency.ts";
-import {
-  parseSearchCommand,
-  type ParsedSearchCommand,
-} from "./search-command.ts";
+import type { ParsedCompoundSearch } from "./compound.ts";
+import type { ParsedSearchCommand } from "./search-command.ts";
 
-export {
-  parseSearchCommand,
-  type ParsedSearchCommand,
-};
+const scoutRuntime = createLazyLoader(async () => {
+  const [
+    { executeShellCommand },
+    { executeCompoundSearch, parseCompoundSearch },
+    { disposeScoutIndex, executeParsedSearch },
+    { resolveTargetPath },
+    { appendScoutFooter, formatCursorNoticeForShell, stripScoutCursorPrefix },
+    { FrecencyTracker },
+    { parseSearchCommand },
+  ] = await Promise.all([
+    import("./cli.ts"),
+    import("./compound.ts"),
+    import("./engine.ts"),
+    import("./external.ts"),
+    import("./formatter.ts"),
+    import("./frecency.ts"),
+    import("./search-command.ts"),
+  ]);
+  return {
+    executeShellCommand,
+    executeCompoundSearch,
+    parseCompoundSearch,
+    disposeScoutIndex,
+    executeParsedSearch,
+    resolveTargetPath,
+    appendScoutFooter,
+    formatCursorNoticeForShell,
+    stripScoutCursorPrefix,
+    FrecencyTracker,
+    parseSearchCommand,
+  };
+});
+
+export type { ParsedSearchCommand };
 
 interface PendingSearchExecution {
   command?: ParsedSearchCommand;
@@ -76,6 +99,7 @@ export function registerSearchInterceptor(
     if (!rawCmd) return;
 
     const baseCwd = ctx?.cwd || process.cwd();
+    const { parseSearchCommand, parseCompoundSearch, resolveTargetPath } = await scoutRuntime.load();
     let parsed: ParsedSearchCommand | null = null;
     let compound: ParsedCompoundSearch | null = null;
     try {
@@ -131,6 +155,15 @@ export function registerSearchInterceptor(
       typeof event.details === "object" && event.details !== null
         ? (event.details as Record<string, unknown>)
         : {};
+
+    const {
+      executeCompoundSearch,
+      executeParsedSearch,
+      executeShellCommand,
+      appendScoutFooter,
+      formatCursorNoticeForShell,
+      stripScoutCursorPrefix,
+    } = await scoutRuntime.load();
 
     try {
       if (pending.compound) {
@@ -228,10 +261,11 @@ export function registerSearchInterceptor(
 
   pi.on("session_shutdown", () => {
     pendingShellSearches.clear();
-    if (options.disposeOnShutdown) {
-      disposeScoutIndex();
+    const runtime = scoutRuntime.peek();
+    if (options.disposeOnShutdown && runtime) {
+      runtime.disposeScoutIndex();
       // Flush only an existing tracker; never initialize the search engine on exit.
-      FrecencyTracker.saveIfInitialized();
+      runtime.FrecencyTracker.saveIfInitialized();
     }
   });
 }

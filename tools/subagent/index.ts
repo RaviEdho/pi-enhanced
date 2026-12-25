@@ -1,11 +1,8 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createLazyLoader } from "../../lazy-load.ts";
 import { resolveSessionToolState } from "../../ux/settings/session.ts";
 import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
 import { jobManager, renderSubagentReportMessage } from "./jobs.ts";
-import {
-  resolveAgySubagentExecution,
-  resolveSubagentModelOptions,
-} from "./model.ts";
 import { runSubagent } from "./run.ts";
 import {
   createSubagentCancelToolDefinition,
@@ -16,6 +13,9 @@ import {
   resetConsecutiveStatusPolls,
 } from "./tools.ts";
 import type { SubagentResult } from "./types.ts";
+
+const subagentModel = createLazyLoader(() => import("./model.ts"));
+const taskLoaderModule = createLazyLoader(() => import("../../ux/task-loader.ts"));
 
 const SUBAGENT_TOOL_NAMES = [
   "subagent",
@@ -32,8 +32,6 @@ export interface SubagentSessionState {
 
 let activeSessionEnabled: boolean | undefined = undefined;
 let savedPi: ExtensionAPI | undefined = undefined;
-// Share the foreground UI import if command invocations overlap on first use.
-let loaderModulePromise: Promise<typeof import("../../ux/task-loader.ts")> | undefined;
 
 /**
  * Returns whether subagent tools are active for the current session.
@@ -86,6 +84,7 @@ async function handleSubagentCommand(args: string, ctx: ExtensionCommandContext)
     return;
   }
 
+  const { resolveSubagentModelOptions, resolveAgySubagentExecution } = await subagentModel.load();
   const selection = await resolveSubagentModelOptions(ctx, ctx.signal);
   if ("error" in selection) {
     if (ctx.hasUI) ctx.ui.notify(selection.error, "error");
@@ -123,10 +122,7 @@ async function handleSubagentCommand(args: string, ctx: ExtensionCommandContext)
   let runError: any = null;
 
   if (ctx.hasUI && typeof ctx.ui.custom === "function") {
-    const { TaskLoader } = await (loaderModulePromise ??= import("../../ux/task-loader.ts").catch((error) => {
-      loaderModulePromise = undefined;
-      throw error;
-    }));
+    const { TaskLoader } = await taskLoaderModule.load();
     const shortDesc = task.length > 40 ? `${task.slice(0, 37)}…` : task;
     result = await ctx.ui.custom<SubagentResult | null>((tui, theme, _kb, done) => {
       const loader = new TaskLoader(tui, theme, "Subagent", `Subagent: ${shortDesc} (Initializing…)`);

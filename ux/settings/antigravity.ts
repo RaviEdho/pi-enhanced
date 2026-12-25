@@ -1,5 +1,4 @@
-import { isAgyModelRef } from "../../tools/antigravity/catalog.ts";
-import { AGY_USAGE_PROVIDER_ID } from "../usage/antigravity.ts";
+import { AGY_PROVIDER_ID as AGY_USAGE_PROVIDER_ID, isAgyModelRef } from "../../tools/antigravity/catalog.ts";
 import { MODEL_SETTING_SESSION_VALUE, type EnhancedSettingKey } from "./types.ts";
 
 export interface ExternalDisabledSetting {

@@ -12,6 +12,7 @@
   },
   "include": [
     "index.ts",
+    "lazy-load.ts",
     "accounts/**/*",
     "gateway/**/*.ts",
     "providers/**/*",

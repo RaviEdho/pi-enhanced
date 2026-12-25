@@ -12,6 +12,7 @@ import { fetchKenariBillingInfo, fetchKenariPlans, filterKenariModelsForBilling,
 export async function registerKenariProvider(pi: ExtensionAPI): Promise<void> {
   const store = AccountStore.getInstance();
   let models = loadCachedModels() || DEFAULT_KENARI_MODELS;
+  let initialDiskCacheLoaded = true;
   const credentialKey = (credential?: Credential) => credential?.type === "api_key" ? credential.key
     : credential?.type === "oauth" ? getKenariApiKey(credential) : undefined;
   const getBilling = (token?: string) => {
@@ -92,6 +93,11 @@ export async function registerKenariProvider(pi: ExtensionAPI): Promise<void> {
     async refreshModels(context) {
       if (context.signal.aborted) return;
       const allowNetwork = context.allowNetwork && isProviderNetworkEnabled();
+      if (!allowNetwork && initialDiskCacheLoaded) {
+        initialDiskCacheLoaded = false;
+        return;
+      }
+      initialDiskCacheLoaded = false;
       const token = credentialKey(context.credential) || resolveKenariApiKey();
       let nextModels = loadCachedModels() || models;
       if (allowNetwork) {

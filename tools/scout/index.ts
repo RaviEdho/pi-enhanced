@@ -4,9 +4,11 @@ export {
 } from "./register.ts";
 export {
   registerSearchInterceptor,
-  parseSearchCommand,
   type SearchInterceptorOptions,
-  type ParsedSearchCommand,
 } from "./interceptor.ts";
+export {
+  parseSearchCommand,
+  type ParsedSearchCommand,
+} from "./search-command.ts";
 export { FileIndexer } from "./indexer.ts";
 export { FrecencyTracker } from "./frecency.ts";

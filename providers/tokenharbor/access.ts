@@ -1,9 +1,11 @@
-import { fetchTokenHarborUsage } from "../../ux/usage/tokenharbor.ts";
+import { createLazyLoader } from "../../lazy-load.ts";
 import { isProviderNetworkEnabled } from "../network.ts";
 import { VERIFICATION_TTL_MS } from "./constants.ts";
 import { tokenHarborCredentialHash } from "./credentials.ts";
 import { fetchTokenHarborCatalog, isTokenHarborModelVisible } from "./models.ts";
 import { parseTokenHarborReasoning, type TokenHarborReasoning } from "./reasoning.ts";
+
+const tokenHarborUsage = createLazyLoader(() => import("../../ux/usage/tokenharbor.ts"));
 
 export interface TokenHarborAccess {
   revision: number;
@@ -23,6 +25,7 @@ let revision = 0;
 export async function readTokenHarborAccess(key: string, signal?: AbortSignal): Promise<TokenHarborAccess> {
   signal?.throwIfAborted();
   const requestedRevision = ++revision;
+  const { fetchTokenHarborUsage } = await tokenHarborUsage.load();
   const [listing, report] = await Promise.all([
     fetchTokenHarborCatalog(key, signal), fetchTokenHarborUsage(key, undefined, signal),
   ]);

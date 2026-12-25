@@ -1,16 +1,23 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { createLazyLoader } from "../../lazy-load.ts";
 import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
 import { isSubagentActive } from "./index.ts";
 import { jobManager } from "./jobs.ts";
-import { resolveAgySubagentExecution, resolveSubagentModelOptions } from "./model.ts";
-import { runSubagent } from "./run.ts";
 import {
   type BackgroundJob,
   MAX_SUBAGENT_OUTPUT_CHARS,
   type SubagentResult,
 } from "./types.ts";
+
+const subagentRuntime = createLazyLoader(async () => {
+  const [{ resolveAgySubagentExecution, resolveSubagentModelOptions }, { runSubagent }] = await Promise.all([
+    import("./model.ts"),
+    import("./run.ts"),
+  ]);
+  return { resolveAgySubagentExecution, resolveSubagentModelOptions, runSubagent };
+});
 
 const SubagentParametersSchema = Type.Object({
   task: Type.String({
@@ -74,6 +81,7 @@ export function createSubagentToolDefinition(): ToolDefinition<typeof SubagentPa
         };
       }
 
+      const { resolveSubagentModelOptions, resolveAgySubagentExecution, runSubagent } = await subagentRuntime.load();
       const selection = await resolveSubagentModelOptions(ctx, signal);
       if ("error" in selection) {
         return {

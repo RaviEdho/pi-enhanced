@@ -10,7 +10,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Key } from "@earendil-works/pi-tui";
 import { isAgyModel } from "../../tools/antigravity/catalog.ts";
-import { isPipeArmed, rejectIfPipeBusy } from "../../tools/antigravity/pipe.ts";
+import { isPipeArmed, rejectIfPipeBusy } from "../../tools/antigravity/pipe-state.ts";
 import { PlanModeEditor } from "./editor.ts";
 import {
   extractLastAssistantText,

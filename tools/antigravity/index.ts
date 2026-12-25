@@ -29,8 +29,6 @@ import {
   loadCachedModels,
   clearCachedModels,
   discoverAndCacheModels,
-  catalogsEqual,
-  isGatewayChildProcess,
   AGY_PROVIDER_ID,
 } from "./catalog.ts";
 import { detectAgy } from "./detect.ts";
@@ -39,7 +37,6 @@ import {
   type AntigravityDialogAction,
   type AntigravityDialogNotice,
 } from "./dialog.ts";
-import { registerPipeRenderer } from "./entry-renderer.ts";
 import {
   canUseCustomTui,
   installAgyCli,
@@ -51,7 +48,7 @@ import {
   type TuiFlowSession,
 } from "./lifecycle.ts";
 import { confirmAgyPrompt } from "./lifecycle-ui.ts";
-import { createAgyLoginHook } from "./login-hook.ts";
+import type { AgyLoginHookController } from "./login-hook.ts";
 import {
   getAgyPluginStatus,
   installAgyPlugin,
@@ -68,7 +65,6 @@ import {
   isPipeRunning,
   pendingSessionFork,
   pendingSessionResume,
-  registerPipeMode,
   rejectIfPipeBusy,
   runPipeCompact,
   syncPipeProfileChange,
@@ -600,32 +596,31 @@ function handlePluginCommand(subcommand: string | undefined, ctx: ExtensionComma
   notify(ctx, "Usage: /antigravity plugin [install | reinstall | uninstall | status]", "warning");
 }
 
-export function registerAntigravity(pi: ExtensionAPI): void {
-  // Google Antigravity Additional Terms §6(c) prohibit sharing individual
-  // entitlements across multiple users. Never register Antigravity virtual
-  // models, pipe mode, or commands inside Discord/WhatsApp gateway children.
-  if (isGatewayChildProcess()) return;
+export interface AntigravityRuntimeDeps {
+  pi: ExtensionAPI;
+  loginHook: AgyLoginHookController;
+  getRegistered: () => AgyModelEntry[];
+  setRegistered: (models: AgyModelEntry[]) => void;
+  getCurrentCwd: () => string;
+  setLastDiscoveredAt: (ts: number) => void;
+}
 
-  registerPipeRenderer(pi);
-  registerPipeMode(pi);
-
+export function createAntigravityRuntime(deps: AntigravityRuntimeDeps): {
+  completeAfterLogin: (
+    cwd: string,
+    signal?: AbortSignal
+  ) => Promise<{ models: AgyModelEntry[]; pluginSynced: boolean }>;
+  clearAfterLogout: () => { pluginRemoved: boolean };
+  handleCommand: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+} {
+  const { pi, loginHook, getRegistered, setRegistered, getCurrentCwd, setLastDiscoveredAt } = deps;
   const settingsStore = EnhancedSettingsStore.getInstance();
-  const syncIfInstalled = () => {
-    try {
-      const features = readPluginFeatures(settingsStore);
-      const status = getAgyPluginStatus("global", currentCwd, features);
-      if (status.installed && !status.synced) {
-        installAgyPlugin({ scope: "global", features });
-      }
-    } catch {
-      // Never block Pi startup or session lifecycle on plugin sync failures.
-    }
-  };
 
-  let registered: AgyModelEntry[] = [];
-  let currentCwd = process.cwd();
-  let lastDiscoveredAt = 0;
-  let restoreRefreshHook: (() => void) | undefined;
+  const updateRegistered = (models: AgyModelEntry[]): AgyModelEntry[] => {
+    const next = registerModelCatalog(pi, models, getRegistered());
+    setRegistered(next);
+    return next;
+  };
 
   const syncDiscoveredModels = async (
     cwd: string,
@@ -633,12 +628,12 @@ export function registerAntigravity(pi: ExtensionAPI): void {
   ): Promise<AgyModelEntry[]> => {
     const discovered = await discoverAndCacheModels(cwd, signal);
     if (discovered && !signal?.aborted) {
-      lastDiscoveredAt = Date.now();
-      registered = registerModelCatalog(pi, discovered, registered);
+      setLastDiscoveredAt(Date.now());
+      updateRegistered(discovered);
       loginHook.setSignedIn(true);
       return discovered;
     }
-    return registered;
+    return getRegistered();
   };
 
   const syncPluginAfterLogin = (): boolean => {
@@ -646,7 +641,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       settingsStore.refresh();
       const features = readPluginFeatures(settingsStore);
       syncGlobalAgyPlugin(true, features);
-      return getAgyPluginStatus("global", currentCwd, features).synced;
+      return getAgyPluginStatus("global", getCurrentCwd(), features).synced;
     } catch {
       // Never fail or block a completed sign-in on plugin sync errors.
       return false;
@@ -706,189 +701,17 @@ export function registerAntigravity(pi: ExtensionAPI): void {
   });
 
   const clearAfterLogout = (): { pluginRemoved: boolean } => {
-    lastDiscoveredAt = 0;
+    setLastDiscoveredAt(0);
     loginHook.setSignedIn(false);
     clearCachedModels();
-    registered = registerModelCatalog(pi, [], registered);
+    updateRegistered([]);
     const pluginRemoved = removePluginAfterLogout();
     clearAntigravityUsageState({ signedOut: true });
     pi.events.emit(EXTERNAL_AUTH_CHANGED, { provider: AGY_PROVIDER_ID, signedIn: false });
     return { pluginRemoved };
   };
 
-  const loginHook = createAgyLoginHook({
-    hasModels: () => registered.length > 0,
-    onLoginSuccess: (ctx, signal) => completeAfterLogin(ctx.cwd, signal),
-    onLogoutSuccess: () => {
-      clearAfterLogout();
-    },
-  });
-
-  const installModelRefreshHook = (ctx: ExtensionContext) => {
-    if (restoreRefreshHook) return;
-    const modelRegistry = ctx.modelRegistry as unknown as {
-      runtime?: {
-        refresh?: (options?: {
-          allowNetwork?: boolean;
-          providers?: readonly string[];
-          signal?: AbortSignal;
-        }) => Promise<unknown>;
-        modelNetworkEnabled?: boolean;
-      };
-    };
-    const runtime = modelRegistry?.runtime;
-    if (!runtime || typeof runtime.refresh !== "function") return;
-
-    const nativeRefresh = runtime.refresh;
-    const hookedRefresh = async (
-      options: { allowNetwork?: boolean; providers?: readonly string[]; signal?: AbortSignal } = {}
-    ) => {
-      const allowNetwork =
-        (options.allowNetwork ?? runtime.modelNetworkEnabled ?? true) &&
-        process.env.PI_OFFLINE === undefined;
-      const includesAgy = !options.providers || options.providers.includes(AGY_PROVIDER_ID);
-      const recentlyDiscovered = Date.now() - lastDiscoveredAt < 5_000;
-
-      if (!allowNetwork || !includesAgy || recentlyDiscovered || options.signal?.aborted) {
-        return nativeRefresh.call(runtime, options);
-      }
-
-      // Run after nativeRefresh settles so updating virtual models never triggers
-      // a background `allowNetwork: false` refresh that aborts other providers.
-      const [result, discovered] = await Promise.all([
-        nativeRefresh.call(runtime, options),
-        discoverAndCacheModels(currentCwd, options.signal).catch(() => undefined),
-      ]);
-
-      if (discovered && !options.signal?.aborted) {
-        lastDiscoveredAt = Date.now();
-        loginHook.setSignedIn(true);
-        if (!catalogsEqual(registered, discovered)) {
-          registered = registerModelCatalog(pi, discovered, registered);
-        }
-      }
-      return result;
-    };
-
-    runtime.refresh = hookedRefresh;
-    restoreRefreshHook = () => {
-      if (runtime.refresh === hookedRefresh) {
-        runtime.refresh = nativeRefresh;
-      }
-    };
-  };
-
-  pi.on("session_start", (_event, ctx) => {
-    currentCwd = ctx.cwd;
-    syncIfInstalled();
-    installModelRefreshHook(ctx);
-    loginHook.attach(ctx);
-  });
-
-  const unsubscribeSettings = settingsStore.onChange((settings, changedKey) => {
-    if (
-      changedKey &&
-      changedKey !== "scout.interceptShell" &&
-      changedKey !== "compressor.enabled" &&
-      changedKey !== "prompt.nonhuman"
-    ) {
-      return;
-    }
-    try {
-      const features = {
-        scoutInterceptShell: settings["scout.interceptShell"],
-        compressorEnabled: settings["compressor.enabled"],
-        nonhumanEnabled: settings["prompt.nonhuman"],
-      };
-      const status = getAgyPluginStatus("global", currentCwd, features);
-      if (status.installed && !status.synced) {
-        installAgyPlugin({ scope: "global", features });
-      }
-    } catch {
-      // Best-effort background sync; explicit /antigravity plugin surfaces errors.
-    }
-  });
-
-  pi.on("session_shutdown", () => {
-    unsubscribeSettings();
-    restoreRefreshHook?.();
-    restoreRefreshHook = undefined;
-    loginHook.restore();
-  });
-
-  // Register cached models immediately so /model is populated at startup.
-  // Live discovery runs whenever Pi refreshes model catalogs (such as opening /model)
-  // or via `/antigravity refresh`.
-  try {
-    registered = registerModelCatalog(pi, loadCachedModels() ?? [], registered);
-  } catch {
-    // A catalog failure must not break extension loading.
-  }
-
-  pi.registerCommand("antigravity", {
-    description:
-      "Open Antigravity dialog (or install & sign in when agy is missing); subcommands: status, account, setup, install, update, login, logout, refresh, permission, plugin, compact, resume, sync, fork, detach, sessions",
-    getArgumentCompletions: (argumentPrefix: string) => {
-      const trimmed = argumentPrefix.trimStart();
-      if (!trimmed.includes(" ")) {
-        const prefix = trimmed.toLowerCase();
-        const matches = ANTIGRAVITY_SUBCOMMANDS.filter((item) => item.value.startsWith(prefix));
-        return matches.length > 0 ? matches.map((item) => ({ ...item })) : null;
-      }
-      const hasTrailingSpace = /\s$/.test(argumentPrefix);
-      const parts = trimmed.split(/\s+/);
-      const sub = parts[0] ?? "";
-      const rest = hasTrailingSpace ? [...parts.slice(1), ""] : parts.slice(1);
-      const last = rest[rest.length - 1]?.toLowerCase() ?? "";
-      if (sub === "account") {
-        if (rest.length <= 1) {
-          const accountActions = [
-            { value: "account list", label: "list", description: "List configured Antigravity profiles" },
-            { value: "account use", label: "use", description: "Switch active Antigravity profile" },
-            { value: "account add", label: "add", description: "Create and sign in to a new profile" },
-            { value: "account remove", label: "remove", description: "Sign out and remove a named profile" },
-          ].filter((item) => item.label.startsWith(last));
-          return accountActions.length > 0 ? accountActions : null;
-        }
-        const subAction = rest[0]?.toLowerCase();
-        if (rest.length === 2 && (subAction === "use" || subAction === "remove")) {
-          const candidates = listAgyProfiles()
-            .filter((p) => (subAction === "remove" ? !p.isDefault : true))
-            .filter((p) => p.name.startsWith(last));
-          return candidates.length > 0
-            ? candidates.map((p) => ({
-                value: `account ${subAction} ${p.name}`,
-                label: p.name,
-                description: [p.email, p.active ? "active" : undefined].filter(Boolean).join(" · ") || undefined,
-              }))
-            : null;
-        }
-        return null;
-      }
-      if (sub === "login") {
-        return "--no-browser".startsWith(last)
-          ? [{ value: "login --no-browser", label: "--no-browser", description: "Print sign-in URL and paste code" }]
-          : null;
-      }
-      if (sub === "permission") {
-        const choices = ANTIGRAVITY_TOOL_PERMISSIONS.filter((item) => item.startsWith(last));
-        return choices.length > 0
-          ? choices.map((item) => ({
-              value: `permission ${item}`,
-              label: item,
-              description: TOOL_PERMISSION_DESCRIPTIONS[item],
-            }))
-          : null;
-      }
-      if (sub === "plugin") {
-        const pluginActions = ["install", "reinstall", "uninstall", "status"].filter((item) => item.startsWith(last));
-        return pluginActions.length > 0
-          ? pluginActions.map((item) => ({ value: `plugin ${item}`, label: item }))
-          : null;
-      }
-      return null;
-    },
-    handler: async (args: string, ctx: ExtensionCommandContext) => {
+  const handleCommand = async (args: string, ctx: ExtensionCommandContext): Promise<void> => {
       const [action = "", ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
 
       const formatProfileChoice = (profile: AgyProfileInfo): string => {
@@ -913,9 +736,9 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         closePipeProcess();
         setActiveAgyProfile(target.name);
         syncPipeProfileChange(ctx);
-        lastDiscoveredAt = 0;
+        setLastDiscoveredAt(0);
         clearAntigravityUsageState();
-        registered = registerModelCatalog(pi, loadCachedModels() ?? [], registered);
+        updateRegistered(loadCachedModels() ?? []);
 
         const switchWork = async (signal?: AbortSignal) => {
           const detection = await detectAgy(target.name);
@@ -925,7 +748,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           if (!detection.ok) {
             loginHook.setSignedIn(false);
             clearCachedModels();
-            registered = registerModelCatalog(pi, [], registered);
+            updateRegistered([]);
             clearAntigravityUsageState({ signedOut: true });
             pi.events.emit(EXTERNAL_AUTH_CHANGED, { provider: AGY_PROVIDER_ID, signedIn: false });
             return { cancelled: false as const, detection, signedIn: false, models: [] as AgyModelEntry[] };
@@ -940,7 +763,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
             return { cancelled: false as const, detection, signedIn: true, models };
           }
           clearCachedModels();
-          registered = registerModelCatalog(pi, [], registered);
+          updateRegistered([]);
           clearAntigravityUsageState({ signedOut: true });
           pi.events.emit(EXTERNAL_AUTH_CHANGED, { provider: AGY_PROVIDER_ID, signedIn: false });
           return { cancelled: false as const, detection, signedIn: false, models: [] as AgyModelEntry[] };
@@ -957,7 +780,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         if (outcome.cancelled) {
           setActiveAgyProfile(previous);
           syncPipeProfileChange(ctx);
-          registered = registerModelCatalog(pi, loadCachedModels() ?? [], registered);
+          updateRegistered(loadCachedModels() ?? []);
           loginHook.refreshAuthStatus(true);
           clearAntigravityUsageState();
           return {
@@ -1058,7 +881,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
           deleteAgyProfile(name);
           setActiveAgyProfile(previous);
           syncPipeProfileChange(ctx);
-          registered = registerModelCatalog(pi, loadCachedModels() ?? [], registered);
+          updateRegistered(loadCachedModels() ?? []);
           loginHook.refreshAuthStatus(true);
           clearAntigravityUsageState();
           return {
@@ -1067,10 +890,10 @@ export function registerAntigravity(pi: ExtensionAPI): void {
         }
 
         // Keep the profile active so the user can retry Sign in immediately.
-        lastDiscoveredAt = 0;
+        setLastDiscoveredAt(0);
         loginHook.setSignedIn(false);
         clearCachedModels();
-        registered = registerModelCatalog(pi, [], registered);
+        updateRegistered([]);
         clearAntigravityUsageState({ signedOut: true });
         pi.events.emit(EXTERNAL_AUTH_CHANGED, { provider: AGY_PROVIDER_ID, signedIn: false });
         return {
@@ -1507,9 +1330,9 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       if (action === "refresh") {
         const discovered = await discoverAndCacheModels(ctx.cwd);
         const models = discovered ?? loadCachedModels() ?? [];
-        registered = registerModelCatalog(pi, models, registered);
+        updateRegistered(models);
         if (discovered && discovered.length > 0) {
-          lastDiscoveredAt = Date.now();
+          setLastDiscoveredAt(Date.now());
           loginHook.setSignedIn(true);
           void triggerUsageRefresh();
         }
@@ -1769,8 +1592,8 @@ export function registerAntigravity(pi: ExtensionAPI): void {
               continue;
             }
             if (discovered && discovered.length > 0) {
-              lastDiscoveredAt = Date.now();
-              registered = registerModelCatalog(pi, discovered, registered);
+              setLastDiscoveredAt(Date.now());
+              updateRegistered(discovered);
               loginHook.setSignedIn(true);
               void triggerUsageRefresh();
               notice = {
@@ -1779,7 +1602,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
               };
             } else {
               const cached = loadCachedModels() ?? [];
-              registered = registerModelCatalog(pi, cached, registered);
+              updateRegistered(cached);
               notice =
                 cached.length > 0
                   ? {
@@ -2075,6 +1898,13 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       } else if (outcome?.postCloseAction === "fork") {
         await handleFork(ctx);
       }
-    },
-  });
+  };
+
+  return {
+    completeAfterLogin,
+    clearAfterLogout,
+    handleCommand,
+  };
 }
+
+export { registerAntigravity } from "./register.ts";

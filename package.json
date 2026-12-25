@@ -17,6 +17,7 @@
   "homepage": "https://github.com/RaviEdho/pi-enhanced#readme",
   "files": [
     "index.ts",
+    "lazy-load.ts",
     "accounts",
     "providers",
     "tools",

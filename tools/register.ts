@@ -6,7 +6,7 @@ import { registerSearchInterceptor } from "./scout/interceptor.ts";
 import { registerWebSearch } from "./web/index.ts";
 import { registerSubagent } from "./subagent/index.ts";
 import { registerFeedbackTools } from "./feedback/index.ts";
-import { registerAntigravity } from "./antigravity/index.ts";
+import { registerAntigravity } from "./antigravity/register.ts";
 
 /** Register capabilities without importing the public re-export surface. */
 export function registerTools(pi: ExtensionAPI): void {

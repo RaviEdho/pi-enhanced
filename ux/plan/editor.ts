@@ -11,7 +11,7 @@ import {
   type TUI,
 } from "@earendil-works/pi-tui";
 import { clampEffort, isAgyModel, loadCachedModels } from "../../tools/antigravity/catalog.ts";
-import { currentPipeEffort } from "../../tools/antigravity/pipe.ts";
+import { currentPipeEffort } from "../../tools/antigravity/pipe-state.ts";
 import { PlanModeManager } from "./manager.ts";
 
 type EditorStatus = Parameters<CustomEditor["setWorkingStatusIndicator"]>[0];
