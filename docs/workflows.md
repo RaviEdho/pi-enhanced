@@ -157,7 +157,7 @@ Run `/git` or `/commit` to autonomously inspect changes and manage git workflows
 The `web_search` and `web_fetch` tools are automatically available to LLMs during conversations.
 
 ### Managing Search & Fetch API Keys:
-You can manage provider API keys directly in interactive mode via `/login` and `/logout`:
+In `/login`, choose **Sign in with a search provider** to manage search keys separately from model API keys. Use `/logout` to remove a saved key. You can also go directly to a provider:
 ```text
 /login brave
 /login tavily

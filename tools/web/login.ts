@@ -3,7 +3,7 @@
  * in `/login` and `/logout` flows and save credentials in `auth.json`.
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { InteractiveMode, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 interface SearchLoginRegistration {
   id: string;
@@ -38,6 +38,71 @@ const SEARCH_PROVIDERS: SearchLoginRegistration[] = [
     baseUrl: "https://api.search.tinyfish.ai",
   },
 ];
+
+type Provider = { id: string };
+interface LoginMode {
+  session: { sessionManager: ExtensionContext["sessionManager"] };
+  showLoginProviderSelector(type: string): void;
+  getLoginProviderOptions(type: string): Provider[];
+  showLoginAuthTypeSelector(options?: Provider[]): void;
+  showSelector(create: (done: () => void) => { component: unknown; focus: unknown; dispose(): void }): void;
+  startProviderLogin(provider: Provider, back: () => void): Promise<void>;
+}
+
+const searchIds = new Set(SEARCH_PROVIDERS.map(({ id }) => id));
+const searchLabel = "Sign in with a search provider";
+const keyLabel = "Sign in with an API key";
+
+export function installSearchLoginMenu(manager: ExtensionContext["sessionManager"]): (() => void) | undefined {
+  const proto = InteractiveMode?.prototype as unknown as LoginMode | undefined;
+  if (!proto || typeof proto.showLoginAuthTypeSelector !== "function" || typeof proto.showSelector !== "function" ||
+      typeof proto.getLoginProviderOptions !== "function" || typeof proto.startProviderLogin !== "function" ||
+      typeof proto.showLoginProviderSelector !== "function") return;
+  const original = proto.showLoginAuthTypeSelector;
+  function menu(this: LoginMode, options?: Provider[]): void {
+    if (options || this.session?.sessionManager !== manager) return original.call(this, options);
+    const keys = this.getLoginProviderOptions("api_key");
+    const search = keys.filter(({ id }) => searchIds.has(id));
+    const other = keys.filter(({ id }) => !searchIds.has(id));
+    if (!search.length || !other.length) return original.call(this);
+    const choose = (providers: Provider[]): void => {
+      const picker: LoginMode = Object.create(this);
+      picker.getLoginProviderOptions = () => providers;
+      picker.showSelector = this.showSelector.bind(this);
+      picker.startProviderLogin = this.startProviderLogin.bind(this);
+      picker.showLoginAuthTypeSelector = this.showLoginAuthTypeSelector.bind(this);
+      picker.showLoginProviderSelector("api_key");
+    };
+    // Intercept only the root menu factory; Pi still owns selector focus, disposal and all other routes.
+    const scope: LoginMode = Object.create(this);
+    scope.showSelector = (create) => this.showSelector((done) => {
+      const result = create(done);
+      const selector = result.component as {
+        options?: string[]; updateList?: () => void; onSelectCallback?: (label: string) => void;
+      };
+      const select = selector?.onSelectCallback;
+      if (Array.isArray(selector?.options) && selector.options.includes(keyLabel) &&
+          typeof selector.updateList === "function" && typeof select === "function") {
+        selector.options.splice(selector.options.indexOf(keyLabel) + 1, 0, searchLabel);
+        selector.onSelectCallback = (label) => {
+          if (label !== searchLabel && label !== keyLabel) return select.call(selector, label);
+          done();
+          choose(label === searchLabel ? search : other);
+        };
+        selector.updateList();
+      }
+      return result;
+    });
+    scope.showLoginAuthTypeSelector = this.showLoginAuthTypeSelector.bind(this);
+    scope.startProviderLogin = this.startProviderLogin.bind(this);
+    scope.showLoginProviderSelector = this.showLoginProviderSelector.bind(this);
+    original.call(scope);
+  }
+  proto.showLoginAuthTypeSelector = menu;
+  return () => {
+    if (proto.showLoginAuthTypeSelector === menu) proto.showLoginAuthTypeSelector = original;
+  };
+}
 
 export function registerSearchLoginProviders(pi: ExtensionAPI): void {
   for (const prov of SEARCH_PROVIDERS) {

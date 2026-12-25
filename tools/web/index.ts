@@ -6,7 +6,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { canDeferInteractiveBoot } from "../../lazy-load.ts";
 import { resolveSessionToolState } from "../../ux/settings/session.ts";
 import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
-import { registerSearchLoginProviders } from "./login.ts";
+import { installSearchLoginMenu, registerSearchLoginProviders } from "./login.ts";
 import { createWebFetchToolDefinition, createWebSearchToolDefinition } from "./tools.ts";
 
 const WEB_TOOL_NAMES = ["web_search", "web_fetch"];
@@ -51,6 +51,7 @@ export function registerWebSearch(pi: ExtensionAPI): void {
   const deferSearchLogins = canDeferInteractiveBoot();
   let searchLoginsRegistered = false;
   let searchLoginTimer: NodeJS.Timeout | undefined;
+  let removeLoginMenu: (() => void) | undefined;
   if (!deferSearchLogins) {
     searchLoginsRegistered = true;
     registerSearchLoginProviders(pi);
@@ -84,6 +85,7 @@ export function registerWebSearch(pi: ExtensionAPI): void {
 
   // Session lifecycle: restore session-scoped state to protect prompt cache on resumed sessions
   pi.on("session_start", async (_event, ctx: ExtensionContext) => {
+    if (ctx.hasUI) removeLoginMenu ??= installSearchLoginMenu(ctx.sessionManager);
     const entries = ctx.sessionManager?.getEntries?.() || [];
     const isEnabled = resolveSessionToolState(entries, "web_search", store.get("web.enabled"));
     activeSessionEnabled = isEnabled;
@@ -114,6 +116,8 @@ export function registerWebSearch(pi: ExtensionAPI): void {
       clearTimeout(searchLoginTimer);
       searchLoginTimer = undefined;
     }
+    removeLoginMenu?.();
+    removeLoginMenu = undefined;
     unsubscribeSettings();
     activeSessionEnabled = undefined;
     savedPi = undefined;
