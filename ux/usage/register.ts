@@ -1,19 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-// Both public and Discord usage commands share the same first-use module load.
-let usageModulesPromise: Promise<[
-  typeof import("./command.ts"),
-  typeof import("./format.ts"),
-]> | undefined;
+import { createLazyLoader } from "../../lazy-load.ts";
 
-function loadUsageModules() {
-  return usageModulesPromise ??= Promise.all([
-    import("./command.ts"), import("./format.ts"),
-  ]).catch((error) => {
-    usageModulesPromise = undefined;
-    throw error;
-  });
-}
+const usageModules = createLazyLoader(async () => [await import("./command.ts"), await import("./format.ts")] as const);
 
 /** Register usage commands without eagerly loading the report viewer. */
 export function registerUsageCommand(pi: ExtensionAPI): void {
@@ -21,7 +10,7 @@ export function registerUsageCommand(pi: ExtensionAPI): void {
     pi.registerCommand("discord-usage", {
       description: "Collect a private Discord usage report",
       handler: async (args, ctx) => {
-        const [{ collectUsageReports }, { formatUsageText }] = await loadUsageModules();
+        const [{ collectUsageReports }, { formatUsageText }] = await usageModules.load();
         try {
           const withoutSession = args.trim() === "no-session";
           const model = withoutSession ? undefined : ctx.model;
@@ -41,10 +30,10 @@ export function registerUsageCommand(pi: ExtensionAPI): void {
     });
   }
   pi.registerCommand("usage", {
-    description: "Display provider quota and rate limit status across all configured accounts",
-    handler: async (_args, ctx) => {
-      const [{ handleUsageCommand }] = await loadUsageModules();
-      await handleUsageCommand(ctx);
+    description: "View model quotas or web provider usage (/usage web)",
+    handler: async (args, ctx) => {
+      const [{ handleUsageCommand }] = await usageModules.load();
+      await handleUsageCommand(ctx, args.trim().toLowerCase() === "web" ? "web" : "models");
     },
   });
 }

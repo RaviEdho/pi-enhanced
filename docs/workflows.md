@@ -170,6 +170,20 @@ Keys are securely prompted in the TUI, saved to `~/.pi/agent/auth.json`, or read
 - **`web_search`**: Supports Google operators (`site:`, `before:`, `after:`, `"exact phrase"`, `-negation`) and automatically falls over if a provider hits rate limits or errors across Brave, Tavily, TinyFish, Exa, and Parallel. The fallback order is customizable via `web.searchOrder`; it only reorders — providers without credentials are still skipped, and an explicit `provider` argument still bypasses the order.
 - **`web_fetch`**: Fetches any URL and extracts clean Markdown (handling JS-rendered SPAs, anti-bot challenges, and token budgeting) with automatic failover across TinyFish, Parallel, Exa, Tavily, and Jina Reader. The fallback order is customizable via `web.fetchOrder`.
 
+### Web provider usage
+
+Run `/usage web` or press `Tab` in `/usage` to switch between **Models** and **Web Providers**. Press `r` to refresh the current tab, `c` on Web Providers to manage connections, or `Esc` to close. `pi -p "/usage web"` prints the report without prompting.
+
+Only providers with configured search keys appear in the report. Monitoring is optional: skip setup after `/login` and connect later with `c`. Disconnecting monitoring leaves search access intact. `/logout` also removes the associated saved monitoring connection. Choose credentials for the same account or team as the search key; reports describe the connected account, not just searches made by Pi. Monitoring keys and OAuth tokens are saved separately in the Pi agent directory under `web-monitoring/` (owner-only files, not encrypted). Disconnecting Parallel revokes the refresh token; existing access tokens expire within ten minutes.
+
+| Provider | Monitoring access | What the report means |
+| --- | --- | --- |
+| Brave | Create an [admin key](https://api-dashboard.search.brave.com/app/admin-keys) with `usage:read` only. | [Monthly usage](https://api-dashboard.search.brave.com/documentation/guides/admin-api) is reported in UTC. The [standard Search allowance](https://api-dashboard.search.brave.com/documentation/pricing) of $5 at $5 per 1,000 requests is an estimate of free coverage, not a spending cap or prepaid balance. |
+| Tavily | Existing search key | [Account plan credits](https://docs.tavily.com/documentation/api-reference/endpoint/usage), shared across products. |
+| TinyFish | Existing search key | [Wallet balance](https://docs.tinyfish.ai/api-reference/wallet/get-wallet), not a count of free daily searches. |
+| Parallel | Approve [device authorization](https://docs.parallel.ai/integrations/oauth-provider) with `balance:read` and `usage:read`. | [Prepaid balance](https://docs.parallel.ai/service-api/balance/get-balance) and [billed usage](https://docs.parallel.ai/integrations/usage-api). Invoiced accounts do not report a prepaid balance. |
+| Exa | **Service key only**. If **API keys → Service keys** is missing, request Team Management API access from `support@exa.ai`. | [Team credits and expirations](https://exa.ai/docs/reference/team-management/get-team-credits). No local cost estimate or search-key fallback. This endpoint has not been verified with a live service key. |
+
 ## Interactive User Feedback (`ask_user`)
 
 The extension gives the LLM direct access to user input dialogs during execution via the unified `ask_user` tool:

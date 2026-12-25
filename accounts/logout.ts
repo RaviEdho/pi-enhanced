@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createLazyLoader } from "../lazy-load.ts";
+import { monitoring, supportsMonitoring } from "../tools/web/monitoring-loader.ts";
 import type { AccountCredential } from "./types.ts";
 
 const OPENCODE_GO_ID = "opencode-go";
@@ -55,6 +56,13 @@ export function installLogoutHook(ctx: ExtensionContext): () => void {
   const nativeLogout = rawNativeLogout.bind(runtime);
   const originalLogout = async (providerId: string, options: any) => {
     const result = await nativeLogout(providerId, options);
+    if (supportsMonitoring(providerId)) {
+      try {
+        await (await monitoring.load()).disconnectMonitoring(providerId);
+      } catch {
+        currentCtx.ui.notify(`Search key removed, but ${providerId} monitoring cleanup failed. Check /usage web.`, "warning");
+      }
+    }
     if (providerId === "ollama-cloud") {
       const { invalidateOllamaFallbackAuth } = await import("../ux/usage/ollama-cloud.ts");
       invalidateOllamaFallbackAuth();

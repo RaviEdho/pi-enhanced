@@ -12,6 +12,7 @@ export interface QuotaBucket {
   remainingFraction: number;
   usedFraction: number;
   resetTime?: string;
+  capacitySummary?: string;
   description?: string;
   /** Raw balance when this bucket represents monetary credits. */
   balanceUsd?: number;

@@ -186,7 +186,7 @@ function formatBucketEntry(
         : dim(pctStr);
 
   let detailStr = "";
-  if (bucket.usedFraction <= 0 && !bucket.windowStartedAt && bucket.bucketId !== "ollama-cloud-included"
+  if (!bucket.capacitySummary && bucket.usedFraction <= 0 && !bucket.windowStartedAt && bucket.bucketId !== "ollama-cloud-included"
     && !(bucket.bucketId === "opencode-go-monthly" && hasValidReset(bucket))) {
     detailStr = "ready";
   } else if (hasValidReset(bucket)) {
@@ -227,6 +227,7 @@ function appendUsageLine(lines: string[], text: string, width: number): void {
 function buildProviderLines(
   reports: ProviderUsageReport[],
   width: number,
+  labelWidth: number,
   now: number,
   theme: UsageTheme,
   quotaBarMode: QuotaBarMode
@@ -237,10 +238,9 @@ function buildProviderLines(
   const countTag = reports.length > 1 ? dim(` (${reports.length} accounts)`) : "";
   append(`  ${theme.bold(theme.fg("accent", reports[0].providerName))}${countTag}`);
 
-  const buckets = reports.flatMap((report) => report.groups.flatMap((group) => group.buckets));
-  const maxLabel = buckets.reduce((max, bucket) => Math.max(max, visibleWidth(bucket.displayName)), 16);
-  const labelWidth = Math.max(4, Math.min(26, maxLabel, width - 33));
-  const barWidth = Math.max(4, Math.min(25, width - (6 + labelWidth + 2 + 3 + 16)));
+  const stacked = width < labelWidth + 25;
+  const metricStart = stacked ? 8 : 6 + labelWidth + 2;
+  const barWidth = Math.max(4, Math.min(25, width - metricStart - 19));
 
   for (let index = 0; index < reports.length; index++) {
     const report = reports[index];
@@ -248,7 +248,7 @@ function buildProviderLines(
     append(formatAccountBadge(report, theme, 4));
     if (report.error) {
       const isAuth = /401|revoked|expired|unauthorized|invalidated|authentication failed|invalid_grant|invalid token|credits check failed/i.test(report.error);
-      const message = isAuth
+      const message = report.error.startsWith("Usage unavailable") ? report.error : isAuth
         ? `Session expired or revoked (run /login ${report.providerId.replace("openai-", "").replace("google-", "")})`
         : report.error.startsWith("Session") || report.error.startsWith("Token") || report.error.includes("/login")
           ? report.error
@@ -273,10 +273,19 @@ function buildProviderLines(
           return bucketDurationForOrdering(b) - bucketDurationForOrdering(a);
         });
         for (const bucket of sortedBuckets) {
-          const label = truncateToWidth(bucket.displayName, labelWidth, "…");
-          const padding = " ".repeat(Math.max(0, labelWidth - visibleWidth(label)));
+          const label = bucket.displayName;
+          const labelSize = visibleWidth(label);
+          const separate = stacked || labelSize > labelWidth;
+          if (separate) append(`      ${label}`);
+          const prefix = separate ? " ".repeat(metricStart) : `      ${label}${" ".repeat(labelWidth - labelSize + 2)}`;
           const entry = formatBucketEntry(report, bucket, barWidth, now, theme, quotaBarMode);
-          append(`      ${label}${padding}  ${entry.full}`);
+          const summary = bucket.capacitySummary;
+          if (summary && metricStart + entry.visibleLen + 3 + visibleWidth(summary) > width) {
+            append(prefix + entry.full);
+            append(`        ${dim(summary)}`);
+          } else {
+            append(prefix + entry.full + (summary ? dim(` · ${summary}`) : ""));
+          }
         }
       }
     }
@@ -320,7 +329,11 @@ export function buildUsageLines(
   }
 
   const byProvider = new Map<string, ProviderUsageReport[]>();
+  let labelWidth = 16;
   for (const report of reports) {
+    for (const group of report.groups) {
+      for (const bucket of group.buckets) labelWidth = Math.max(labelWidth, Math.min(26, visibleWidth(bucket.displayName)));
+    }
     const accounts = byProvider.get(report.providerId) ?? [];
     accounts.push(report);
     byProvider.set(report.providerId, accounts);
@@ -340,12 +353,12 @@ export function buildUsageLines(
     let fits = true;
 
     for (const accounts of byProvider.values()) {
-      let block = buildProviderLines(accounts, widths[target], now, theme, quotaBarMode);
+      let block = buildProviderLines(accounts, widths[target], labelWidth, now, theme, quotaBarMode);
       const occupied = columns[target].length;
       if (occupied > 0 && occupied + 1 + block.length > heightBudget) {
         if (target < count - 1) {
           target++;
-          block = buildProviderLines(accounts, widths[target], now, theme, quotaBarMode);
+          block = buildProviderLines(accounts, widths[target], labelWidth, now, theme, quotaBarMode);
         } else {
           // No horizontal room remains: retain overflow for vertical scrolling.
           fits = false;

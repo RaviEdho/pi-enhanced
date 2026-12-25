@@ -150,6 +150,9 @@ Audit checklist:
 
 ### `/usage`
 
+- `/usage` defaults to Models. `/usage web` opens Web Providers; `Tab` switches, `r` refreshes the current tab, and `c` manages optional monitoring on Web Providers. Keep web reporting out of the model footer and Discord model reports. Search must work independently of monitoring.
+- Web provider reports live in `ux/usage/web.ts`; monitoring authentication lives under `tools/web/`. Use existing search keys for Tavily and TinyFish, a separate `usage:read` admin key for Brave, a service key **only** for Exa, and read-only Account API OAuth (`balance:read usage:read`) for Parallel. Never infer remaining balances from session traffic; distinguish Brave's estimated free allowance from a spending cap. No automatic OAuth or setup prompts on startup.
+
 - Group by provider → account → bucket. Show the active session model/account when available; mark the active account `●` and `[in use]`, others `○`. Lowercase displayed tiers without altering stored identities.
 - Use descriptive labels (`5-Hour`, `Daily`, `Weekly`, `Monthly`) while retaining meaningful provider-specific names. Bars and one-decimal percentages follow `usage.quotaBarMode` (`remaining` 100% → 0% by default, or `used` 0% → 100%), matching the footer; `┃` requires known elapsed-window timing.
 - Show verified countdowns or `ready` where appropriate, known-zero balances as named values, and errors/unavailable reasons within the affected account section.

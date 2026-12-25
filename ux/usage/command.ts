@@ -14,6 +14,9 @@ import type {
 } from "@earendil-works/pi-tui";
 import { matchesKey } from "@earendil-works/pi-tui";
 import { DialogFrame } from "../dialog.ts";
+import { createLazyLoader } from "../../lazy-load.ts";
+import { monitoring } from "../../tools/web/monitoring-loader.ts";
+import type { WebReport } from "./web.ts";
 import { AccountBalancer } from "../../accounts/balancer.ts";
 import { QuotaManager } from "../../accounts/quota.ts";
 import { AccountStore } from "../../accounts/store.ts";
@@ -611,7 +614,16 @@ function formatKeyHint(theme: any, key: string, label: string): string {
   return `${dim}${muted}`;
 }
 
+const webUsage = createLazyLoader(() => import("./web.ts"));
+type UsageTab = "models" | "web";
+interface TabState {
+  pending?: boolean;
+  fetchedAt?: number;
+  error?: string;
+}
+
 export interface UsageViewerOptions {
+  tab?: UsageTab;
   sessionId?: string;
   currentProvider?: string;
   currentModelId?: string;
@@ -625,15 +637,14 @@ export class UsageViewerComponent implements Component {
   private tui: TUI;
   private theme: any;
   private keybindings?: any;
-  private onDone: () => void;
+  private onDone: (action?: "configure") => void;
   private options: UsageViewerOptions;
 
-  private loading = true;
-  private refreshing = false;
-  private errorMsg?: string;
+  private tab: UsageTab;
+  private states: Record<UsageTab, TabState> = { models: {}, web: {} };
+  private webReports: WebReport[] = [];
   private reports: ProviderUsageReport[] = [];
   private sessionInfo?: SessionUsageInfo;
-  private fetchedAt = 0;
   private frameIndex = 0;
   private spinnerTimer?: NodeJS.Timeout;
   private ageTimer?: NodeJS.Timeout;
@@ -644,7 +655,7 @@ export class UsageViewerComponent implements Component {
     tui: TUI,
     theme: any,
     keybindings: any,
-    onDone: () => void,
+    onDone: (action?: "configure") => void,
     options: UsageViewerOptions
   ) {
     this.tui = tui;
@@ -654,8 +665,8 @@ export class UsageViewerComponent implements Component {
     this.onDone = onDone;
     this.options = options;
 
-    this.startSpinner();
-    this.fetchReports();
+    this.tab = options.tab ?? "models";
+    void this.fetchReports();
   }
 
   private startSpinner(): void {
@@ -689,49 +700,46 @@ export class UsageViewerComponent implements Component {
     }
   }
 
-  private cleanup(): void {
+  dispose(): void {
+    this.abortController.abort();
     this.stopSpinner();
     this.stopAgeTimer();
   }
 
-  private async fetchReports(isRefresh = false): Promise<void> {
-    if (isRefresh) {
+  private updateView(): void {
+    if (this.states[this.tab].pending) {
       this.stopAgeTimer();
-      this.refreshing = true;
       this.startSpinner();
-      this.tui.requestRender();
     } else {
-      this.loading = true;
+      this.stopSpinner();
+      this.startAgeTimer();
     }
+    this.tui.requestRender();
+  }
 
+  private async fetchReports(refresh = false): Promise<void> {
+    const tab = this.tab;
+    const state = this.states[tab];
+    if (state.pending || (!refresh && (state.fetchedAt || state.error))) return;
+    state.pending = true;
+    state.error = undefined;
+    this.updateView();
+    const { signal } = this.abortController;
     try {
-      const res = await collectUsageReports({
-        signal: this.abortController.signal,
-        sessionId: this.options.sessionId,
-        currentProvider: this.options.currentProvider,
-        currentModelId: this.options.currentModelId,
-      });
-
-      if (!this.abortController.signal.aborted) {
+      if (tab === "web") {
+        const { collectWebUsage } = await webUsage.load();
+        if (!signal.aborted) this.webReports = await collectWebUsage(signal, refresh);
+      } else {
+        const res = await collectUsageReports({ ...this.options, signal });
         this.reports = res.reports;
         this.sessionInfo = res.sessionInfo;
-        this.fetchedAt = Date.now();
-        this.errorMsg = undefined;
-        this.loading = false;
-        this.refreshing = false;
-        this.stopSpinner();
-        this.startAgeTimer();
-        this.tui.requestRender();
       }
-    } catch (err) {
-      if (!this.abortController.signal.aborted) {
-        this.errorMsg = err instanceof Error ? err.message : String(err);
-        this.loading = false;
-        this.refreshing = false;
-        this.stopSpinner();
-        this.startAgeTimer();
-        this.tui.requestRender();
-      }
+      state.fetchedAt = Date.now();
+    } catch {
+      state.error = "Failed to load usage. Press r to retry.";
+    } finally {
+      state.pending = false;
+      if (!signal.aborted && this.tab === tab) this.updateView();
     }
   }
 
@@ -756,17 +764,27 @@ export class UsageViewerComponent implements Component {
           this.keybindings.matches(data, "tui.select.cancel") ||
           this.keybindings.matches(data, "cancel")))
     ) {
-      this.cleanup();
-      this.abortController.abort();
+      this.dispose();
       this.onDone();
       return true;
     }
 
-    // Live refresh
+    if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
+      this.tab = this.tab === "models" ? "web" : "models";
+      this.frame.resetScroll();
+      this.updateView();
+      void this.fetchReports();
+      return true;
+    }
+
+    if (this.tab === "web" && data.toLowerCase() === "c") {
+      this.dispose();
+      this.onDone("configure");
+      return true;
+    }
+
     if (data.toLowerCase() === "r") {
-      if (!this.loading && !this.refreshing) {
-        this.fetchReports(true);
-      }
+      void this.fetchReports(true);
       return true;
     }
 
@@ -816,16 +834,23 @@ export class UsageViewerComponent implements Component {
     const accentFn = (s: string) => (this.theme?.fg ? this.theme.fg("accent", s) : s);
     const dimFn = (s: string) => (this.theme?.fg ? this.theme.fg("dim", s) : s);
 
-    const titleText = "Provider Quotas & Rate Limits";
+    const web = this.tab === "web";
+    const { pending, fetchedAt, error } = this.states[this.tab];
+    const compact = width < 35;
+    const tabLabel = (tab: UsageTab, label: string): string =>
+      tab === this.tab ? accentFn(compact ? `[${label}]` : `[ ${label} ]`) : dimFn(label);
+    const titleText = compact
+      ? `${tabLabel("models", "Models")}  ${tabLabel("web", "Web")}`
+      : `Usage   ${tabLabel("models", "Models")}   ${tabLabel("web", "Web Providers")}`;
     let rightBadge = "";
-    if (this.loading) {
+    if (pending && !fetchedAt) {
       const spinner = accentFn(SPINNER_FRAMES[this.frameIndex]);
       rightBadge = `${spinner} fetching...`;
-    } else if (this.refreshing) {
+    } else if (pending) {
       const spinner = accentFn(SPINNER_FRAMES[this.frameIndex]);
       rightBadge = `${spinner} refreshing...`;
-    } else if (this.fetchedAt > 0) {
-      const ageMs = Math.max(0, Date.now() - this.fetchedAt);
+    } else if (fetchedAt) {
+      const ageMs = Math.max(0, Date.now() - fetchedAt);
       const ageSec = Math.floor(ageMs / 1000);
       let ageStr: string;
       if (ageSec < 1) {
@@ -837,18 +862,17 @@ export class UsageViewerComponent implements Component {
         const secs = ageSec % 60;
         ageStr = secs > 0 ? `${mins}m ${secs}s ago` : `${mins}m ago`;
       }
-      rightBadge = `fetched ${ageStr}`;
+      rightBadge = `${web ? "checked" : "fetched"} ${ageStr}`;
     }
 
     const lines: string[] = [];
+    const availableHeight = Math.max(1, this.frame.maxHeight - (this.frame.maxHeight >= 8 ? 6 : 3));
 
-    if (this.loading && this.reports.length === 0) {
-      const spinner = accentFn(SPINNER_FRAMES[this.frameIndex]);
-      lines.push(`  ${spinner} ${dimFn("Fetching provider quotas across configured accounts...")}`);
-    } else if (this.errorMsg && this.reports.length === 0) {
-      lines.push(
-        `  ${this.theme?.fg ? this.theme.fg("error", `Failed to load usage: ${this.errorMsg}`) : `Failed to load usage: ${this.errorMsg}`}`
-      );
+    if (error) lines.push(`  ${this.theme?.fg ? this.theme.fg("error", error) : error}`);
+    if (!fetchedAt) {
+      if (pending) lines.push(`  ${dimFn(web ? "Fetching web provider usage..." : "Fetching provider quotas across configured accounts...")}`);
+    } else if (web) {
+      lines.push(...webUsage.peek()!.formatWebUsage(this.webReports, width, this.theme, availableHeight));
     } else if (this.reports.length === 0) {
       lines.push(
         `  ${this.theme?.fg ? this.theme.fg("warning", "No active provider accounts found to report usage for.") : "No active provider accounts found to report usage for."}`
@@ -857,9 +881,7 @@ export class UsageViewerComponent implements Component {
       const allContentLines = buildUsageLines(this.reports, {
         sessionInfo: this.sessionInfo,
         availableWidth: width,
-        // This viewer has no pinned controls; columns share the bounded body
-        // beneath the header and above the single-row hints on wide terminals.
-        availableHeight: Math.max(1, this.frame.maxHeight - (this.frame.maxHeight >= 8 ? 6 : 3)),
+        availableHeight,
         theme: this.theme,
         now: Date.now(),
       });
@@ -867,8 +889,9 @@ export class UsageViewerComponent implements Component {
       lines.push(...allContentLines);
     }
 
-    const hints = [];
-    if (!this.loading) hints.push(formatKeyHint(this.theme, "r", this.errorMsg ? "retry" : "refresh"));
+    const hints = [formatKeyHint(this.theme, "Tab", "switch")];
+    if (web) hints.push(formatKeyHint(this.theme, "c", "configure"));
+    if (!pending) hints.push(formatKeyHint(this.theme, "r", error ? "retry" : "refresh"));
     hints.push(formatKeyHint(this.theme, "Esc", "close"));
     return this.frame.render(width, {
       title: titleText,
@@ -883,24 +906,36 @@ export class UsageViewerComponent implements Component {
 /**
  * Renders the usage breakdown in a bounded TUI dialog with in-modal loading state.
  */
-async function showUsageTui(ctx: ExtensionCommandContext): Promise<void> {
+async function showUsageTui(ctx: ExtensionCommandContext, tab: UsageTab): Promise<void> {
   const sessionId = ctx.sessionManager?.getSessionId?.();
   const currentModel = ctx.model;
   const currentProvider = currentModel?.provider;
   const currentModelId = currentModel ? `${currentModel.provider}/${currentModel.id}` : undefined;
 
-  await ctx.ui.custom<void>((tui, theme, kb, done) => {
-    return new UsageViewerComponent(tui, theme, kb, () => done(undefined), {
-      sessionId,
-      currentProvider,
-      currentModelId,
-    });
-  });
+  while (!ctx.signal?.aborted) {
+    const action = await ctx.ui.custom<"configure" | undefined>((tui, theme, kb, done) =>
+      new UsageViewerComponent(tui, theme, kb, done, { tab, sessionId, currentProvider, currentModelId })
+    );
+    if (action !== "configure") return;
+    tab = "web";
+    try {
+      await (await monitoring.load()).configureMonitoring(ctx);
+    } catch {
+      ctx.ui.notify("Could not configure web usage monitoring.", "error");
+    }
+  }
 }
 
-export async function handleUsageCommand(ctx: ExtensionCommandContext): Promise<void> {
+export async function handleUsageCommand(ctx: ExtensionCommandContext, tab: UsageTab = "models"): Promise<void> {
   if (ctx.hasUI && ctx.mode === "tui") {
-    await showUsageTui(ctx);
+    await showUsageTui(ctx, tab);
+  } else if (tab === "web") {
+    try {
+      const { collectWebUsage, formatWebUsage } = await webUsage.load();
+      console.log(formatWebUsage(await collectWebUsage(ctx.signal), process.stdout.columns || 120).join("\n"));
+    } catch {
+      console.error("Failed to fetch web usage reports.");
+    }
   } else {
     const sessionId = ctx.sessionManager?.getSessionId?.();
     const currentModel = ctx.model;

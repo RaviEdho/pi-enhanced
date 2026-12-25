@@ -85,7 +85,7 @@ export function registerWebSearch(pi: ExtensionAPI): void {
 
   // Session lifecycle: restore session-scoped state to protect prompt cache on resumed sessions
   pi.on("session_start", async (_event, ctx: ExtensionContext) => {
-    if (ctx.hasUI) removeLoginMenu ??= installSearchLoginMenu(ctx.sessionManager);
+    if (ctx.hasUI) removeLoginMenu ??= installSearchLoginMenu(ctx);
     const entries = ctx.sessionManager?.getEntries?.() || [];
     const isEnabled = resolveSessionToolState(entries, "web_search", store.get("web.enabled"));
     activeSessionEnabled = isEnabled;

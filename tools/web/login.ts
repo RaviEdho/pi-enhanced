@@ -5,6 +5,8 @@
 
 import { InteractiveMode, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import { monitoring, supportsMonitoring } from "./monitoring-loader.ts";
+
 interface SearchLoginRegistration {
   id: string;
   name: string;
@@ -42,6 +44,7 @@ const SEARCH_PROVIDERS: SearchLoginRegistration[] = [
 type Provider = { id: string };
 interface LoginMode {
   session: { sessionManager: ExtensionContext["sessionManager"] };
+  completeProviderAuthentication?(id: string, name: string, authType: string, previousModel: unknown): Promise<void>;
   showLoginProviderSelector(type: string): void;
   getLoginProviderOptions(type: string): Provider[];
   showLoginAuthTypeSelector(options?: Provider[]): void;
@@ -53,7 +56,8 @@ const searchIds = new Set(SEARCH_PROVIDERS.map(({ id }) => id));
 const searchLabel = "Sign in with a search provider";
 const keyLabel = "Sign in with an API key";
 
-export function installSearchLoginMenu(manager: ExtensionContext["sessionManager"]): (() => void) | undefined {
+export function installSearchLoginMenu(ctx: ExtensionContext): (() => void) | undefined {
+  const manager = ctx.sessionManager;
   const proto = InteractiveMode?.prototype as unknown as LoginMode | undefined;
   if (!proto || typeof proto.showLoginAuthTypeSelector !== "function" || typeof proto.showSelector !== "function" ||
       typeof proto.getLoginProviderOptions !== "function" || typeof proto.startProviderLogin !== "function" ||
@@ -98,8 +102,24 @@ export function installSearchLoginMenu(manager: ExtensionContext["sessionManager
     scope.showLoginProviderSelector = this.showLoginProviderSelector.bind(this);
     original.call(scope);
   }
+  const complete = proto.completeProviderAuthentication;
+  const offerMonitoring: typeof complete = async function (this: LoginMode, id, name, authType, previousModel) {
+    await complete!.call(this, id, name, authType, previousModel);
+    if (this.session?.sessionManager !== manager || authType !== "api_key" || !supportsMonitoring(id)) return;
+    try {
+      const { hasMonitoring, configureMonitoring } = await monitoring.load();
+      if (hasMonitoring(id)) return;
+      const setup = "Set up usage monitoring";
+      const choice = await ctx.ui.select(`Enable optional usage monitoring for ${name}?`, [setup, "Skip for now"]);
+      if (choice === setup) await configureMonitoring(ctx, id);
+    } catch {
+      ctx.ui.notify("Search login succeeded. Configure monitoring later in /usage web.", "warning");
+    }
+  };
+  if (complete) proto.completeProviderAuthentication = offerMonitoring;
   proto.showLoginAuthTypeSelector = menu;
   return () => {
+    if (proto.completeProviderAuthentication === offerMonitoring) proto.completeProviderAuthentication = complete;
     if (proto.showLoginAuthTypeSelector === menu) proto.showLoginAuthTypeSelector = original;
   };
 }

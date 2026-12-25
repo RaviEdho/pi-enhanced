@@ -42,7 +42,7 @@ For a project-local install, add `-l` to both commands. Use only one install sou
 
 | Task | Where to start |
 | --- | --- |
-| Check account limits | `/usage` shows quotas, reset times, or balances where the provider reports them. |
+| Check account limits | `/usage` opens model quotas. Press `Tab` or run [`/usage web`](docs/workflows.md#web-provider-usage) for web balances and limits. |
 | See what’s filling the context window | `/context` breaks down messages, tool output, and remaining space. |
 | Search without flooding the chat | Ask Pi to find a symbol or search the web. Terminal output is condensed; `/recall <id>` retrieves the original. |
 | Delegate a side task | `/subagent` starts an isolated task; `/jobs` shows background work. Pick a **Subagent Model** in `/settings-enhanced` or inherit the parent model. |
