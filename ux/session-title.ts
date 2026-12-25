@@ -199,50 +199,14 @@ async function generateTitle(
   }
 }
 
-/** Automatically names each unnamed session using its first textual user message. */
-export function registerAutomaticSessionTitle(pi: ExtensionAPI): void {
+export function createSessionTitleController(
+  pi: ExtensionAPI,
+  getActiveSessionId: () => string | undefined,
+): {
+  handleDiscordThreadTitle: (args: string, ctx: ExtensionContext) => void;
+  handleUserMessageEnd: (event: MessageEndEvent, ctx: ExtensionContext) => void;
+} {
   const attemptedSessions = new Set<string>();
-  let activeSessionId: string | undefined;
-
-  pi.on("session_start", (_event, ctx) => {
-    activeSessionId = ctx.sessionManager.getSessionId();
-  });
-
-  pi.on("session_shutdown", () => {
-    activeSessionId = undefined;
-  });
-
-  // The gateway initializes a new thread before sending its first agent prompt.
-  // Keep the source out of agent context, but persist it for retries/resumes.
-  if (process.env.PI_ENHANCED_DISCORD_GATEWAY_CHILD === "1") {
-    pi.registerCommand("discord-thread-title", {
-      description: "Initialize a new Discord thread's automatic title",
-      handler: async (args, ctx) => {
-        const source: unknown = JSON.parse(args);
-        const sessionId = ctx.sessionManager.getSessionId();
-        if (ctx.sessionManager.getBranch().some((entry) =>
-          entry.type === "custom" && entry.customType === DISCORD_TITLE_SOURCE &&
-          (entry.data as { sessionId?: unknown } | undefined)?.sessionId === sessionId
-        )) return;
-        const recent = ctx.sessionManager.getBranch()
-          .filter((entry) => entry.type === "message" &&
-            (entry.message.role === "user" || entry.message.role === "assistant"))
-          .slice(-6).reverse()
-          .map((entry) => {
-            if (entry.type !== "message") return "";
-            const message = entry.message;
-            const text = extractUserText({ ...message, role: "user" });
-            return `${message.role}: ${truncateUtf8(text.trim(), 160)}`;
-          }).join("\n");
-        const prompt = buildDiscordTitlePrompt(source, recent);
-        pi.appendEntry(DISCORD_TITLE_SOURCE, { sessionId, prompt });
-        // A fork may already carry the channel's title. Clear only this new
-        // thread's copy, never the parent session or a resumed thread's title.
-        pi.setSessionName("");
-        requestTitle(ctx, prompt, DISCORD_TITLE_SYSTEM_PROMPT);
-      },
-    });
-  }
 
   function requestTitle(ctx: ExtensionContext, prompt: string, systemPrompt = AUTO_TITLE_SYSTEM_PROMPT): void {
     const sessionId = ctx.sessionManager.getSessionId();
@@ -259,7 +223,7 @@ export function registerAutomaticSessionTitle(pi: ExtensionAPI): void {
     };
 
     if (!settings.get("session.autoTitle")) return report({ outcome: "auto-title-disabled" });
-    if (!sessionId || sessionId !== activeSessionId) return report({ outcome: "session-inactive" });
+    if (!sessionId || sessionId !== getActiveSessionId()) return report({ outcome: "session-inactive" });
     if (!prompt) return report({ outcome: "empty-source" });
     let model: ExtensionContext["model"];
     try {
@@ -270,7 +234,7 @@ export function registerAutomaticSessionTitle(pi: ExtensionAPI): void {
     if (!model) return report({ outcome: "model-unavailable" });
     const modelLabel = `${model.provider}/${model.id}`;
     attemptedSessions.add(sessionId);
-    void generateTitle(pi, ctx, model, sessionId, prompt, (id) => activeSessionId === id, systemPrompt)
+    void generateTitle(pi, ctx, model, sessionId, prompt, (id) => getActiveSessionId() === id, systemPrompt)
       .then((result) => {
         // Retry on a later user message after failures, but never overlap requests.
         if (result.outcome !== "generated") attemptedSessions.delete(sessionId);
@@ -278,33 +242,85 @@ export function registerAutomaticSessionTitle(pi: ExtensionAPI): void {
       });
   }
 
+  return {
+    handleDiscordThreadTitle(args: string, ctx: ExtensionContext): void {
+      const source: unknown = JSON.parse(args);
+      const sessionId = ctx.sessionManager.getSessionId();
+      if (ctx.sessionManager.getBranch().some((entry) =>
+        entry.type === "custom" && entry.customType === DISCORD_TITLE_SOURCE &&
+        (entry.data as { sessionId?: unknown } | undefined)?.sessionId === sessionId
+      )) return;
+      const recent = ctx.sessionManager.getBranch()
+        .filter((entry) => entry.type === "message" &&
+          (entry.message.role === "user" || entry.message.role === "assistant"))
+        .slice(-6).reverse()
+        .map((entry) => {
+          if (entry.type !== "message") return "";
+          const message = entry.message;
+          const text = extractUserText({ ...message, role: "user" });
+          return `${message.role}: ${truncateUtf8(text.trim(), 160)}`;
+        }).join("\n");
+      const prompt = buildDiscordTitlePrompt(source, recent);
+      pi.appendEntry(DISCORD_TITLE_SOURCE, { sessionId, prompt });
+      // A fork may already carry the channel's title. Clear only this new
+      // thread's copy, never the parent session or a resumed thread's title.
+      pi.setSessionName("");
+      requestTitle(ctx, prompt, DISCORD_TITLE_SYSTEM_PROMPT);
+    },
+    handleUserMessageEnd(event: MessageEndEvent, ctx: ExtensionContext): void {
+      if (
+        event.message.role !== "user" ||
+        !EnhancedSettingsStore.getInstance().get("session.autoTitle")
+      ) {
+        return;
+      }
+      const sessionId = ctx.sessionManager.getSessionId();
+      if (
+        !sessionId ||
+        sessionId !== getActiveSessionId() ||
+        attemptedSessions.has(sessionId) ||
+        pi.getSessionName()?.trim()
+      ) {
+        return;
+      }
+
+      const source = ctx.sessionManager.getBranch().findLast((entry) =>
+        entry.type === "custom" && entry.customType === DISCORD_TITLE_SOURCE &&
+        (entry.data as { sessionId?: unknown } | undefined)?.sessionId === sessionId
+      );
+      const data = source?.type === "custom" ? source.data as { prompt?: unknown } : undefined;
+      if (typeof data?.prompt === "string") {
+        requestTitle(ctx, data.prompt, DISCORD_TITLE_SYSTEM_PROMPT);
+      } else {
+        requestTitle(ctx, firstUserPrompt(ctx, event.message));
+      }
+    },
+  };
+}
+
+/** Automatically names each unnamed session using its first textual user message. */
+export function registerAutomaticSessionTitle(pi: ExtensionAPI): void {
+  let activeSessionId: string | undefined;
+  const controller = createSessionTitleController(pi, () => activeSessionId);
+
+  pi.on("session_start", (_event, ctx) => {
+    activeSessionId = ctx.sessionManager.getSessionId();
+  });
+
+  pi.on("session_shutdown", () => {
+    activeSessionId = undefined;
+  });
+
+  if (process.env.PI_ENHANCED_DISCORD_GATEWAY_CHILD === "1") {
+    pi.registerCommand("discord-thread-title", {
+      description: "Initialize a new Discord thread's automatic title",
+      handler: async (args, ctx) => {
+        controller.handleDiscordThreadTitle(args, ctx);
+      },
+    });
+  }
+
   pi.on("message_end", (event, ctx) => {
-    if (
-      event.message.role !== "user" ||
-      !EnhancedSettingsStore.getInstance().get("session.autoTitle")
-    ) {
-      return;
-    }
-
-    const sessionId = ctx.sessionManager.getSessionId();
-    if (
-      !sessionId ||
-      sessionId !== activeSessionId ||
-      attemptedSessions.has(sessionId) ||
-      pi.getSessionName()?.trim()
-    ) {
-      return;
-    }
-
-    const source = ctx.sessionManager.getBranch().findLast((entry) =>
-      entry.type === "custom" && entry.customType === DISCORD_TITLE_SOURCE &&
-      (entry.data as { sessionId?: unknown } | undefined)?.sessionId === sessionId
-    );
-    const data = source?.type === "custom" ? source.data as { prompt?: unknown } : undefined;
-    if (typeof data?.prompt === "string") {
-      requestTitle(ctx, data.prompt, DISCORD_TITLE_SYSTEM_PROMPT);
-    } else {
-      requestTitle(ctx, firstUserPrompt(ctx, event.message));
-    }
+    controller.handleUserMessageEnd(event, ctx);
   });
 }

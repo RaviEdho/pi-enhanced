@@ -9,11 +9,8 @@ import { createLazyLoader } from "../../lazy-load.ts";
 import { GIT_COMMAND_FINISHED } from "../../tools/git/events.ts";
 import { PlanModeManager } from "../plan/manager.ts";
 import { EnhancedSettingsStore } from "../settings/store.ts";
-import { makeProgressBar } from "./bar.ts";
 import { FooterStatsCache, type FooterStats } from "./stats.ts";
 import { formatGitStatus, GitStatusMonitor, type GitStatus } from "./git-status.ts";
-import { bucketDisplayFraction, bucketTimeElapsed, hasValidReset } from "./buckets.ts";
-import type { QuotaBucket } from "./types.ts";
 import {
   EXTERNAL_AUTH_CHANGED,
   EXTERNAL_TURN_SETTLED,
@@ -22,7 +19,6 @@ import {
   type ExternalTurnStats,
   type TotalExternalTurnStats,
 } from "./external-stats.ts";
-import { normalizeWindowToken, quotaWindowSeconds as resolveWindowSeconds, quotaWindowShortLabel, QUOTA_WINDOW } from "./windows.ts";
 
 const footerQuota = createLazyLoader(() => import("./footer-quota.ts"));
 
@@ -57,11 +53,6 @@ function formatCwd(cwd: string, home: string | undefined): string {
 
   if (!isInsideHome) return cwd;
   return relativeToHome === "" ? "~" : `~${sep}${relativeToHome}`;
-}
-
-/** Resolve durations for ordering only; never invent a marker interval. */
-function quotaWindowSeconds(bucket: QuotaBucket): number {
-  return resolveWindowSeconds(bucket.window, bucket.windowSeconds);
 }
 
 /** Fit mode, directory, Git and (with quota enabled) model on one line. */
@@ -118,28 +109,6 @@ function renderFooterLine1(
   return right
     ? left + " ".repeat(width - leftWidth() - visibleWidth(right)) + theme.fg("dim", right)
     : left;
-}
-
-function formatFooterCountdown(resetTime: string, now: number): string {
-  const totalMinutes = Math.floor(Math.max(0, Date.parse(resetTime) - now) / 60_000);
-  const days = Math.floor(totalMinutes / 1440);
-  const hours = Math.floor((totalMinutes % 1440) / 60);
-  const minutes = totalMinutes % 60;
-  if (days) return `${days}d${String(hours).padStart(2, "0")}h`;
-  if (hours) return `${hours}h${String(minutes).padStart(2, "0")}m`;
-  return `${minutes}m`;
-}
-
-function bucketWindowLabel(bucket: QuotaBucket): string {
-  const window = normalizeWindowToken(bucket.window);
-  if (window === QUOTA_WINDOW.default && !quotaWindowSeconds(bucket)) return bucket.displayName;
-  const label = quotaWindowShortLabel(window, bucket.windowSeconds) || bucket.displayName;
-  return bucket.bucketId === "tokenharbor-pass" ? `Pass ${label}`
-    : bucket.bucketId === "tokenharbor-free" ? `Free ${label}` : label;
-}
-
-function quotaTimer(bucket: QuotaBucket, now: number): string {
-  return bucket.resetTime && hasValidReset(bucket) ? ` (${formatFooterCountdown(bucket.resetTime, now)})` : "";
 }
 
 interface FooterStatParts {
@@ -296,88 +265,12 @@ function renderFooterLine2(
   stats: FooterStats
 ): string {
   if (width <= 0) return "";
-  const now = Date.now();
-  const usage = footerQuota.peek()?.getFooterUsage(ctx, now);
   const statParts = buildStatsParts(stats, theme);
-  const primary = usage?.primary;
-  let left = formatStats(statParts);
-  let account = usage?.account ?? "";
-  let details = usage?.details ?? [];
-  let message = usage?.message ?? "";
-  const quotaBarMode = EnhancedSettingsStore.getInstance().get("usage.quotaBarMode");
-  let primaryTimer = primary ? quotaTimer(primary, now) : "";
-  const primaryLabel = primary ? bucketWindowLabel(primary) : "";
-  const primaryFraction = primary ? bucketDisplayFraction(primary, quotaBarMode) : 0;
-  const primaryPercent = primary ? `${Math.round(primaryFraction * 100)}%` : "";
-  const elapsed = primary ? bucketTimeElapsed(primary, now) : undefined;
-  let bar = primary ? makeProgressBar(primaryFraction, 10, elapsed, false, false, quotaBarMode) : "";
-  let compact = false;
-  const gap = 2;
-
-  const secondary = (usage?.secondary ?? []).map((bucket) => {
-    const fraction = bucketDisplayFraction(bucket, quotaBarMode);
-    const used = quotaBarMode === "remaining" ? 1 - fraction : fraction;
-    return {
-      text: `${bucketWindowLabel(bucket)}: ${Math.round(fraction * 100)}%`,
-      timer: quotaTimer(bucket, now),
-      color: used >= 0.95 ? "error" as const : used >= 0.8 ? "warning" as const : undefined,
-    };
-  });
-  const renderRight = () => {
-    const parts = primary ? [compact ? `${primaryLabel}${bar}${primaryPercent}`
-      : `${primaryLabel} [${bar}] ${primaryPercent}${primaryTimer}`] : [];
-    for (const { text, timer, color } of secondary) parts.push(color ? theme.fg(color, text + timer) : text + timer);
-    if (message) parts.push(message);
-    return [account, parts.concat(details).join(" · ")].filter(Boolean).join("  ");
-  };
-  let right = "";
-  const fits = () => {
-    right = renderRight();
-    return visibleWidth(left) + (left && right ? gap : 0) + visibleWidth(right) <= width;
-  };
-  const shrinkStats = (fitsStats: () => boolean) => {
-    for (const field of ["hitRate", "cache", "tokens", "cost"] as const) {
-      if (fitsStats()) break;
-      statParts[field] = "";
-      left = formatStats(statParts);
-    }
-  };
-
-  if (!fits()) account = "";
-  if (!fits()) details = [];
-  while (secondary.length && !fits()) {
-    const shortest = secondary[secondary.length - 1];
-    if (shortest.timer) shortest.timer = "";
-    else secondary.pop();
+  const loaded = footerQuota.peek();
+  if (loaded) {
+    return loaded.renderFooterLine2WithQuota(ctx, theme, width, statParts);
   }
-  if (primary && !fits()) primaryTimer = "";
-
-  if (primary) {
-    shrinkStats(fits);
-    if (!fits()) {
-      // First shrink the standard widget, then use an unbracketed widget on tiny
-      // terminals. Keep the full label and percentage even on the compact bar.
-      for (let size = 9; size >= 4 && !fits(); size--) bar = makeProgressBar(primaryFraction, size, elapsed, false, false, quotaBarMode);
-      if (!fits()) {
-        compact = true;
-        for (let size = 4; size >= 1; size--) {
-          bar = makeProgressBar(primaryFraction, size, elapsed, false, false, quotaBarMode);
-          if (fits()) break;
-        }
-      }
-    }
-    if (!fits()) right = ""; // The terminal cannot fit both: keep context size.
-  } else if (!fits()) {
-    shrinkStats(() => visibleWidth(left) <= width);
-    message = truncateToWidth(message, width - visibleWidth(left) - (left ? gap : 0));
-    right = renderRight();
-  }
-
-  // Style the two sides separately so that a context warning's reset cannot
-  // cancel the foreground style of the quota on the right.
-  if (!right) return theme.fg("dim", truncateToWidth(left, width));
-  const pad = " ".repeat(width - visibleWidth(left) - visibleWidth(right));
-  return (left ? theme.fg("dim", left) : "") + pad + theme.fg("dim", right);
+  return theme.fg("dim", truncateToWidth(formatStats(statParts), width));
 }
 
 const RUNNING_CACHE_TTL_MS = 15 * 1000; // 15 seconds cache TTL while model is active

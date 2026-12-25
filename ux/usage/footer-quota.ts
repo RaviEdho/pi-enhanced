@@ -1,10 +1,12 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { AccountBalancer, isAccountEligibleForModel } from "../../accounts/balancer.ts";
 import { DEFAULT_CACHE_TTL_MS, QuotaManager } from "../../accounts/quota.ts";
 import { AccountStore } from "../../accounts/store.ts";
 import { isProviderNetworkEnabled } from "../../providers/network.ts";
 import { getOpenCodeGoEnvAccount, isOpenCodeGoEndpoint, OPENCODE_GO_ID } from "../../providers/opencode-go/credentials.ts";
 import { getActiveAgyUsageIdentity } from "../../tools/antigravity/profiles.ts";
+import { EnhancedSettingsStore } from "../settings/store.ts";
 import {
   AGY_FOOTER_CACHE_TTL_MS,
   AGY_QUOTA_CACHE_KEY,
@@ -13,14 +15,15 @@ import {
   fetchAntigravityUsage,
   getAntigravityUsageFailure,
 } from "./antigravity.ts";
-import { balanceDisplayValue, isValueBucket } from "./buckets.ts";
+import { makeProgressBar } from "./bar.ts";
+import { balanceDisplayValue, bucketDisplayFraction, bucketTimeElapsed, hasValidReset, isValueBucket } from "./buckets.ts";
 import { fallbackUsageIdentity, usageAccountIdentity } from "./identity.ts";
 import { fetchOllamaCloudUsage, getOllamaCredentialId, getOllamaFallbackAuth } from "./ollama-cloud.ts";
 import { getOpenCodeGoUsageFailure } from "./opencode-go.ts";
 import { getOpenKodoUsageFailure } from "./openkodo.ts";
 import { getSailUsageFailure } from "./sail.ts";
 import type { ProviderUsageReport, QuotaBucket } from "./types.ts";
-import { quotaWindowSeconds as resolveWindowSeconds } from "./windows.ts";
+import { normalizeWindowToken, quotaWindowSeconds as resolveWindowSeconds, quotaWindowShortLabel, QUOTA_WINDOW } from "./windows.ts";
 
 export interface FooterUsage {
   account: string;
@@ -148,6 +151,127 @@ export function onFooterQuotaUpdate(listener: () => void): () => void {
 
 export function needsPostRefreshRender(provider?: string): boolean {
   return provider === OPENCODE_GO_ID || provider === AGY_USAGE_PROVIDER_ID;
+}
+
+export interface FooterStatParts {
+  tokens: string;
+  cache: string;
+  hitRate: string;
+  cost: string;
+  context: string;
+}
+
+function formatStatsParts({ tokens, cache, hitRate, cost, context }: FooterStatParts): string {
+  return [tokens, cache, hitRate, cost, context].filter(Boolean).join(" ");
+}
+
+function formatFooterCountdown(resetTime: string, now: number): string {
+  const totalMinutes = Math.floor(Math.max(0, Date.parse(resetTime) - now) / 60_000);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days) return `${days}d${String(hours).padStart(2, "0")}h`;
+  if (hours) return `${hours}h${String(minutes).padStart(2, "0")}m`;
+  return `${minutes}m`;
+}
+
+function bucketWindowLabel(bucket: QuotaBucket): string {
+  const window = normalizeWindowToken(bucket.window);
+  if (window === QUOTA_WINDOW.default && !quotaWindowSeconds(bucket)) return bucket.displayName;
+  const label = quotaWindowShortLabel(window, bucket.windowSeconds) || bucket.displayName;
+  return bucket.bucketId === "tokenharbor-pass" ? `Pass ${label}`
+    : bucket.bucketId === "tokenharbor-free" ? `Free ${label}` : label;
+}
+
+function quotaTimer(bucket: QuotaBucket, now: number): string {
+  return bucket.resetTime && hasValidReset(bucket) ? ` (${formatFooterCountdown(bucket.resetTime, now)})` : "";
+}
+
+/** Keep quota fields intact as the terminal narrows, then make room on the stats side. */
+export function renderFooterLine2WithQuota(
+  ctx: ExtensionContext,
+  theme: ExtensionContext["ui"]["theme"],
+  width: number,
+  statParts: FooterStatParts,
+): string {
+  if (width <= 0) return "";
+  const now = Date.now();
+  const usage = getFooterUsage(ctx, now);
+  const primary = usage?.primary;
+  let left = formatStatsParts(statParts);
+  let account = usage?.account ?? "";
+  let details = usage?.details ?? [];
+  let message = usage?.message ?? "";
+  const quotaBarMode = EnhancedSettingsStore.getInstance().get("usage.quotaBarMode");
+  let primaryTimer = primary ? quotaTimer(primary, now) : "";
+  const primaryLabel = primary ? bucketWindowLabel(primary) : "";
+  const primaryFraction = primary ? bucketDisplayFraction(primary, quotaBarMode) : 0;
+  const primaryPercent = primary ? `${Math.round(primaryFraction * 100)}%` : "";
+  const elapsed = primary ? bucketTimeElapsed(primary, now) : undefined;
+  let bar = primary ? makeProgressBar(primaryFraction, 10, elapsed, false, false, quotaBarMode) : "";
+  let compact = false;
+  const gap = 2;
+
+  const secondary = (usage?.secondary ?? []).map((bucket) => {
+    const fraction = bucketDisplayFraction(bucket, quotaBarMode);
+    const used = quotaBarMode === "remaining" ? 1 - fraction : fraction;
+    return {
+      text: `${bucketWindowLabel(bucket)}: ${Math.round(fraction * 100)}%`,
+      timer: quotaTimer(bucket, now),
+      color: used >= 0.95 ? "error" as const : used >= 0.8 ? "warning" as const : undefined,
+    };
+  });
+  const renderRight = () => {
+    const parts = primary ? [compact ? `${primaryLabel}${bar}${primaryPercent}`
+      : `${primaryLabel} [${bar}] ${primaryPercent}${primaryTimer}`] : [];
+    for (const { text, timer, color } of secondary) parts.push(color ? theme.fg(color, text + timer) : text + timer);
+    if (message) parts.push(message);
+    return [account, parts.concat(details).join(" · ")].filter(Boolean).join("  ");
+  };
+  let right = "";
+  const fits = () => {
+    right = renderRight();
+    return visibleWidth(left) + (left && right ? gap : 0) + visibleWidth(right) <= width;
+  };
+  const shrinkStats = (fitsStats: () => boolean) => {
+    for (const field of ["hitRate", "cache", "tokens", "cost"] as const) {
+      if (fitsStats()) break;
+      statParts[field] = "";
+      left = formatStatsParts(statParts);
+    }
+  };
+
+  if (!fits()) account = "";
+  if (!fits()) details = [];
+  while (secondary.length && !fits()) {
+    const shortest = secondary[secondary.length - 1];
+    if (shortest.timer) shortest.timer = "";
+    else secondary.pop();
+  }
+  if (primary && !fits()) primaryTimer = "";
+
+  if (primary) {
+    shrinkStats(fits);
+    if (!fits()) {
+      for (let size = 9; size >= 4 && !fits(); size--) bar = makeProgressBar(primaryFraction, size, elapsed, false, false, quotaBarMode);
+      if (!fits()) {
+        compact = true;
+        for (let size = 4; size >= 1; size--) {
+          bar = makeProgressBar(primaryFraction, size, elapsed, false, false, quotaBarMode);
+          if (fits()) break;
+        }
+      }
+    }
+    if (!fits()) right = "";
+  } else if (!fits()) {
+    shrinkStats(() => visibleWidth(left) <= width);
+    message = truncateToWidth(message, width - visibleWidth(left) - (left ? gap : 0));
+    right = renderRight();
+  }
+
+  if (!right) return theme.fg("dim", truncateToWidth(left, width));
+  const pad = " ".repeat(width - visibleWidth(left) - visibleWidth(right));
+  return (left ? theme.fg("dim", left) : "") + pad + theme.fg("dim", right);
 }
 
 async function refreshAntigravityQuota(maxAgeMs = AGY_FOOTER_CACHE_TTL_MS): Promise<void> {

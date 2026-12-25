@@ -3,6 +3,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { canDeferInteractiveBoot } from "../../lazy-load.ts";
 import { resolveSessionToolState } from "../../ux/settings/session.ts";
 import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
 import { registerSearchLoginProviders } from "./login.ts";
@@ -44,8 +45,16 @@ export function isWebActive(): boolean {
 export function registerWebSearch(pi: ExtensionAPI): void {
   savedPi = pi;
 
-  // Register search providers into /login and /logout
-  registerSearchLoginProviders(pi);
+  // Register search providers into /login and /logout. On fresh interactive TUI
+  // boots, defer past first paint so 5 empty-model providers don't trigger 5
+  // extra ModelRuntime.refresh cascades before the prompt renders.
+  const deferSearchLogins = canDeferInteractiveBoot();
+  let searchLoginsRegistered = false;
+  let searchLoginTimer: NodeJS.Timeout | undefined;
+  if (!deferSearchLogins) {
+    searchLoginsRegistered = true;
+    registerSearchLoginProviders(pi);
+  }
 
   // Register the unified web_search and web_fetch tools
   pi.registerTool(createWebSearchToolDefinition());
@@ -79,6 +88,16 @@ export function registerWebSearch(pi: ExtensionAPI): void {
     const isEnabled = resolveSessionToolState(entries, "web_search", store.get("web.enabled"));
     activeSessionEnabled = isEnabled;
     syncWebTools(isEnabled);
+
+    if (deferSearchLogins && !searchLoginsRegistered && !searchLoginTimer) {
+      searchLoginTimer = setTimeout(() => {
+        searchLoginTimer = undefined;
+        if (searchLoginsRegistered) return;
+        searchLoginsRegistered = true;
+        registerSearchLoginProviders(pi);
+      }, 180);
+      searchLoginTimer.unref?.();
+    }
   });
 
   // Dynamic setting toggles
@@ -91,6 +110,10 @@ export function registerWebSearch(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", () => {
+    if (searchLoginTimer) {
+      clearTimeout(searchLoginTimer);
+      searchLoginTimer = undefined;
+    }
     unsubscribeSettings();
     activeSessionEnabled = undefined;
     savedPi = undefined;

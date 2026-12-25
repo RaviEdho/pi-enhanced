@@ -296,47 +296,44 @@ export function formatTurnSummary(summary: TurnSummary): string {
  * a dim, single-line status (matching Pi's `/reload` notice) rather than a boxed
  * card. The host adds the surrounding transcript spacing.
  */
-export function registerTurnSummaryRenderer(pi: ExtensionAPI): void {
-  pi.registerEntryRenderer<TurnSummary>(TURN_SUMMARY_ENTRY_TYPE, (entry, { expanded }, theme) => {
-    const summary = entry.data;
-    if (!summary) return undefined;
+export function renderTurnSummaryEntry(
+  summary: TurnSummary | undefined,
+  options: { expanded: boolean },
+  theme: ExtensionContext["ui"]["theme"]
+): Text | undefined {
+  if (!summary) return undefined;
 
-    const single = formatTurnSummary(summary);
-    const lines = [theme.fg("dim", single)];
+  const single = formatTurnSummary(summary);
+  const lines = [theme.fg("dim", single)];
 
-    if (expanded) {
-      const details: string[] = [
-        `${summary.calls} model call${summary.calls === 1 ? "" : "s"}`,
-      ];
-      if (summary.tpsKind === "e2e" && summary.avgTps !== undefined) {
-        details.push(`e2e: ${formatTokenRate(summary.avgTps)} tps (non-streaming)`);
-      } else if (
-        summary.avgTps !== undefined &&
-        summary.e2eTps !== undefined &&
-        Math.abs(summary.e2eTps - summary.avgTps) >= 1
-      ) {
-        details.push(
-          `decode: ${formatTokenRate(summary.avgTps)} tps · e2e: ${formatTokenRate(summary.e2eTps)} tps`
-        );
-      }
-      lines.push(theme.fg("dim", details.join(" · ")));
+  if (options.expanded) {
+    const details: string[] = [
+      `${summary.calls} model call${summary.calls === 1 ? "" : "s"}`,
+    ];
+    if (summary.tpsKind === "e2e" && summary.avgTps !== undefined) {
+      details.push(`e2e: ${formatTokenRate(summary.avgTps)} tps (non-streaming)`);
+    } else if (
+      summary.avgTps !== undefined &&
+      summary.e2eTps !== undefined &&
+      Math.abs(summary.e2eTps - summary.avgTps) >= 1
+    ) {
+      details.push(
+        `decode: ${formatTokenRate(summary.avgTps)} tps · e2e: ${formatTokenRate(summary.e2eTps)} tps`
+      );
     }
+    lines.push(theme.fg("dim", details.join(" · ")));
+  }
 
-    return new Text(lines.join("\n"), 1, 0);
-  });
+  return new Text(lines.join("\n"), 1, 0);
 }
 
-/**
- * Registers an agent timer hook that updates the working status text above the
- * input box with elapsed time and live turn telemetry, e.g.
- * `Working (20s · ↑15.2k ↓3.1k · TTFT 0.9s · 38 tps)`.
- *
- * Token totals sum across every turn and call of the current agent run and are
- * shown while the model is still working. Blocking UI prompt time is excluded
- * from the live working clock; metrics reset once the run settles.
- */
-export function registerWorkingTimer(pi: ExtensionAPI): void {
-  registerTurnSummaryRenderer(pi);
+export function registerTurnSummaryRenderer(pi: ExtensionAPI): void {
+  pi.registerEntryRenderer<TurnSummary>(TURN_SUMMARY_ENTRY_TYPE, (entry, options, theme) =>
+    renderTurnSummaryEntry(entry.data, options, theme)
+  );
+}
+
+export function createWorkingTimerController(pi: ExtensionAPI) {
 
   let timer: NodeJS.Timeout | undefined;
   let run: RunMetrics | undefined;
@@ -418,50 +415,45 @@ export function registerWorkingTimer(pi: ExtensionAPI): void {
     }
   });
 
-  pi.on("agent_start", async (_event, ctx) => {
-    activeCtx = ctx;
-    if (!run) {
-      run = createRunMetrics(Date.now());
-    }
-    startTimer(ctx);
-  });
-
-  pi.on("turn_start", async (_event, ctx) => {
-    activeCtx = ctx;
-    const now = Date.now();
-    if (!run) {
-      run = createRunMetrics(now);
-    }
-    run.turn = createTurnMetrics(now);
-    turnActive = true;
-    startTimer(ctx);
-  });
-
-  pi.on("ui_prompt_start", async (_event, ctx) => {
-    activeCtx = ctx;
-    if (!run || run.waitingSinceMs !== undefined) return;
-    run.waitingSinceMs = Date.now();
-    pauseTimer();
-    setWaitingMessage(ctx);
-  });
-
-  pi.on("ui_prompt_end", async (_event, ctx) => {
-    activeCtx = ctx;
-    if (!run || run.waitingSinceMs === undefined) return;
-    run.waitingMs = (run.waitingMs ?? 0) + Math.max(0, Date.now() - run.waitingSinceMs);
-    run.waitingSinceMs = undefined;
-    clearWorkingMessage(ctx);
-    if (turnActive) startTimer(ctx);
-    else updateMessage(ctx);
-  });
-
-  // Refine the request start time as close to dispatch as possible for TTFT.
-  pi.on("before_provider_request", async () => {
-    if (!run || !turnActive) return;
-    run.turn.requestStartMs = Date.now();
-  });
-
-  pi.on("message_update", async (event, ctx) => {
+  return {
+    onAgentStart(ctx: ExtensionContext) {
+      activeCtx = ctx;
+      if (!run) {
+        run = createRunMetrics(Date.now());
+      }
+      startTimer(ctx);
+    },
+    onTurnStart(ctx: ExtensionContext) {
+      activeCtx = ctx;
+      const now = Date.now();
+      if (!run) {
+        run = createRunMetrics(now);
+      }
+      run.turn = createTurnMetrics(now);
+      turnActive = true;
+      startTimer(ctx);
+    },
+    onUiPromptStart(ctx: ExtensionContext) {
+      activeCtx = ctx;
+      if (!run || run.waitingSinceMs !== undefined) return;
+      run.waitingSinceMs = Date.now();
+      pauseTimer();
+      setWaitingMessage(ctx);
+    },
+    onUiPromptEnd(ctx: ExtensionContext) {
+      activeCtx = ctx;
+      if (!run || run.waitingSinceMs === undefined) return;
+      run.waitingMs = (run.waitingMs ?? 0) + Math.max(0, Date.now() - run.waitingSinceMs);
+      run.waitingSinceMs = undefined;
+      clearWorkingMessage(ctx);
+      if (turnActive) startTimer(ctx);
+      else updateMessage(ctx);
+    },
+    onBeforeProviderRequest() {
+      if (!run || !turnActive) return;
+      run.turn.requestStartMs = Date.now();
+    },
+    onMessageUpdate(event: any, ctx: ExtensionContext) {
     activeCtx = ctx;
     if (!run) return;
     const message = event.message;
@@ -516,9 +508,8 @@ export function registerWorkingTimer(pi: ExtensionAPI): void {
       if (promptTokens > 0) turn.usageInput = promptTokens;
       if (usage.output > 0) turn.usageOutput = usage.output;
     }
-  });
-
-  pi.on("message_end", async (event, ctx) => {
+    },
+    onMessageEnd(event: any, ctx: ExtensionContext) {
     activeCtx = ctx;
     if (!run) return;
     const message = event.message;
@@ -528,10 +519,10 @@ export function registerWorkingTimer(pi: ExtensionAPI): void {
     const turn = run.turn;
     turn.messageEndMs = now;
 
-    if (message.content.some((b) => b.type === "toolCall")) {
+    if (message.content.some((b: { type?: string }) => b.type === "toolCall")) {
       turn.hasToolCalls = true;
     }
-    if (message.content.some((b) => b.type === "text" || b.type === "thinking")) {
+    if (message.content.some((b: { type?: string }) => b.type === "text" || b.type === "thinking")) {
       turn.hasText = true;
     }
 
@@ -591,34 +582,49 @@ export function registerWorkingTimer(pi: ExtensionAPI): void {
     run.turn = createTurnMetrics(Date.now());
     turnActive = false;
     updateMessage(ctx);
-  });
-
-  pi.on("turn_end", async () => {
-    turnActive = false;
-  });
-
-  // `agent_end` may be followed by a retry or continuation within the same run,
-  // so keep accumulated metrics and only stop the refresh interval here.
-  pi.on("agent_end", async () => {
-    pauseTimer();
-  });
-
-  pi.on("agent_settled", async (_event, ctx) => {
-    if (run) {
-      const summary = buildTurnSummary(run, Date.now());
-      // Only report runs that actually produced model output.
-      if (
-        (summary.calls > 0 || summary.output > 0 || summary.input > 0) &&
-        EnhancedSettingsStore.getInstance().get("timer.showSummary")
-      ) {
-        pi.appendEntry<TurnSummary>(TURN_SUMMARY_ENTRY_TYPE, summary);
+    },
+    onTurnEnd() {
+      turnActive = false;
+    },
+    onAgentEnd() {
+      pauseTimer();
+    },
+    onAgentSettled(ctx: ExtensionContext) {
+      if (run) {
+        const summary = buildTurnSummary(run, Date.now());
+        if (
+          (summary.calls > 0 || summary.output > 0 || summary.input > 0) &&
+          EnhancedSettingsStore.getInstance().get("timer.showSummary")
+        ) {
+          pi.appendEntry<TurnSummary>(TURN_SUMMARY_ENTRY_TYPE, summary);
+        }
       }
-    }
-    endRun(ctx);
-  });
+      endRun(ctx);
+    },
+    onSessionShutdown(ctx: ExtensionContext) {
+      unsubscribeSettings();
+      endRun(ctx);
+    },
+  };
+}
 
-  pi.on("session_shutdown", async (_event, ctx) => {
-    unsubscribeSettings();
-    endRun(ctx);
-  });
+/**
+ * Registers an agent timer hook that updates the working status text above the
+ * input box with elapsed time and live turn telemetry.
+ */
+export function registerWorkingTimer(pi: ExtensionAPI): void {
+  registerTurnSummaryRenderer(pi);
+  const controller = createWorkingTimerController(pi);
+
+  pi.on("agent_start", async (_event, ctx) => controller.onAgentStart(ctx));
+  pi.on("turn_start", async (_event, ctx) => controller.onTurnStart(ctx));
+  pi.on("ui_prompt_start", async (_event, ctx) => controller.onUiPromptStart(ctx));
+  pi.on("ui_prompt_end", async (_event, ctx) => controller.onUiPromptEnd(ctx));
+  pi.on("before_provider_request", async () => controller.onBeforeProviderRequest());
+  pi.on("message_update", async (event, ctx) => controller.onMessageUpdate(event, ctx));
+  pi.on("message_end", async (event, ctx) => controller.onMessageEnd(event, ctx));
+  pi.on("turn_end", async () => controller.onTurnEnd());
+  pi.on("agent_end", async () => controller.onAgentEnd());
+  pi.on("agent_settled", async (_event, ctx) => controller.onAgentSettled(ctx));
+  pi.on("session_shutdown", async (_event, ctx) => controller.onSessionShutdown(ctx));
 }

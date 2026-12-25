@@ -9,7 +9,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createLazyLoader } from "../../lazy-load.ts";
+import { canDeferInteractiveBoot, createLazyLoader, readDefaultProvider } from "../../lazy-load.ts";
 import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
 import {
   ANTIGRAVITY_TOOL_PERMISSIONS,
@@ -163,6 +163,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       Boolean(pipeModule.peek()) ||
       hasAntigravityTranscriptActivity(ctx);
     if (!needsPipe) return;
+    ensureCachedModelsRegistered();
     await entryRendererModule.load();
     const { handlePipeSessionStart } = await pipeModule.load();
     await handlePipeSessionStart(pi, event, ctx);
@@ -189,6 +190,18 @@ export function registerAntigravity(pi: ExtensionAPI): void {
   let lastDiscoveredAt = 0;
   let restoreRefreshHook: (() => void) | undefined;
   let deferredPluginSync: NodeJS.Timeout | undefined;
+  let deferredCatalogTimer: NodeJS.Timeout | undefined;
+  let initialCatalogRegistered = false;
+
+  const ensureCachedModelsRegistered = () => {
+    if (initialCatalogRegistered) return;
+    initialCatalogRegistered = true;
+    try {
+      registered = registerModelCatalog(pi, loadCachedModels() ?? [], registered);
+    } catch {
+      // A catalog failure must not break extension loading.
+    }
+  };
   let runtimeController:
     | ReturnType<typeof import("./index.ts").createAntigravityRuntime>
     | undefined;
@@ -292,6 +305,13 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
   pi.on("session_start", (_event, ctx) => {
     currentCwd = ctx.cwd;
+    if (!initialCatalogRegistered && !deferredCatalogTimer) {
+      deferredCatalogTimer = setTimeout(() => {
+        deferredCatalogTimer = undefined;
+        ensureCachedModelsRegistered();
+      }, 160);
+      deferredCatalogTimer.unref?.();
+    }
     if (deferredPluginSync) {
       clearTimeout(deferredPluginSync);
       deferredPluginSync = undefined;
@@ -323,6 +343,10 @@ export function registerAntigravity(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", () => {
+    if (deferredCatalogTimer) {
+      clearTimeout(deferredCatalogTimer);
+      deferredCatalogTimer = undefined;
+    }
     if (deferredPluginSync) {
       clearTimeout(deferredPluginSync);
       deferredPluginSync = undefined;
@@ -334,13 +358,11 @@ export function registerAntigravity(pi: ExtensionAPI): void {
     runtimeController = undefined;
   });
 
-  // Register cached models immediately so /model is populated at startup.
-  // Live discovery runs whenever Pi refreshes model catalogs (such as opening /model)
-  // or via `/antigravity refresh`.
-  try {
-    registered = registerModelCatalog(pi, loadCachedModels() ?? [], registered);
-  } catch {
-    // A catalog failure must not break extension loading.
+  // Register cached models immediately when Antigravity is the default/requested
+  // provider or in non-interactive/resumed boots; otherwise defer 160ms past
+  // first paint so N virtual models don't add N ModelRuntime.refresh cascades.
+  if (!canDeferInteractiveBoot() || readDefaultProvider() === AGY_PROVIDER_ID) {
+    ensureCachedModelsRegistered();
   }
 
   pi.registerCommand("antigravity", {

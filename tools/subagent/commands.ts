@@ -1,7 +1,7 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { createLazyLoader } from "../../lazy-load.ts";
 import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
-import { isSubagentActive } from "./index.ts";
+import { ensureSubagentJobsInitialized, isSubagentActive } from "./register.ts";
 import { jobManager } from "./jobs.ts";
 import { runSubagent } from "./run.ts";
 import type { SubagentResult } from "./types.ts";
@@ -44,6 +44,7 @@ export async function handleSubagentCommand(args: string, ctx: ExtensionCommandC
   }
   const options = { task, cwd: ctx.cwd, ...selection.options };
 
+  ensureSubagentJobsInitialized(jobManager, ctx.ui);
   jobManager.setUIContext(ctx.ui);
 
   const { forceForeground } = resolveAgySubagentExecution(selection.options.model);
@@ -160,6 +161,7 @@ export async function handleSubagentCommand(args: string, ctx: ExtensionCommandC
  * Handles `/jobs` slash command to list and manage background subagent jobs.
  */
 export async function handleJobsCommand(ctx: ExtensionCommandContext): Promise<void> {
+  ensureSubagentJobsInitialized(jobManager, ctx.ui);
   const jobs = jobManager.listJobs();
   if (jobs.length === 0) {
     const msg = isSubagentActive()

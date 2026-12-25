@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { installLogoutHook } from "./accounts/logout.ts";
 import { removeRetiredData } from "./accounts/retired.ts";
-import { registerProviders } from "./providers/index.ts";
+import { registerProviders } from "./providers/register.ts";
 import { registerTools } from "./tools/register.ts";
 import { registerUX } from "./ux/register.ts";
 import { registerDiscordGateway } from "./gateway/register.ts";

@@ -4,9 +4,9 @@ import { registerContinueShortcut } from "./continue/index.ts";
 import { registerPlanMode } from "./plan/register.ts";
 import { registerNonhumanPrompt } from "./prompt/index.ts";
 import { registerSettingsEnhancedCommand } from "./settings/register.ts";
-import { registerAutomaticSessionTitle } from "./session-title.ts";
+import { registerAutomaticSessionTitle } from "./session-title-register.ts";
 import { registerCompactionThreshold } from "./threshold.ts";
-import { registerWorkingTimer } from "./timer/index.ts";
+import { registerWorkingTimer } from "./timer/register.ts";
 import { registerUsageFooter } from "./usage/footer.ts";
 import { registerUsageCommand } from "./usage/register.ts";
 

@@ -4,7 +4,7 @@ import { registerOutputCompressor } from "./compressor/index.ts";
 import { registerScoutCommands } from "./scout/register.ts";
 import { registerSearchInterceptor } from "./scout/interceptor.ts";
 import { registerWebSearch } from "./web/index.ts";
-import { registerSubagent } from "./subagent/index.ts";
+import { registerSubagent } from "./subagent/register.ts";
 import { registerFeedbackTools } from "./feedback/index.ts";
 import { registerAntigravity } from "./antigravity/register.ts";
 

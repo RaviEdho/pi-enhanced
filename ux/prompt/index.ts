@@ -1,13 +1,10 @@
 import type { BeforeAgentStartEvent, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createLazyLoader } from "../../lazy-load.ts";
 import { EnhancedSettingsStore } from "../settings/store.ts";
-import { buildNonhumanPrompt, buildRuntimeMechanicsGuidelines } from "./nonhuman.ts";
 
-export {
-  buildNonhumanPrompt,
-  buildRuntimeMechanicsGuidelines,
-  type NonhumanPromptOptions,
-  type NonhumanSurface,
-} from "./nonhuman.ts";
+export type { NonhumanPromptOptions, NonhumanSurface } from "./nonhuman.ts";
+
+const nonhumanModule = createLazyLoader(() => import("./nonhuman.ts"));
 
 /**
  * Registers always-on Scout/Compressor runtime tool guidelines and the
@@ -17,7 +14,7 @@ export {
 export function registerNonhumanPrompt(pi: ExtensionAPI): void {
   const settingsStore = EnhancedSettingsStore.getInstance();
 
-  pi.on("before_agent_start", (event: BeforeAgentStartEvent) => {
+  pi.on("before_agent_start", async (event: BeforeAgentStartEvent) => {
     if (!event.systemPromptOptions) {
       return;
     }
@@ -29,6 +26,7 @@ export function registerNonhumanPrompt(pi: ExtensionAPI): void {
       process.env.PI_COMPRESSOR_DISABLED !== "1" &&
       process.env.PI_FILTER_DISABLED !== "1";
 
+    const { buildNonhumanPrompt, buildRuntimeMechanicsGuidelines } = await nonhumanModule.load();
     const runtimeGuidelines = buildRuntimeMechanicsGuidelines({
       scoutInterceptShell,
       compressorEnabled,

@@ -1,8 +1,17 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { AccountStore } from "./store.ts";
+import { createLazyLoader } from "../lazy-load.ts";
 import type { AccountCredential } from "./types.ts";
-import { OPENCODE_GO_ID, OPENCODE_GO_NAME } from "../providers/opencode-go/credentials.ts";
-import { usageAccountIdentity } from "../ux/usage/identity.ts";
+
+const OPENCODE_GO_ID = "opencode-go";
+const OPENCODE_GO_NAME = "OpenCode Go";
+
+const logoutDeps = createLazyLoader(async () => {
+  const [{ AccountStore }, { usageAccountIdentity }] = await Promise.all([
+    import("./store.ts"),
+    import("../ux/usage/identity.ts"),
+  ]);
+  return { AccountStore, usageAccountIdentity };
+});
 
 const PROVIDER_NAMES: Record<string, string> = {
   commandcode: "Command Code",
@@ -50,6 +59,7 @@ export function installLogoutHook(ctx: ExtensionContext): () => void {
       const { invalidateOllamaFallbackAuth } = await import("../ux/usage/ollama-cloud.ts");
       invalidateOllamaFallbackAuth();
     }
+    const { AccountStore } = await logoutDeps.load();
     AccountStore.getInstance().sync();
     return result;
   };
@@ -64,6 +74,7 @@ export function installLogoutHook(ctx: ExtensionContext): () => void {
       return originalLogout(providerId, options);
     }
 
+    const { AccountStore, usageAccountIdentity } = await logoutDeps.load();
     const store = AccountStore.getInstance();
     store.reloadIfModified(true);
 

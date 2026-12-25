@@ -13,15 +13,22 @@ function warnCleanup(label: string, path: string): void {
   console.warn(`[pi-enhanced] Could not remove retired ${label} data from ${path}; will retry on next load.`);
 }
 
-function readJson(path: string): unknown {
+function readRaw(path: string): string {
   // Match Pi's auth storage, which accepts a leading UTF-8 BOM.
-  return JSON.parse(readFileSync(path, "utf-8").replace(/^\uFEFF/, ""));
+  return readFileSync(path, "utf-8").replace(/^\uFEFF/, "");
 }
 
-function updateJson(label: string, path: string, update: (data: Record<string, unknown>) => void): void {
+function updateJson(
+  label: string,
+  path: string,
+  providerIds: readonly string[],
+  update: (data: Record<string, unknown>) => void
+): void {
   if (!existsSync(path)) return;
   try {
-    const data = readJson(path);
+    const raw = readRaw(path);
+    if (!providerIds.some((id) => raw.includes(id))) return;
+    const data = JSON.parse(raw);
     if (!isRecord(data)) return;
     const before = JSON.stringify(data);
     update(data);
@@ -65,7 +72,8 @@ async function removeRetiredProvidersData(
 ): Promise<void> {
   if (specs.length === 0) return;
   const labels = specs.map((spec) => spec.label).join("/");
-  const providerIds = new Set(specs.map((spec) => spec.providerId));
+  const specIds = specs.map((spec) => spec.providerId);
+  const providerIds = new Set(specIds);
   const prefixes = specs.map((spec) => `${spec.providerId}:`);
 
   // AccountStore historically used the default home directory even when Pi's
@@ -73,9 +81,11 @@ async function removeRetiredProvidersData(
   for (const path of new Set([join(accountDir, "auth.json"), join(agentDir, "auth.json")])) {
     if (!existsSync(path)) continue;
     try {
-      const auth = readJson(path);
+      const raw = readRaw(path);
+      if (!specIds.some((id) => raw.includes(id))) continue;
+      const auth = JSON.parse(raw);
       if (!isRecord(auth)) continue;
-      const presentIds = specs.map((spec) => spec.providerId).filter((id) => Object.hasOwn(auth, id));
+      const presentIds = specIds.filter((id) => Object.hasOwn(auth, id));
       if (presentIds.length === 0) continue;
       // Use Pi's credential API for locked deletion and shared auth-cache invalidation.
       const runtime = await ModelRuntime.create({ authPath: path, modelsPath: null, refreshOnCreate: false });
@@ -87,7 +97,7 @@ async function removeRetiredProvidersData(
     }
   }
 
-  updateJson(labels, join(accountDir, "accounts.json"), (data) => {
+  updateJson(labels, join(accountDir, "accounts.json"), specIds, (data) => {
     if (Array.isArray(data.accounts)) {
       data.accounts = data.accounts.filter((account) => !isRecord(account) || !providerIds.has(String(account.provider)));
     }
@@ -102,7 +112,7 @@ async function removeRetiredProvidersData(
     }
   });
 
-  updateJson(labels, join(accountDir, "quota-cache.json"), (data) => {
+  updateJson(labels, join(accountDir, "quota-cache.json"), specIds, (data) => {
     for (const [id, entry] of Object.entries(data)) {
       if (prefixes.some((prefix) => id.startsWith(prefix)) ||
         (isRecord(entry) && isRecord(entry.report) && providerIds.has(String(entry.report.providerId)))) {

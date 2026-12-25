@@ -1,6 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { isFeedbackToolActive } from "../../tools/feedback/index.ts";
-import { isSubagentActive } from "../../tools/subagent/index.ts";
+import { isSubagentActive } from "../../tools/subagent/register.ts";
 import { isWebActive } from "../../tools/web/index.ts";
 import { AGY_PROVIDER_ID as AGY_USAGE_PROVIDER_ID } from "../../tools/antigravity/catalog.ts";
 import type { EnhancedSettingKey } from "./types.ts";
