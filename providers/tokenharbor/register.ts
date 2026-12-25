@@ -1,14 +1,16 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ApiKeyAuth, ApiKeyCredential, Provider, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { AccountStore } from "../../accounts/store.ts";
+import { createLazyLoader } from "../../lazy-load.ts";
 import { maskedKeyIdentity } from "../../ux/usage/identity.ts";
 import { lazyStream } from "../lazy-stream.ts";
 import { isProviderNetworkEnabled } from "../network.ts";
 import { PROVIDER_ID, PROVIDER_NAME, TOKENHARBOR_BASE_URL } from "./constants.ts";
 import { tokenHarborAccountId } from "./credentials.ts";
 import { discoverTokenHarborModels, fetchTokenHarborCatalog, loadTokenHarborCatalog, saveTokenHarborCatalog } from "./models.ts";
-import { invalidateTokenHarborAccess, isTokenHarborModelAllowed, publishTokenHarborAccess, readTokenHarborAccess, refreshTokenHarborAccess } from "./access.ts";
 import type { OpenAICompletionsOptions } from "@earendil-works/pi-ai/api/openai-completions";
+
+const tokenHarborAccess = createLazyLoader(() => import("./access.ts"));
 
 /** No startup network requests, hardcoded model catalog, browser cookie import, or Pass inference. */
 export function registerTokenHarborProvider(pi: ExtensionAPI): void {
@@ -19,12 +21,21 @@ export function registerTokenHarborProvider(pi: ExtensionAPI): void {
   };
   const localKey = () => process.env.TOKENHARBOR_API_KEY?.trim() || storedKey();
   let resolvedKey = localKey();
+  let loadedCacheKey: string | undefined = resolvedKey;
   let models = resolvedKey ? loadTokenHarborCatalog(resolvedKey)?.models ?? [] : [];
+  let cachedModelIds = new Set(models.map(model => model.id));
+  const setModels = (next: typeof models, key: string | undefined) => {
+    models = next;
+    loadedCacheKey = key;
+    cachedModelIds = new Set(next.map(model => model.id));
+  };
   const resolveKey = async (
     credential: ApiKeyCredential | undefined,
     env: (name: string) => Promise<string | undefined>,
+    forceReload = false,
   ): Promise<{ key: string; source: string } | undefined> => {
-    store.reloadIfModified(false, 0);
+    if (forceReload) store.reloadIfModified(false, 0);
+    else store.reloadIfModified();
     const candidates = [
       [credential?.key?.trim(), "stored credential"],
       [(await env("TOKENHARBOR_API_KEY"))?.trim(), "TOKENHARBOR_API_KEY"],
@@ -52,15 +63,15 @@ export function registerTokenHarborProvider(pi: ExtensionAPI): void {
         disabledCause: undefined, blockedUntil: null, blockedReason: null, requiresAuthRefresh: false });
       store.setActive(PROVIDER_ID, id);
       resolvedKey = key;
-      models = loadTokenHarborCatalog(key)?.models ?? [];
+      setModels(loadTokenHarborCatalog(key)?.models ?? [], key);
       return { type: "api_key", key };
     },
     async check({ ctx, credential }) {
-      const key = await resolveKey(credential, name => ctx.env(name));
+      const key = await resolveKey(credential, name => ctx.env(name), false);
       return key ? { type: "api_key", source: key.source } : undefined;
     },
     async resolve({ ctx, credential }) {
-      const key = await resolveKey(credential, name => ctx.env(name));
+      const key = await resolveKey(credential, name => ctx.env(name), true);
       return key ? { auth: { apiKey: key.key }, source: key.source } : undefined;
     },
   };
@@ -72,8 +83,12 @@ export function registerTokenHarborProvider(pi: ExtensionAPI): void {
     options: SimpleStreamOptions | OpenAICompletionsOptions | undefined,
     simple: boolean,
   ) => lazyStream(model, options as SimpleStreamOptions | undefined, async () => {
-    const [{ executeWithMultiAccountFailover }, { streamTokenHarbor, canFailoverTokenHarbor }] = await Promise.all([
-      import("../../accounts/wrapper.ts"), import("./stream.ts"),
+    const [
+      { executeWithMultiAccountFailover },
+      { streamTokenHarbor, canFailoverTokenHarbor },
+      { invalidateTokenHarborAccess, isTokenHarborModelAllowed, refreshTokenHarborAccess },
+    ] = await Promise.all([
+      import("../../accounts/wrapper.ts"), import("./stream.ts"), tokenHarborAccess.load(),
     ]);
     const key = options?.apiKey?.trim();
     store.reloadIfModified(false, 0);
@@ -105,34 +120,44 @@ export function registerTokenHarborProvider(pi: ExtensionAPI): void {
     async refreshModels(context) {
       context.signal.throwIfAborted();
       const key = context.credential?.type === "api_key" ? context.credential.key?.trim() : resolvedKey ?? localKey();
-      const cached = key ? loadTokenHarborCatalog(key) : undefined;
       if (!key || !context.allowNetwork || !isProviderNetworkEnabled()) {
-        await context.publish({ update: () => { models = cached?.models ?? []; } });
+        if (key === loadedCacheKey) return;
+        const cached = key ? loadTokenHarborCatalog(key) : undefined;
+        await context.publish({ update: () => { setModels(cached?.models ?? [], key); } });
         return;
       }
+      const cached = loadTokenHarborCatalog(key);
+      const { invalidateTokenHarborAccess, publishTokenHarborAccess, readTokenHarborAccess } = await tokenHarborAccess.load();
       try {
         const access = await readTokenHarborAccess(key, context.signal);
         const catalog = await discoverTokenHarborModels(key, context.signal, context.force, access.listing);
         await context.publish({ update: () => {
           saveTokenHarborCatalog(catalog);
           publishTokenHarborAccess(key, access);
-          models = catalog.models;
+          setModels(catalog.models, key);
           resolvedKey = key;
         } });
       } catch (error) {
         if (!context.signal.aborted) await context.publish({ update: () => {
           invalidateTokenHarborAccess(key);
-          models = cached?.models ?? [];
+          setModels(cached?.models ?? [], key);
         } });
         throw error;
       }
     },
     filterModels(available, credential) {
       const key = credential?.type === "api_key" ? credential.key?.trim() : resolvedKey ?? localKey();
-      const catalog = key ? loadTokenHarborCatalog(key) : undefined;
-      if (!catalog) return [];
-      const ids = new Set(catalog.models.map(model => model.id));
-      return available.filter(model => ids.has(model.id) && isTokenHarborModelAllowed(key!, model.id));
+      if (!key) return [];
+      const ids = key === loadedCacheKey
+        ? cachedModelIds
+        : (() => {
+            const catalog = loadTokenHarborCatalog(key);
+            return catalog ? new Set(catalog.models.map(model => model.id)) : undefined;
+          })();
+      if (!ids || ids.size === 0) return [];
+      const access = tokenHarborAccess.peek();
+      if (!access) return available.filter(model => ids.has(model.id));
+      return available.filter(model => ids.has(model.id) && access.isTokenHarborModelAllowed(key, model.id));
     },
     stream(model, transcript, options) { return startStream(model, transcript, options as OpenAICompletionsOptions | undefined, false); },
     streamSimple: streamWithAccounts,

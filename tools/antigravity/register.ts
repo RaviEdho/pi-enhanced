@@ -26,7 +26,8 @@ import {
   registerModelCatalog,
   type AgyModelEntry,
 } from "./catalog.ts";
-import { registerPipeRenderer } from "./entry-renderer.ts";
+import type { Component } from "@earendil-works/pi-tui";
+import type { AntigravityEntryType } from "./entry-renderer.ts";
 import { createAgyLoginHook } from "./login-hook.ts";
 import {
   hasAntigravityTranscriptActivity,
@@ -60,8 +61,57 @@ const TOOL_PERMISSION_DESCRIPTIONS: Record<AntigravityToolPermission, string> = 
 };
 
 const pipeModule = createLazyLoader(() => import("./pipe.ts"));
+const entryRendererModule = createLazyLoader(() => import("./entry-renderer.ts"));
 const pluginSyncModule = createLazyLoader(() => import("./plugin-sync.ts"));
 const antigravityRuntimeModule = createLazyLoader(() => import("./index.ts"));
+
+const ANTIGRAVITY_ENTRY_TYPES: readonly AntigravityEntryType[] = [
+  "antigravity-user",
+  "antigravity-thinking",
+  "antigravity-stream",
+  "antigravity-tool",
+  "antigravity-turn",
+];
+
+function registerLazyPipeRenderer(pi: ExtensionAPI): void {
+  for (const type of ANTIGRAVITY_ENTRY_TYPES) {
+    pi.registerEntryRenderer(type, (entry, options, theme) => {
+      const loaded = entryRendererModule.peek();
+      if (loaded) {
+        return loaded.renderAntigravityEntry(type, entry, options, theme);
+      }
+      if (type === "antigravity-tool" && (entry.data as { update?: boolean } | undefined)?.update) {
+        void entryRendererModule.load().then((mod) => {
+          mod.renderAntigravityEntry(type, entry, options, theme);
+        }).catch(() => {});
+        return undefined;
+      }
+      // On `pi -r` / `--continue` of an Antigravity session before pipe.ts finishes
+      // loading, load entry-renderer.ts on demand and swap in the real component.
+      let inner: Component | undefined;
+      let resolved = false;
+      void entryRendererModule.load().then((mod) => {
+        resolved = true;
+        inner = mod.renderAntigravityEntry(type, entry, options, theme) as Component | undefined;
+      }).catch(() => {});
+      return {
+        render(width: number): string[] {
+          if (!resolved) {
+            const nowLoaded = entryRendererModule.peek();
+            if (nowLoaded) {
+              resolved = true;
+              inner = nowLoaded.renderAntigravityEntry(type, entry, options, theme) as Component | undefined;
+            }
+          }
+          return inner ? [...inner.render(width)] : [];
+        },
+        invalidate(): void {
+          inner?.invalidate?.();
+        },
+      };
+    });
+  }
+}
 
 function readPluginFeatures(store: EnhancedSettingsStore) {
   return {
@@ -86,7 +136,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
   // models, pipe mode, or commands inside Discord/WhatsApp gateway children.
   if (isGatewayChildProcess()) return;
 
-  registerPipeRenderer(pi);
+  registerLazyPipeRenderer(pi);
 
   // Lazy pipe-mode hooks: preserve exact hook ordering while loading pipe.ts
   // only when an Antigravity model is active/selected or resumed from transcript.
@@ -101,6 +151,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
 
   pi.on("model_select", async (event, ctx) => {
     if (!isAgyModel(event.model) && !isPipeArmed() && !pipeModule.peek()) return;
+    await entryRendererModule.load();
     const { handlePipeModelSelect } = await pipeModule.load();
     await handlePipeModelSelect(pi, event, ctx);
   });
@@ -112,6 +163,7 @@ export function registerAntigravity(pi: ExtensionAPI): void {
       Boolean(pipeModule.peek()) ||
       hasAntigravityTranscriptActivity(ctx);
     if (!needsPipe) return;
+    await entryRendererModule.load();
     const { handlePipeSessionStart } = await pipeModule.load();
     await handlePipeSessionStart(pi, event, ctx);
   });

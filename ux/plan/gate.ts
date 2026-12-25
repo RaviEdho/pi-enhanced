@@ -106,7 +106,7 @@ export async function handlePlanApprovalGate(
     // Follow-ups queued from agent_end continue directly without another
     // before_agent_start event. Put the mode transition in that same queue so
     // the model does not execute under the previous Plan Mode instructions.
-    const directive = manager.consumeDirective();
+    const directive = await manager.consumeDirective();
     if (directive) {
       pi.sendMessage(
         {

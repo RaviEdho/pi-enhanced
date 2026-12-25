@@ -9,7 +9,7 @@ import { createLazyLoader } from "../../lazy-load.ts";
 import { GIT_COMMAND_FINISHED } from "../../tools/git/events.ts";
 import { PlanModeManager } from "../plan/manager.ts";
 import { EnhancedSettingsStore } from "../settings/store.ts";
-import { makeProgressBar } from "./format.ts";
+import { makeProgressBar } from "./bar.ts";
 import { FooterStatsCache, type FooterStats } from "./stats.ts";
 import { formatGitStatus, GitStatusMonitor, type GitStatus } from "./git-status.ts";
 import { bucketDisplayFraction, bucketTimeElapsed, hasValidReset } from "./buckets.ts";

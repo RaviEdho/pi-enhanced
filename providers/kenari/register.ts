@@ -12,6 +12,7 @@ import { fetchKenariBillingInfo, fetchKenariPlans, filterKenariModelsForBilling,
 export async function registerKenariProvider(pi: ExtensionAPI): Promise<void> {
   const store = AccountStore.getInstance();
   let models = loadCachedModels() || DEFAULT_KENARI_MODELS;
+  let cachedPlans = loadCachedPlans();
   let initialDiskCacheLoaded = true;
   const credentialKey = (credential?: Credential) => credential?.type === "api_key" ? credential.key
     : credential?.type === "oauth" ? getKenariApiKey(credential) : undefined;
@@ -101,13 +102,15 @@ export async function registerKenariProvider(pi: ExtensionAPI): Promise<void> {
       const token = credentialKey(context.credential) || resolveKenariApiKey();
       let nextModels = loadCachedModels() || models;
       if (allowNetwork) {
-        const [live, billing] = await Promise.all([
+        const [live, billing, freshPlans] = await Promise.all([
           fetchKenariModels(context.signal),
           token ? fetchKenariBillingInfo(token, context.signal) : null,
           fetchKenariPlans(context.signal),
         ]);
         if (context.signal.aborted) return;
         if (live?.length) nextModels = live;
+        if (freshPlans) cachedPlans = freshPlans;
+        else cachedPlans = loadCachedPlans();
         const planType = getKenariPlanType(billing);
         const account = store.getActive(PROVIDER_ID);
         if (planType && token && account && (account.apiKey === token || account.access === token) && planType !== account.planType) {
@@ -119,7 +122,7 @@ export async function registerKenariProvider(pi: ExtensionAPI): Promise<void> {
     },
     filterModels(available, credential) {
       const token = credentialKey(credential) || resolveKenariApiKey();
-      return filterKenariModelsForBilling(available, getBilling(token), loadCachedPlans());
+      return filterKenariModelsForBilling(available, getBilling(token), cachedPlans);
     },
     stream(model, transcript, options) {
       return streamWithFailover(model, transcript, options as SimpleStreamOptions | undefined);

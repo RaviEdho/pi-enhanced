@@ -1,9 +1,11 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getPlanModeDirective, IMPLEMENT_MODE_DIRECTIVE } from "./prompt.ts";
+import { createLazyLoader } from "../../lazy-load.ts";
 import { isFeedbackToolActive } from "../../tools/feedback/index.ts";
 import { isWebActive } from "../../tools/web/index.ts";
-import { isSafeBashCommand } from "./safe-bash.ts";
 import type { PlanModeState } from "./types.ts";
+
+const safeBashModule = createLazyLoader(() => import("./safe-bash.ts"));
+const planPromptModule = createLazyLoader(() => import("./prompt.ts"));
 
 export const PLAN_MODE_ENTRY_TYPE = "plan-mode";
 export const PLAN_MODE_DIRECTIVE_TYPE = "plan-mode-directive";
@@ -249,10 +251,10 @@ export class PlanModeManager {
   /**
    * Inspects tool calls and blocks mutating operations if Plan Mode is active.
    */
-  public checkToolCall(
+  public async checkToolCall(
     toolName: string,
     input: Record<string, unknown>
-  ): { block: boolean; reason?: string } | undefined {
+  ): Promise<{ block: boolean; reason?: string } | undefined> {
     if (!this.enabled) {
       return undefined;
     }
@@ -271,6 +273,7 @@ export class PlanModeManager {
     // Shell execution: inspect command safety
     if (toolName === "bash" || toolName === "powershell") {
       const command = typeof input.command === "string" ? input.command : "";
+      const { isSafeBashCommand } = await safeBashModule.load();
       const validation = isSafeBashCommand(command);
       if (!validation.safe) {
         return {
@@ -290,15 +293,18 @@ export class PlanModeManager {
    * Returns the directive for the next run. Implement Mode is included only
    * when it must supersede an earlier Plan Mode directive.
    */
-  public getDirective(): string | undefined {
+  public async getDirective(): Promise<string | undefined> {
     if (this.enabled) {
+      const { getPlanModeDirective } = await planPromptModule.load();
       return getPlanModeDirective({
         askUserEnabled: isFeedbackToolActive(),
         webEnabled: isWebActive(),
       });
     }
 
-    return this.implementDirectivePending ? IMPLEMENT_MODE_DIRECTIVE : undefined;
+    if (!this.implementDirectivePending) return undefined;
+    const { IMPLEMENT_MODE_DIRECTIVE } = await planPromptModule.load();
+    return IMPLEMENT_MODE_DIRECTIVE;
   }
 
   /**
@@ -306,8 +312,8 @@ export class PlanModeManager {
    * Plan Mode directives repeat on each run; the Implement Mode transition
    * directive is one-shot so ordinary later prompts are not biased to an old plan.
    */
-  public consumeDirective(): { customType: string; content: string } | undefined {
-    const content = this.getDirective();
+  public async consumeDirective(): Promise<{ customType: string; content: string } | undefined> {
+    const content = await this.getDirective();
     if (!content) return undefined;
 
     const customType = this.enabled

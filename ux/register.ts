@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerContextCommand } from "./context/register.ts";
 import { registerContinueShortcut } from "./continue/index.ts";
-import { registerPlanMode } from "./plan/index.ts";
+import { registerPlanMode } from "./plan/register.ts";
 import { registerNonhumanPrompt } from "./prompt/index.ts";
 import { registerSettingsEnhancedCommand } from "./settings/register.ts";
 import { registerAutomaticSessionTitle } from "./session-title.ts";

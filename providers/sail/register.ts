@@ -2,12 +2,12 @@ import type { ApiKeyAuth, ApiKeyCredential, Provider, SimpleStreamOptions } from
 import type { OpenAICompletionsOptions } from "@earendil-works/pi-ai/api/openai-completions";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { AccountStore } from "../../accounts/store.ts";
+import { createLazyLoader } from "../../lazy-load.ts";
 import { maskedKeyIdentity } from "../../ux/usage/identity.ts";
 import { lazyStream } from "../lazy-stream.ts";
 import { isProviderNetworkEnabled } from "../network.ts";
 import { BASE_URL, PROVIDER_ID, PROVIDER_NAME } from "./constants.ts";
 import { sailAccountId } from "./credentials.ts";
-import { SailHttpError } from "./http.ts";
 import {
   buildSailModels,
   discoverSailModels,
@@ -16,20 +16,31 @@ import {
   saveSailCatalog,
 } from "./models.ts";
 
+const sailHttp = createLazyLoader(() => import("./http.ts"));
+
 /** API-key provider for Sail Research inference (ASAP, Balanced, and Flex service tiers). */
 export function registerSailProvider(pi: ExtensionAPI): void {
   const store = AccountStore.getInstance();
   const storedKey = () => store.getActive(PROVIDER_ID)?.apiKey;
   const localKey = () => process.env.SAIL_API_KEY?.trim() || storedKey();
   let resolvedKey = localKey();
+  let loadedCacheKey: string | undefined = resolvedKey;
   const initial = resolvedKey ? loadSailCatalog(resolvedKey) : undefined;
   let models = initial ? buildSailModels(initial) : [];
+  let cachedModelIds = new Set(models.map(model => model.id));
+  const setModels = (next: typeof models, key: string | undefined) => {
+    models = next;
+    loadedCacheKey = key;
+    cachedModelIds = new Set(next.map(model => model.id));
+  };
 
   const resolveKey = async (
     credential: ApiKeyCredential | undefined,
     env: (name: string) => Promise<string | undefined>,
+    forceReload = false,
   ): Promise<{ key: string; source: string } | undefined> => {
-    store.reloadIfModified(false, 0);
+    if (forceReload) store.reloadIfModified(false, 0);
+    else store.reloadIfModified();
     const candidates = [
       { key: credential?.key?.trim(), source: "stored credential" },
       { key: (await env("SAIL_API_KEY"))?.trim(), source: "SAIL_API_KEY" },
@@ -73,7 +84,7 @@ export function registerSailProvider(pi: ExtensionAPI): void {
       });
       store.setActive(PROVIDER_ID, id);
       resolvedKey = key;
-      models = buildSailModels(catalog);
+      setModels(buildSailModels(catalog), key);
       interaction.notify({
         type: "progress",
         message: `${catalog.entries.length} models (${models.length} tier variants) discovered.`,
@@ -81,11 +92,11 @@ export function registerSailProvider(pi: ExtensionAPI): void {
       return { type: "api_key", key };
     },
     async check({ ctx, credential }) {
-      const key = await resolveKey(credential, name => ctx.env(name));
+      const key = await resolveKey(credential, name => ctx.env(name), false);
       return key ? { type: "api_key", source: key.source } : undefined;
     },
     async resolve({ ctx, credential }) {
-      const key = await resolveKey(credential, name => ctx.env(name));
+      const key = await resolveKey(credential, name => ctx.env(name), true);
       return key ? { auth: { apiKey: key.key }, source: key.source } : undefined;
     },
   };
@@ -137,30 +148,35 @@ export function registerSailProvider(pi: ExtensionAPI): void {
       const key = context.credential?.type === "api_key"
         ? context.credential.key?.trim()
         : resolvedKey ?? localKey();
-      const cached = key ? loadSailCatalog(key) : undefined;
-      const useCached = async () => context.publish({
-        update: () => { models = cached ? buildSailModels(cached) : []; },
-      });
       if (!key || !context.allowNetwork || !isProviderNetworkEnabled()) {
-        await useCached();
+        if (key === loadedCacheKey) return;
+        const cached = key ? loadSailCatalog(key) : undefined;
+        await context.publish({
+          update: () => { setModels(cached ? buildSailModels(cached) : [], key); },
+        });
         return;
       }
+      const cached = loadSailCatalog(key);
+      const useCached = async () => context.publish({
+        update: () => { setModels(cached ? buildSailModels(cached) : [], key); },
+      });
       try {
         const catalog = await discoverSailModels(key, context.signal, context.force);
         await context.publish({
           update: () => {
             saveSailCatalog(catalog);
             resolvedKey = key;
-            models = buildSailModels(catalog);
+            setModels(buildSailModels(catalog), key);
           },
         });
       } catch (error) {
         if (!context.signal.aborted) {
+          const { SailHttpError } = await sailHttp.load();
           if (error instanceof SailHttpError && (error.status === 401 || error.status === 403)) {
             await context.publish({
               update: () => {
                 removeSailCatalog(key);
-                models = [];
+                setModels([], key);
               },
             });
           } else {
@@ -174,9 +190,14 @@ export function registerSailProvider(pi: ExtensionAPI): void {
       const key = credential?.type === "api_key"
         ? credential.key?.trim()
         : resolvedKey ?? localKey();
-      const catalog = key ? loadSailCatalog(key) : undefined;
-      if (!catalog) return [];
-      const ids = new Set(buildSailModels(catalog).map(model => model.id));
+      if (!key) return [];
+      const ids = key === loadedCacheKey
+        ? cachedModelIds
+        : (() => {
+            const catalog = loadSailCatalog(key);
+            return catalog ? new Set(buildSailModels(catalog).map(model => model.id)) : undefined;
+          })();
+      if (!ids || ids.size === 0) return [];
       return available.filter(model => ids.has(model.id));
     },
     stream: (model, transcript, options) => startStream(model, transcript, options as OpenAICompletionsOptions | undefined, false),
