@@ -1,6 +1,6 @@
 # Git release workflow
 
-Run `/git release ship` to choose a version and send a `vX.Y.Z` tag to a tag-triggered CI workflow. **No `.pi/git-release.json` or other Pi-specific file is needed.** The extension does not build or publish assets itself. For example, Volt runs Windows CI on `main` pushes and publishes a release only when it receives a matching version tag and the build passes. For a package that uses staged npm publishing instead, use [`/git release npm`](npm-releases.md); that workflow does not require tags.
+Run `/git release ship` to choose a version and send a `vX.Y.Z` tag to a tag-triggered CI workflow. **No `.pi/git-release.json` or other Pi-specific file is needed.** The extension does not build or publish assets itself. For example, Volt runs Windows CI on `main` pushes and publishes a release only when it receives a matching version tag and the build passes. For direct npm publishing through GitHub Actions, use [`/git release npm`](npm-releases.md); that workflow does not require tags.
 
 ## What Pi uses
 

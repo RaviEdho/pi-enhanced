@@ -9,7 +9,7 @@ import { confirmGitReview } from "./review-dialog.ts";
 const execFileAsync = promisify(execFile);
 const WORKFLOW = "npm-release.yml";
 const BRANCH = "main";
-const STAGE_CURRENT = "Stage current version";
+const PUBLISH_CURRENT = "Publish current version";
 
 function githubRepository(remote: string): string | undefined {
   const url = URL.parse(remote.replace(/^git@github\.com:/i, "ssh://git@github.com/"));
@@ -31,7 +31,7 @@ async function githubApi(cwd: string, endpoint: string, args: string[] = []): Pr
     if (code === "ENOENT") throw new Error("Install the GitHub CLI and sign in with `gh auth login`.");
     // Never forward child-process stderr or command environment to the UI.
     const status = stderr?.match(/\(HTTP (\d{3})\)/)?.[1];
-    if (status === "422") throw new Error(`GitHub rejected the dispatch. Make sure ${WORKFLOW} on ${BRANCH} accepts expected_sha.`);
+    if (status === "422") throw new Error(`GitHub rejected the dispatch. Make sure ${WORKFLOW} on ${BRANCH} accepts expected_sha and confirm_publish.`);
     if (status === "401" || status === "403" || status === "404") {
       throw new Error(`GitHub returned HTTP ${status}. Check gh auth status, repository access, and that ${WORKFLOW} is on ${BRANCH}.`);
     }
@@ -39,7 +39,7 @@ async function githubApi(cwd: string, endpoint: string, args: string[] = []): Pr
   }
 }
 
-/** Optionally bump, then dispatch only after review of the exact remote commit. Never approve on npm. */
+/** Optionally bump, then dispatch only after review of the exact remote commit. */
 export async function handleNpmReleaseCommand(ctx: ExtensionCommandContext): Promise<void> {
   if (!ctx.hasUI || ctx.mode !== "tui") {
     ctx.ui.notify("Releasing to npm requires confirmation in Pi's terminal UI.", "warning");
@@ -47,7 +47,7 @@ export async function handleNpmReleaseCommand(ctx: ExtensionCommandContext): Pro
   }
   const plan = PlanModeManager.getInstance();
   if (plan.isEnabled()) {
-    ctx.ui.notify("Cannot stage an npm release in Plan Mode. Switch with /implement first.", "warning");
+    ctx.ui.notify("Cannot publish to npm in Plan Mode. Switch with /implement first.", "warning");
     return;
   }
   if (!(await isGitRepository(ctx.cwd))) {
@@ -62,14 +62,14 @@ export async function handleNpmReleaseCommand(ctx: ExtensionCommandContext): Pro
     return;
   }
 
-  // The checked-out commit is the bump base. Staging can still work without a local manifest.
+  // The checked-out commit is the bump base. Publishing the remote version does not require a local manifest.
   const current = await execGit(["show", "HEAD:package.json"], ctx.cwd)
     .then(text => (JSON.parse(text) as { version?: unknown } | null)?.version)
     .catch(() => undefined);
-  const choice = await selectReleaseVersion(ctx, current, STAGE_CURRENT);
+  const choice = await selectReleaseVersion(ctx, current, PUBLISH_CURRENT);
   if (!choice) return;
   let bumpedSha: string | undefined;
-  if (choice !== STAGE_CURRENT) {
+  if (choice !== PUBLISH_CURRENT) {
     const { prepareNpmVersion } = await import("./npm-version-runner.ts");
     bumpedSha = await prepareNpmVersion(ctx, choice);
     if (!bumpedSha) return;
@@ -87,7 +87,7 @@ export async function handleNpmReleaseCommand(ctx: ExtensionCommandContext): Pro
       throw new Error(`Could not resolve the commit SHA for ${BRANCH}.`);
     }
     if (bumpedSha && sha !== bumpedSha) {
-      throw new Error(`The pushed version commit is not the current tip of origin/${BRANCH}. No staging was requested. Run /git release npm and choose ${STAGE_CURRENT} when ready.`);
+      throw new Error(`The pushed version commit is not the current tip of origin/${BRANCH}. No publication was requested. Run /git release npm and choose ${PUBLISH_CURRENT} when ready.`);
     }
     const firstLine = typeof message === "string" ? message.trim().split(/[\r\n\u2028\u2029]/, 1)[0] ?? "" : "";
     const subject = [...stripVTControlCharacters(firstLine).replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim()];
@@ -105,30 +105,30 @@ export async function handleNpmReleaseCommand(ctx: ExtensionCommandContext): Pro
     }
     const release = `${name}@${version}`;
     ctx.ui.setWorkingMessage?.();
-    const confirmed = await confirmGitReview(ctx, "Stage npm release?", [
+    const confirmed = await confirmGitReview(ctx, "Publish directly to npm?", [
       `${release} from ${repo}:${BRANCH}`,
       `Commit: ${commitTitle || "(no subject)"}`,
       `SHA: ${sha}`,
       "Only the remote commit is included. Local and unpushed changes are not included.",
-      "This starts GitHub Actions. Publishing still requires separate approval with npm 2FA.",
-    ], "Stage release");
+      "GitHub Actions will publish this version as soon as checks pass. There is no separate npm approval.",
+    ], "Publish to npm");
     if (!confirmed) return;
     if (plan.isEnabled()) {
-      ctx.ui.notify("Cannot stage an npm release in Plan Mode. Switch with /implement first.", "warning");
+      ctx.ui.notify("Cannot publish to npm in Plan Mode. Switch with /implement first.", "warning");
       return;
     }
 
     dispatchAttempted = true;
     ctx.ui.setWorkingMessage?.(`Starting ${WORKFLOW} for ${release}…`);
     const response = await githubApi(ctx.cwd, `${endpoint}/actions/workflows/${WORKFLOW}/dispatches`, [
-      "--method", "POST", "-f", `ref=${BRANCH}`, "-f", `inputs[expected_sha]=${sha}`,
+      "--method", "POST", "-f", `ref=${BRANCH}`, "-f", `inputs[expected_sha]=${sha}`, "-f", "inputs[confirm_publish]=true",
     ]);
     let runId: unknown;
     try { runId = JSON.parse(response)?.workflow_run_id; } catch { /* A successful dispatch may not return run details. */ }
     const runUrl = typeof runId === "number" && Number.isSafeInteger(runId) && runId > 0
       ? `https://github.com/${repo}/actions/runs/${runId}`
       : workflowPage;
-    ctx.ui.notify(`Requested staging for ${release}. Check GitHub Actions before reviewing and approving on npm.\n${runUrl}`, "info");
+    ctx.ui.notify(`Requested direct publication of ${release}. Check GitHub Actions for the result.\n${runUrl}`, "info");
   } catch (error) {
     const message = error instanceof SyntaxError ? `Could not read release metadata on ${BRANCH}.`
       : error instanceof Error ? error.message : "Unexpected error.";

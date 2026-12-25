@@ -68,7 +68,7 @@ async function diffVersionFile(directory: string, file: string): Promise<string>
   }
 }
 
-/** Return a staging candidate only after a successful push to origin/main. */
+/** Return a release candidate only after a successful push to origin/main. */
 export async function prepareNpmVersion(ctx: ExtensionCommandContext, bump: ReleaseBump): Promise<string | undefined> {
   const plan = PlanModeManager.getInstance();
   if (plan.isEnabled()) {
@@ -133,8 +133,8 @@ export async function prepareNpmVersion(ctx: ExtensionCommandContext, bump: Rele
       `${previous} → ${next} (${bump})`, message, ...preview,
       destination ? `Push target: ${destination}. An ordinary push can include earlier unpushed commits.` : "No upstream branch configured. Commit locally or set an upstream first.",
       destination === "origin/main"
-        ? "After a successful push to origin/main, review npm staging separately. No Git tag is created."
-        : "Push or merge the commit to origin/main before staging. No Git tag is created.",
+        ? "After pushing to origin/main, Pi will ask you to confirm direct publication to npm. No Git tag is created."
+        : "Push or merge the commit to origin/main before publishing. No Git tag is created.",
     ], [commitOnly, ...(target ? [commitAndPush] : [])]);
     const push = choice === commitAndPush && target;
     if (choice !== commitOnly && !push) return;
@@ -155,7 +155,7 @@ export async function prepareNpmVersion(ctx: ExtensionCommandContext, bump: Rele
     await execGit(["commit", "--only", "-m", message, "--", ...FILES], root);
     committed = true;
     if (!push) {
-      ctx.ui.notify(`Created ${message} locally. Once it reaches origin/main, run /git release npm and choose Stage current version.`, "info");
+      ctx.ui.notify(`Created ${message} locally. Once it reaches origin/main, run /git release npm and choose Publish current version.`, "info");
       return;
     }
 
@@ -175,7 +175,7 @@ export async function prepareNpmVersion(ctx: ExtensionCommandContext, bump: Rele
       ctx.ui.notify(`Created ${message} and pushed it to ${destination}.`, "info");
       return sha;
     }
-    ctx.ui.notify(`Created ${message} and pushed it to ${destination}. Once it reaches origin/main, run /git release npm and choose Stage current version.`, "info");
+    ctx.ui.notify(`Created ${message} and pushed it to ${destination}. Once it reaches origin/main, run /git release npm and choose Publish current version.`, "info");
   } catch (error) {
     const reason = error instanceof SyntaxError ? "Could not parse the npm manifests."
       : error instanceof Error ? error.message : "Unexpected error.";

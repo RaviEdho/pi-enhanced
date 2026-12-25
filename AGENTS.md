@@ -181,4 +181,4 @@ pi -e ./index.ts -p "/usage"
 
 GitHub installs (`pi install git:github.com/RaviEdho/pi-enhanced`) follow the default branch on update. npm installs (`pi install npm:pi-enhanced`) follow approved registry versions.
 
-The manual **Stage npm release** workflow packages `main` and stages it with npm Trusted Publishing. An npm maintainer must approve the staged version with 2FA. Keep `package.json` and `package-lock.json` versions in sync. Do not bump versions, stage/publish packages, or create tags or GitHub releases without separate approval. See [npm releases](docs/npm-releases.md) for bootstrap and release steps.
+The manual **Publish npm release** workflow packages `main` and publishes directly with npm Trusted Publishing. The `/git release npm` confirmation authorizes publication of the reviewed SHA; there is no subsequent npm approval. Keep `package.json` and `package-lock.json` versions in sync. Do not bump versions, stage/publish packages, or create tags or GitHub releases without separate approval. See [npm releases](docs/npm-releases.md) for bootstrap and release steps.

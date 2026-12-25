@@ -108,7 +108,7 @@ export function registerGitCommands(pi: ExtensionAPI): void {
             const [action, ...rest] = subArgs.split(/\s+/);
             if (sub === "release" && action === "npm") {
               if (rest.length) {
-                ctx.ui.notify("Run /git release npm and choose a version bump or Stage current version.", "warning");
+                ctx.ui.notify("Run /git release npm and choose a version bump or Publish current version.", "warning");
               } else {
                 const { handleNpmReleaseCommand } = await import("./npm-release-runner.ts");
                 await handleNpmReleaseCommand(ctx);
