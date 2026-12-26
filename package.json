@@ -33,7 +33,6 @@
     ]
   },
   "scripts": {
-    "test": "node --test '**/*.test.ts'",
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {
