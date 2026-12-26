@@ -497,8 +497,18 @@ async function applyMode(
  * Run an attach/fork request while discarding any `session/update` replay
  * notifications emitted by the agent before the response arrives.
  */
-async function withDiscardedUpdates<T>(client: AcpClient, fn: () => Promise<T>): Promise<T> {
-  const discard = () => {};
+async function withDiscardedUpdates<T>(
+  client: AcpClient,
+  fn: () => Promise<T>,
+  onTitle?: (title: string) => void
+): Promise<T> {
+  const discard = (params: unknown) => {
+    const update = (params as { update?: SessionUpdate } | undefined)?.update;
+    if (update?.sessionUpdate === "session_info_update") {
+      const title = typeof update.title === "string" ? update.title.trim() : "";
+      if (title) onTitle?.(title);
+    }
+  };
   client.onNotification("session/update", discard);
   try {
     return await fn();
@@ -617,13 +627,45 @@ export class Conversation {
   private readonly implementModeId: string;
   private configureQueue: Promise<void> = Promise.resolve();
   private activeTurn?: ActiveTurnState;
+  private latestTitle?: string;
+  private titleListener?: (title: string) => void;
+  private activeUpdateHandler?: (update: SessionUpdate) => void;
 
   private constructor(
     private readonly client: AcpClient,
     private readonly ownsClient: boolean,
-    private result: SessionNewResult
+    private result: SessionNewResult,
+    initialTitle?: string
   ) {
     this.implementModeId = resolveImplementModeId(result);
+    this.latestTitle = initialTitle;
+    this.client.onNotification("session/update", (params) => this.handleSessionUpdate(params));
+  }
+
+  private handleSessionUpdate(params: unknown): void {
+    const update = (params as { update?: SessionUpdate } | undefined)?.update;
+    if (!update) return;
+    switch (update.sessionUpdate) {
+      case "session_info_update": {
+        const title = typeof update.title === "string" ? update.title.trim() : "";
+        if (title && title !== this.latestTitle) {
+          this.latestTitle = title;
+          this.titleListener?.(title);
+        }
+        break;
+      }
+      case "current_mode_update":
+        if (typeof update.currentModeId === "string" && update.currentModeId) {
+          recordCurrentMode(this.result, update.currentModeId);
+        }
+        return;
+      case "config_option_update":
+        if (Array.isArray(update.configOptions)) {
+          this.result.configOptions = update.configOptions;
+        }
+        return;
+    }
+    this.activeUpdateHandler?.(update);
   }
 
   static async start(
@@ -632,14 +674,22 @@ export class Conversation {
     ownsClient: boolean,
     config: ConversationConfig = {}
   ): Promise<Conversation> {
-    const result = await client.request<SessionNewResult>(
-      "session/new",
-      { cwd, mcpServers: [] },
-      HANDSHAKE_TIMEOUT_MS
+    let initialTitle: string | undefined;
+    const result = await withDiscardedUpdates(
+      client,
+      async () =>
+        await client.request<SessionNewResult>(
+          "session/new",
+          { cwd, mcpServers: [] },
+          HANDSHAKE_TIMEOUT_MS
+        ),
+      (title) => {
+        initialTitle = title;
+      }
     );
     if (!result.sessionId) throw new AcpError("Antigravity agent did not return a session id");
 
-    const conversation = new Conversation(client, ownsClient, result);
+    const conversation = new Conversation(client, ownsClient, result, initialTitle);
     await conversation.configure(config);
     return conversation;
   }
@@ -665,26 +715,33 @@ export class Conversation {
     // transcript on `pi -r`. Wire a discarding handler for the whole attach and
     // use it explicitly for `session/load`, which does replay.
     const mcpServers: unknown[] = [];
-    const result = await withDiscardedUpdates(client, async () => {
-      try {
-        return await client.request<SessionNewResult>(
-          "session/resume",
-          { sessionId, mcpServers },
-          HANDSHAKE_TIMEOUT_MS
-        );
-      } catch (error) {
-        // Verified on 1.5.24, a session whose index could not be read says
-        // "…retry, or load it with session/load". Honor that once before
-        // reporting the session gone: load restores the same session id.
-        const message = error instanceof Error ? error.message : String(error);
-        if (!/session\/load/i.test(message)) throw error;
-        return await client.request<SessionNewResult>(
-          "session/load",
-          { sessionId, mcpServers },
-          HANDSHAKE_TIMEOUT_MS
-        );
+    let initialTitle: string | undefined;
+    const result = await withDiscardedUpdates(
+      client,
+      async () => {
+        try {
+          return await client.request<SessionNewResult>(
+            "session/resume",
+            { sessionId, mcpServers },
+            HANDSHAKE_TIMEOUT_MS
+          );
+        } catch (error) {
+          // Verified on 1.5.24, a session whose index could not be read says
+          // "…retry, or load it with session/load". Honor that once before
+          // reporting the session gone: load restores the same session id.
+          const message = error instanceof Error ? error.message : String(error);
+          if (!/session\/load/i.test(message)) throw error;
+          return await client.request<SessionNewResult>(
+            "session/load",
+            { sessionId, mcpServers },
+            HANDSHAKE_TIMEOUT_MS
+          );
+        }
+      },
+      (title) => {
+        initialTitle = title;
       }
-    });
+    );
     if (!result.sessionId) throw new AcpError("Antigravity agent did not return a session id");
     if (result.sessionId !== sessionId) {
       throw new AcpError(
@@ -692,7 +749,7 @@ export class Conversation {
       );
     }
 
-    const conversation = new Conversation(client, ownsClient, result);
+    const conversation = new Conversation(client, ownsClient, result, initialTitle);
     await conversation.configure(config);
     return conversation;
   }
@@ -708,6 +765,7 @@ export class Conversation {
     ownsClient: boolean,
     config: ConversationConfig = {}
   ): Promise<Conversation> {
+    let initialTitle: string | undefined;
     const result = await withDiscardedUpdates(
       client,
       async () =>
@@ -715,7 +773,10 @@ export class Conversation {
           "session/fork",
           { sessionId, cwd, mcpServers: [] },
           HANDSHAKE_TIMEOUT_MS
-        )
+        ),
+      (title) => {
+        initialTitle = title;
+      }
     );
     if (!result.sessionId) throw new AcpError("Antigravity agent did not return a forked session id");
     if (result.sessionId === sessionId) {
@@ -724,9 +785,17 @@ export class Conversation {
       );
     }
 
-    const conversation = new Conversation(client, ownsClient, result);
+    const conversation = new Conversation(client, ownsClient, result, initialTitle);
     await conversation.configure(config);
     return conversation;
+  }
+
+  get title(): string | undefined {
+    return this.latestTitle;
+  }
+
+  onTitleUpdate(listener: ((title: string) => void) | undefined): void {
+    this.titleListener = listener;
   }
 
   get sessionId(): string {
@@ -798,9 +867,7 @@ export class Conversation {
         title: progress.title,
       });
 
-    this.client.onNotification("session/update", (params) => {
-      const update = (params as { update?: SessionUpdate } | undefined)?.update;
-      if (!update) return;
+    this.activeUpdateHandler = (update) => {
       switch (update.sessionUpdate) {
         case "session_info_update": {
           const title = typeof update.title === "string" ? update.title.trim() : "";
@@ -810,16 +877,6 @@ export class Conversation {
           }
           return;
         }
-        case "current_mode_update":
-          if (typeof update.currentModeId === "string" && update.currentModeId) {
-            recordCurrentMode(this.result, update.currentModeId);
-          }
-          return;
-        case "config_option_update":
-          if (Array.isArray(update.configOptions)) {
-            this.result.configOptions = update.configOptions;
-          }
-          return;
         case "usage_update":
           if (typeof update.used === "number" && typeof update.size === "number") {
             progress.context = clampAgyContextUsage(this.model, {
@@ -1003,7 +1060,7 @@ export class Conversation {
         default:
           return;
       }
-    });
+    };
 
     const runInteraction = async <T>(fn: () => Promise<T>): Promise<T> => {
       const turn = this.activeTurn;
@@ -1141,8 +1198,10 @@ export class Conversation {
       if (this.activeTurn === turn) this.activeTurn = undefined;
       if (cancelGraceTimer) clearTimeout(cancelGraceTimer);
       handlers.signal?.removeEventListener("abort", abortListener);
-      // Stop routing updates/requests to this turn's buffers even if prompt failed.
-      this.client.onNotification("session/update", undefined);
+      // Stop routing turn updates/requests to this turn's buffers even if prompt failed.
+      // Keep the conversation-level `session/update` listener active so post-turn
+      // `session_info_update` titles emitted by `agy` are still delivered.
+      this.activeUpdateHandler = undefined;
       this.client.onRequest("session/request_permission", undefined);
       this.client.onRequest("elicitation/create", undefined);
     }
@@ -1216,6 +1275,8 @@ export class Conversation {
 
   close(): void {
     this.activeTurn = undefined;
+    this.activeUpdateHandler = undefined;
+    this.titleListener = undefined;
     this.client.onNotification("session/update", undefined);
     this.client.onRequest("session/request_permission", undefined);
     this.client.onRequest("elicitation/create", undefined);

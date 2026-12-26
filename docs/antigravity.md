@@ -442,10 +442,11 @@ turn.)
 a session `.jsonl` file until a `user`/`assistant` *message* exists, and pipe mode consumes turns
 through the `input` hook without writing LLM messages. To keep pure Antigravity sessions resumable
 without polluting Pi's LLM context, pipe mode flushes the `.jsonl` file via `setSessionFile` on
-the first pipe turn or `/antigravity resume` attach (honoring `--no-session`), sets a `session_info`
-title from the first prompt or attached Antigravity session when unnamed (so Pi's picker does not
-show `(no messages)`), forwards `agy`'s live `session_info_update` titles via `setSessionName`
-(tracked via `antigravity-title` so explicit `/name` or Pi titles are never overwritten), and restores the recorded `google-antigravity/*` model and thinking level
+the first pipe turn or `/antigravity resume` attach (honoring `--no-session`), forwards `agy`'s
+own session titles via `setSessionName` (from live and post-turn `session_info_update` notifications,
+`session/list` drift checks, `session/load` syncs, and `/antigravity resume` — never inferring titles
+from raw user prompts, gated by `session.autoTitle`, and tracked via `antigravity-title` so explicit
+`/name` or Pi titles are never overwritten), and restores the recorded `google-antigravity/*` model and thinking level
 on `session_start`. Note that Pi's session picker still counts `0` messages and timestamps pure
 custom-entry sessions by creation time (`pi -c` uses file `mtime`, which updates on every turn).
 

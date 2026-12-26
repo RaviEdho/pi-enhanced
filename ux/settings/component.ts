@@ -247,7 +247,7 @@ export class EnhancedSettingsComponent implements Component {
               : String(currentRaw);
 
       let options = [...def.options];
-      let description = def.key === "git.commitModel" ? this.getGitCommitModelDescription() : def.description;
+      let description = this.getSettingDescription(def.key);
       let submenu: SettingItem["submenu"];
       const externalDisabled = this.getExternalDisabled(def.key);
 
@@ -725,6 +725,20 @@ export class EnhancedSettingsComponent implements Component {
     };
   }
 
+  private getSettingDescription(key: EnhancedSettingKey): string {
+    if (key === "git.commitModel") return this.getGitCommitModelDescription();
+    const base = SETTING_DEFINITIONS[key].description;
+    if (isAntigravityProvider(this.ctx?.model?.provider)) {
+      if (key === "session.autoTitle") {
+        return `${base} (On Antigravity, forwards agy's own session titles without calling a Pi model)`;
+      }
+      if (key === "session.titleModel") {
+        return `${base} (Applies to Pi models; Antigravity uses agy's own session titles)`;
+      }
+    }
+    return base;
+  }
+
   private getGitCommitModelDescription(): string {
     const base = SETTING_DEFINITIONS["git.commitModel"].description;
     if (
@@ -802,8 +816,11 @@ export class EnhancedSettingsComponent implements Component {
             : this.isParentCurrentlyEnabled(parentKey)
               ? activeDescription
               : def.description + ACCORDION_DORMANT_SUFFIX_BY_PARENT[parentKey];
-        } else if (id === "git.commitModel" && !externalDisabled) {
-          item.description = this.getGitCommitModelDescription();
+        } else if (
+          (id === "git.commitModel" || id === "session.autoTitle" || id === "session.titleModel") &&
+          !externalDisabled
+        ) {
+          item.description = this.getSettingDescription(id);
         }
       }
     }

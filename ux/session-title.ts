@@ -11,6 +11,7 @@ import {
   type ThreadTitleOutcome,
 } from "../gateway/runtime/thread-title-diagnostics.mjs";
 import { EnhancedSettingsStore } from "./settings/store.ts";
+import { isAntigravityProvider } from "./settings/antigravity.ts";
 import { MODEL_SETTING_SESSION_VALUE } from "./settings/types.ts";
 
 const AUTO_TITLE_SYSTEM_PROMPT = `Generate a concise, single-line task title of at most 36 characters and under five words where possible.
@@ -118,8 +119,10 @@ function firstUserPrompt(ctx: ExtensionContext, currentMessage: MessageEndEvent[
 }
 
 function resolveTitleModel(ctx: ExtensionContext, configuredModel: string): ExtensionContext["model"] {
-  if (configuredModel === MODEL_SETTING_SESSION_VALUE) return ctx.model;
-  return ctx.modelRegistry.getAvailable().find((model) => `${model.provider}/${model.id}` === configuredModel);
+  const model = configuredModel === MODEL_SETTING_SESSION_VALUE
+    ? ctx.model
+    : ctx.modelRegistry.getAvailable().find((candidate) => `${candidate.provider}/${candidate.id}` === configuredModel);
+  return isAntigravityProvider(model?.provider) ? undefined : model;
 }
 
 type TitleResult = { outcome: ThreadTitleOutcome; cause?: ThreadTitleFailureCause };

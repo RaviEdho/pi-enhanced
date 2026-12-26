@@ -20,6 +20,7 @@ import { type Conversation, type ConversationConfig, forkConversation, resumeCon
 import { AGY_PROVIDER_ID, isAgyModel } from "./catalog.ts";
 import { resolveAcpLaunchConfig } from "./detect.ts";
 import { DEFAULT_AGY_PROFILE_NAME, getActiveAgyProfileName } from "./profiles.ts";
+import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
 
 /** Custom entry name carrying this Pi session's Antigravity binding. */
 export const AGY_SESSION_ENTRY_TYPE = "antigravity-session";
@@ -146,7 +147,6 @@ interface PersistableSessionManager {
   resetLeaf?: () => void;
 }
 
-const MAX_PIPE_SESSION_TITLE_CHARS = 60;
 const MAX_AGY_FORWARDED_TITLE_CHARS = 120;
 const AGY_ENTRY_PREFIX = "antigravity-";
 
@@ -201,11 +201,6 @@ function normalizePipeTitle(text: string, maxChars: number): string | undefined 
   return `${normalized.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
-/** Compact single-line label for an unnamed Antigravity-only Pi session. */
-export function derivePipeSessionTitle(text: string): string | undefined {
-  return normalizePipeTitle(text, MAX_PIPE_SESSION_TITLE_CHARS);
-}
-
 function isConversationMessageEntry(entry: SessionEntry): boolean {
   return (
     entry.type === "message" &&
@@ -230,37 +225,10 @@ function recordManagedPipeTitle(pi: ExtensionAPI, title: string): void {
 }
 
 /**
- * Give an Antigravity-only Pi session a readable title in `pi -r` / `/resume`.
- *
- * Pi's session list reads `firstMessage` from `user`/`assistant` message
- * entries and otherwise displays `(no messages)`. Writing a `session_info`
- * name once — only when the branch has no messages and no prior `session_info`
- * entry — avoids `(no messages)` without overwriting user names or running an
- * extra LLM call.
- */
-export function ensurePipeSessionName(
-  pi: ExtensionAPI,
-  ctx: ExtensionContext,
-  candidateText: string
-): void {
-  try {
-    if (pi.getSessionName()?.trim()) return;
-    const branch = ctx.sessionManager.getBranch();
-    const hasMessageOrInfo = branch.some(
-      (entry) => entry.type === "session_info" || isConversationMessageEntry(entry)
-    );
-    if (hasMessageOrInfo) return;
-    const title = derivePipeSessionTitle(candidateText);
-    if (title) recordManagedPipeTitle(pi, title);
-  } catch {
-    // Session naming is best-effort.
-  }
-}
-
-/**
- * Forward a session title reported by `agy` (`session_info_update` or resume)
- * to Pi's session name, replacing only unnamed or Antigravity-managed titles so
- * explicit `/name` overrides and Pi-titled sessions are never overwritten.
+ * Forward a session title reported by `agy` (`session_info_update`, `session/list`,
+ * or resume) to Pi's session name when `session.autoTitle` is enabled, replacing
+ * only unnamed or Antigravity-managed titles so explicit `/name` overrides and
+ * Pi-titled sessions are never overwritten.
  */
 export function forwardAgySessionTitle(
   pi: ExtensionAPI,
@@ -269,6 +237,7 @@ export function forwardAgySessionTitle(
 ): boolean {
   if (!rawTitle) return false;
   try {
+    if (!EnhancedSettingsStore.getInstance().get("session.autoTitle")) return false;
     const title = normalizePipeTitle(rawTitle, MAX_AGY_FORWARDED_TITLE_CHARS);
     if (!title) return false;
     const current = pi.getSessionName()?.trim() ?? "";
@@ -469,7 +438,7 @@ export async function lastAgyActivity(
   sessionId: string,
   /** Called with the Pi clock's reading of the response, to detect clock skew. */
   observe?: (serverNow: Date) => void
-): Promise<Date | undefined> {
+): Promise<{ updatedAt?: Date; title?: string } | undefined> {
   const launch = await resolveAcpLaunchConfig();
   const client = AcpClient.spawn(launch.command, launch.args, { env: launch.env });
   try {
@@ -488,9 +457,12 @@ export async function lastAgyActivity(
     );
     observe?.(new Date());
     const row = (result?.sessions ?? []).find((session) => session?.sessionId === sessionId);
-    if (!row?.updatedAt) return undefined;
-    const parsed = new Date(row.updatedAt);
-    return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+    if (!row) return undefined;
+    const parsed = row.updatedAt ? new Date(row.updatedAt) : undefined;
+    const updatedAt = parsed && !Number.isNaN(parsed.getTime()) ? parsed : undefined;
+    const title = typeof row.title === "string" && row.title.trim() ? row.title.trim() : undefined;
+    if (!updatedAt && !title) return undefined;
+    return { updatedAt, title };
   } catch {
     return undefined;
   } finally {

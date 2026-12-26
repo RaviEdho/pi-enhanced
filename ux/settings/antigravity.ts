@@ -15,7 +15,7 @@ export interface ExternalDisabledContext {
 /**
  * Settings that have no effect while running on Google Antigravity pipe mode
  * (`google-antigravity/*`), because `agy` owns its own agent loop, built-in
- * tools, compaction, titles, and single-account auth.
+ * tools, compaction, and single-account auth.
  */
 export const ANTIGRAVITY_DISABLED_SETTINGS: Partial<Record<EnhancedSettingKey, ExternalDisabledSetting>> = {
   "web.enabled": {
@@ -38,16 +38,6 @@ export const ANTIGRAVITY_DISABLED_SETTINGS: Partial<Record<EnhancedSettingKey, E
     reason: "disabled while running on Antigravity; agy manages auto-compaction internally",
     description:
       "Disabled while running on Antigravity: agy manages auto-compaction internally (use /compact or /antigravity detach).",
-  },
-  "session.autoTitle": {
-    reason: "disabled while running on Antigravity; pipe mode uses prompt and agy session titles",
-    description:
-      "Disabled while running on Antigravity: pipe mode derives titles from your prompt and agy session updates.",
-  },
-  "session.titleModel": {
-    reason: "disabled while running on Antigravity; automatic Pi title generation is inactive in pipe mode",
-    description:
-      "Disabled while running on Antigravity: automatic Pi title generation is inactive in pipe mode.",
   },
   "balancer.failoverOn429": {
     reason: "disabled while running on Antigravity; agy does not use Pi multi-account failover",

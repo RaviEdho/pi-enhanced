@@ -78,7 +78,6 @@ import {
   activeBinding,
   clearBinding,
   ensurePiSessionPersisted,
-  ensurePipeSessionName,
   forkBinding,
   forwardAgySessionTitle,
   inheritedBinding,
@@ -175,6 +174,8 @@ interface PipeState {
   cwd: string;
   detection?: AgyDetection;
   running: boolean;
+  /** True while the active pipe turn is running `/compact`. */
+  compacting?: boolean;
   /** Set while a turn is running, so a mid-turn detach can abort it. */
   controller?: AbortController;
   /** The staleness check runs once per Pi session, not once per turn. */
@@ -292,7 +293,22 @@ function releaseConversation(): void {
   state.conversationToolPermission = undefined;
   state.conversationResumed = false;
   state.conversationForkedFrom = undefined;
+  current?.onTitleUpdate(undefined);
   current?.close();
+}
+
+function bindConversationTitle(
+  pi: ExtensionAPI,
+  conversation: Conversation,
+  ctx: ExtensionContext
+): void {
+  conversation.onTitleUpdate((title) => {
+    if (state.conversation !== conversation || state.compacting || !ctxIsLive(ctx)) return;
+    if (forwardAgySessionTitle(pi, ctx, title) && ctx.hasUI) repaint();
+  });
+  if (!state.compacting && conversation.title && ctxIsLive(ctx)) {
+    if (forwardAgySessionTitle(pi, ctx, conversation.title) && ctx.hasUI) repaint();
+  }
 }
 
 /** Release the conversation and drop the binding: the next turn starts fresh. */
@@ -309,6 +325,7 @@ function closeConversation(pi?: ExtensionAPI): void {
  */
 function adoptConversation(pi: ExtensionAPI, conversation: Conversation, ctx: ExtensionContext): void {
   setExternalProviderTier(AGY_PROVIDER_ID, conversation.tier?.id || conversation.tier?.name);
+  bindConversationTitle(pi, conversation, ctx);
   const binding = { sessionId: conversation.sessionId, model: conversation.model, cwd: state.cwd };
   state.sessionBinding = { sessionId: binding.sessionId, cwd: binding.cwd };
   state.pendingResume = undefined;
@@ -386,6 +403,7 @@ async function ensureConversation(
     try {
       state.conversationEffort = clampEffort(ctx.thinkingLevel, entry.efforts);
       await state.conversation.configure({ ...toAgentConfig(entry, ctx.thinkingLevel), mode });
+      bindConversationTitle(pi, state.conversation, ctx);
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
     }
@@ -805,6 +823,7 @@ async function runPipeTurn(
   state.running = true;
   const images = options.images ?? [];
   const isCompaction = Boolean(options.compaction);
+  state.compacting = isCompaction;
   const displayUserEntry = !isCompaction && options.displayUserEntry !== false;
   const showSpinner = options.showSpinner !== false;
   const spinnerMessage = options.spinnerMessage ?? "Working";
@@ -867,14 +886,7 @@ async function runPipeTurn(
 
   // Flush Pi's `.jsonl` file before writing custom pipe entries so pure
   // Antigravity sessions persist without needing a normal Pi message first.
-  if (ensurePiSessionPersisted(ctx) && !isCompaction) {
-    const titleCandidate =
-      prompt.trim() ||
-      (images.length > 0 ? `[${images.length} ${images.length === 1 ? "image" : "images"}]` : "");
-    if (titleCandidate) {
-      ensurePipeSessionName(pi, ctx, titleCandidate);
-    }
-  }
+  ensurePiSessionPersisted(ctx);
 
   const emitUserEntry = (entryText: string, imageCount = 0) => {
     if (!ctx.hasUI) return;
@@ -1114,7 +1126,7 @@ async function runPipeTurn(
 
     if (!isCompaction && turn.title && turn.title !== lastForwardedTitle) {
       lastForwardedTitle = turn.title;
-      forwardAgySessionTitle(pi, ctx, turn.title);
+      if (forwardAgySessionTitle(pi, ctx, turn.title) && ctx.hasUI) repaint();
     }
 
     const cancelled = aborted || controller.signal.aborted || turn.stopReason === "cancelled";
@@ -1248,6 +1260,7 @@ async function runPipeTurn(
     options.signal?.removeEventListener("abort", onExternalAbort);
     workingStatus.dispose();
     state.running = false;
+    state.compacting = false;
     state.controller = undefined;
     // The session may have been replaced while this turn ran (see the
     // `session_shutdown` handler), in which case the ctx is stale and every
@@ -1273,14 +1286,6 @@ function appendReplayedTurns(
   ensurePiSessionPersisted(ctx);
   if (loaded.title) {
     forwardAgySessionTitle(pi, ctx, loaded.title);
-  } else {
-    const first = missing[0]!;
-    const titleCandidate =
-      first.prompt.trim() ||
-      (first.imageCount ? `[${first.imageCount} ${first.imageCount === 1 ? "image" : "images"}]` : "");
-    if (titleCandidate) {
-      ensurePipeSessionName(pi, ctx, titleCandidate);
-    }
   }
 
   let appended = 0;
@@ -1520,14 +1525,17 @@ async function reportStaleBinding(pi: ExtensionAPI, ctx: ExtensionContext): Prom
   const binding = activeBinding(ctx);
   if (!binding || !ownsBinding(ctx, binding)) return;
 
-  const lastTurnAt = newestTurn(ctx);
-  if (lastTurnAt === undefined) return;
-
-  const agentAt = await lastAgyActivity(binding.sessionId);
-  if (!agentAt) return;
+  const activity = await lastAgyActivity(binding.sessionId);
+  if (!activity) return;
   if (!ctxIsLive(ctx) || state.running) return;
+  if (activity.title && forwardAgySessionTitle(pi, ctx, activity.title) && ctx.hasUI) {
+    repaint();
+  }
 
-  const driftMs = agentAt.getTime() - lastTurnAt;
+  const lastTurnAt = newestTurn(ctx);
+  if (lastTurnAt === undefined || !activity.updatedAt) return;
+
+  const driftMs = activity.updatedAt.getTime() - lastTurnAt;
   if (driftMs <= STALE_TOLERANCE_MS) return;
 
   const syncResult = await syncPipeSession(pi, ctx, { sessionId: binding.sessionId });
