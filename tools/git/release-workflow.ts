@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -7,6 +7,7 @@ import { chooseReleaseNotes, type ReleaseNotesContext } from "./release-notes.ts
 import { isReleaseBump, nextReleaseVersion, selectReleaseVersion } from "./release-version-selector.ts";
 import { confirmGitReview } from "./review-dialog.ts";
 import { readTagPushWorkflow } from "./tag-workflows.ts";
+import { npmCommand } from "./npm-cli.ts";
 
 const USAGE = "/git release ship [patch|minor|major|X.Y.Z], push <tag>, or status <tag>";
 const remote = "origin";
@@ -71,19 +72,6 @@ function destinationLabel(url: string): string {
 
 function githubRepo(url: string): string | undefined {
   return /^(?:https?:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(url)?.[1];
-}
-
-async function npmCommand(): Promise<string[]> {
-  if (process.platform !== "win32") return ["npm"];
-  // Node's shell-free process runner cannot launch npm.cmd on Windows.
-  const dirs = [path.dirname(process.execPath), ...(process.env.PATH ?? "").split(path.delimiter)];
-  for (const dir of dirs) {
-    const base = dir.replace(/^"|"$/g, "");
-    if (!path.isAbsolute(base)) continue;
-    const cli = path.join(base, "node_modules", "npm", "bin", "npm-cli.js");
-    if (await stat(cli).then(info => info.isFile(), () => false)) return [process.execPath, cli];
-  }
-  throw new Error("Could not find the npm CLI. Install Node.js with npm and make it available on PATH.");
 }
 
 class ReleaseRepo {

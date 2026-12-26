@@ -291,7 +291,7 @@ export async function handleStatusCommand(ctx: ExtensionCommandContext, pi: Exte
       status,
       hasModel: Boolean(ctx.model),
       isTui: ctx.mode === "tui",
-      npmWorkflow: existsSync(resolve(root, ".github/workflows/npm-release.yml")),
+      npmProject: existsSync(resolve(root, "package.json")) || existsSync(resolve(root, ".github/workflows/npm-release.yml")),
       planMode: PlanModeManager.getInstance().isEnabled(),
       trusted: ctx.isProjectTrusted(),
     });

@@ -11,7 +11,7 @@ interface MenuContext {
   operation?: boolean;
   hasModel: boolean;
   isTui: boolean;
-  npmWorkflow: boolean;
+  npmProject: boolean;
   planMode: boolean;
   trusted: boolean;
 }
@@ -34,7 +34,7 @@ export async function readMenuContext(cwd: string): Promise<Pick<MenuContext, "o
 }
 
 export function gitStatusActions(context: MenuContext): GitMenuAction[] {
-  const { status, origin, originDefault, hasParent, operation, hasModel, isTui, npmWorkflow, planMode, trusted } = context;
+  const { status, origin, originDefault, hasParent, operation, hasModel, isTui, npmProject, planMode, trusted } = context;
   const actions: GitMenuAction[] = [];
   const conflicted = status && status.conflicts > 0;
   const staged = status && status.staged > 0;
@@ -62,8 +62,8 @@ export function gitStatusActions(context: MenuContext): GitMenuAction[] {
     (origin === false ? "Configure origin first" : undefined) ??
     (status && originDefault && status.branch !== originDefault ? `Switch to ${originDefault} (local origin default)` : undefined) ??
     (changed ? "Clean the working tree first" : undefined)]);
-  if (isTui && npmWorkflow) actions.push(["Release to npm", "/git release npm", needImplement ??
-    (origin === false ? "Configure a GitHub origin first" : undefined)]);
+  if (isTui && npmProject) actions.push(["Release to npm", "/git release npm", needImplement ??
+    (!trusted ? "Trust this project first" : undefined) ?? (origin === false ? "Configure a GitHub origin first" : undefined)]);
   actions.push(["Branches", "/git branches"]);
   if (!status?.unborn && hasParent !== false) actions.push(["Undo last commit", "/git undo", conflicts ?? inProgress]);
   if (staged || unstaged || conflicted) actions.push(["Discard uncommitted changes", "/git discard", conflicts ?? inProgress]);

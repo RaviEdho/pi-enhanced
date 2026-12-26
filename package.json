@@ -16,6 +16,7 @@
   },
   "homepage": "https://github.com/RaviEdho/pi-enhanced#readme",
   "files": [
+    ".github/workflows/npm-release.yml",
     "index.ts",
     "lazy-load.ts",
     "accounts",

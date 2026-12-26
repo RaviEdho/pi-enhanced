@@ -6,12 +6,13 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { PlanModeManager } from "../../ux/plan/manager.ts";
 import { execGit } from "./git.ts";
+import { npmCommand } from "./npm-cli.ts";
+import { localNpmProject } from "./npm-project.ts";
 import { startGitProgress } from "./progress.ts";
 import type { ReleaseBump } from "./release-version-selector.ts";
 import { selectGitReview } from "./review-dialog.ts";
 
 const execFileAsync = promisify(execFile);
-const FILES = ["package.json", "package-lock.json"];
 const OPERATION_MARKERS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG"];
 
 type VersionFile = { version?: unknown; packages?: Record<string, { version?: unknown }> };
@@ -42,8 +43,8 @@ function readVersion(files: string[]): string {
   const [manifest, lockfile] = files.map((file) => JSON.parse(file) as VersionFile);
   const version = manifest?.version;
   if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(version) ||
-      lockfile?.version !== version || lockfile?.packages?.[""]?.version !== version) {
-    throw new Error("Expected a valid version in package.json and matching root versions in package-lock.json (npm lockfile v2 or newer).");
+      (files.length > 1 && (lockfile?.version !== version || lockfile?.packages?.[""]?.version !== version))) {
+    throw new Error("Expected a valid package.json version and matching npm lockfile versions (v2 or newer).");
   }
   return version;
 }
@@ -68,8 +69,8 @@ async function diffVersionFile(directory: string, file: string): Promise<string>
   }
 }
 
-/** Return a release candidate only after a successful push to origin/main. */
-export async function prepareNpmVersion(ctx: ExtensionCommandContext, bump: ReleaseBump): Promise<string | undefined> {
+export async function prepareNpmVersion(ctx: ExtensionCommandContext, bump: ReleaseBump, defaultBranch: string, name: string, expectedVersion: string): Promise<string | undefined> {
+  const upstream = `origin/${defaultBranch}`;
   const plan = PlanModeManager.getInstance();
   if (plan.isEnabled()) {
     ctx.ui.notify("Cannot create a version commit in Plan Mode. Switch with /implement first.", "warning");
@@ -84,9 +85,9 @@ export async function prepareNpmVersion(ctx: ExtensionCommandContext, bump: Rele
     const root = (await execGit(["rev-parse", "--show-toplevel"], ctx.cwd)).trim();
     const head = await cleanHead(root);
     const [branch, parent] = head.split(" ");
-    await execGit(["ls-files", "--error-unmatch", "--", ...FILES], root).catch(() => {
-      throw new Error("Track both package.json and package-lock.json at the repository root first.");
-    });
+    const project = await localNpmProject(root, parent);
+    if (project.name !== name) throw new Error("The local package does not match the remote release package.");
+    const FILES = project.manager === "npm" ? ["package.json", project.lock] : ["package.json"];
     const before = await Promise.all(FILES.map(async (file) => {
       const path = join(root, file);
       if (!(await fs.lstat(path)).isFile()) throw new Error(`${file} must be a regular file.`);
@@ -100,18 +101,15 @@ export async function prepareNpmVersion(ctx: ExtensionCommandContext, bump: Rele
     const afterDir = join(directory, "after");
     await Promise.all([fs.mkdir(beforeDir), fs.mkdir(afterDir)]);
     await Promise.all(FILES.flatMap((file, i) => [beforeDir, afterDir].map((folder) => fs.writeFile(join(folder, file), before[i]!))));
-    const npmArgs = ["version", bump, "--no-git-tag-version", "--ignore-scripts", "--workspaces=false"];
+    const [npm, ...prefix] = await npmCommand();
     try {
-      if (process.platform === "win32") {
-        await execFileAsync("cmd.exe", ["/d", "/c", "npm", ...npmArgs], { cwd: afterDir, timeout: 30_000 });
-      } else {
-        await execFileAsync("npm", npmArgs, { cwd: afterDir, timeout: 30_000 });
-      }
+      await execFileAsync(npm!, [...prefix, "version", bump, "--no-git-tag-version", "--ignore-scripts", "--workspaces=false"], { cwd: afterDir, timeout: 30_000 });
     } catch {
       throw new Error("npm could not calculate the version bump. Check that npm is installed and the manifests are valid.");
     }
     const after = await Promise.all(FILES.map((file) => fs.readFile(join(afterDir, file), "utf8")));
     const next = readVersion(after);
+    if (next !== expectedVersion) throw new Error("The version changed since selection. Run the release again.");
     if (next === previous || !before.every((file, i) => isDeepStrictEqual(withoutVersions(file, i === 1), withoutVersions(after[i]!, i === 1)))) {
       throw new Error("npm did not produce a version-only change.");
     }
@@ -132,9 +130,9 @@ export async function prepareNpmVersion(ctx: ExtensionCommandContext, bump: Rele
     const choice = await selectGitReview(ctx, "Review npm version commit", [
       `${previous} → ${next} (${bump})`, message, ...preview,
       destination ? `Push target: ${destination}. An ordinary push can include earlier unpushed commits.` : "No upstream branch configured. Commit locally or set an upstream first.",
-      destination === "origin/main"
-        ? "After pushing to origin/main, Pi will ask you to confirm direct publication to npm. No Git tag is created."
-        : "Push or merge the commit to origin/main before publishing. No Git tag is created.",
+      destination === upstream
+        ? `After pushing to ${upstream}, Pi will ask you to confirm direct publication to npm. No Git tag is created.`
+        : `Push or merge the commit to ${upstream} before publishing. No Git tag is created.`,
     ], [commitOnly, ...(target ? [commitAndPush] : [])]);
     const push = choice === commitAndPush && target;
     if (choice !== commitOnly && !push) return;
@@ -155,7 +153,7 @@ export async function prepareNpmVersion(ctx: ExtensionCommandContext, bump: Rele
     await execGit(["commit", "--only", "-m", message, "--", ...FILES], root);
     committed = true;
     if (!push) {
-      ctx.ui.notify(`Created ${message} locally. Once it reaches origin/main, run /git release npm and choose Publish current version.`, "info");
+      ctx.ui.notify(`Created ${message} locally. Once it reaches ${upstream}, run /git release npm and choose Publish current version.`, "info");
       return;
     }
 
@@ -171,11 +169,11 @@ export async function prepareNpmVersion(ctx: ExtensionCommandContext, bump: Rele
     } catch {
       throw new Error(`Git could not confirm the push to ${destination}. Check the upstream and push the existing commit manually; do not rerun the bump.`);
     }
-    if (push.remote === "origin" && push.ref === "refs/heads/main") {
+    if (push.remote === "origin" && push.ref === `refs/heads/${defaultBranch}`) {
       ctx.ui.notify(`Created ${message} and pushed it to ${destination}.`, "info");
       return sha;
     }
-    ctx.ui.notify(`Created ${message} and pushed it to ${destination}. Once it reaches origin/main, run /git release npm and choose Publish current version.`, "info");
+    ctx.ui.notify(`Created ${message} and pushed it to ${destination}. Once it reaches ${upstream}, run /git release npm and choose Publish current version.`, "info");
   } catch (error) {
     const reason = error instanceof SyntaxError ? "Could not parse the npm manifests."
       : error instanceof Error ? error.message : "Unexpected error.";
