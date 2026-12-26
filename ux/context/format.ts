@@ -185,7 +185,10 @@ export function buildContextLines(
   const compactionTokens = compCat?.tokens ?? 0;
 
   const remainingTokens = Math.max(0, analysis.contextWindow - analysis.totalTokens);
-  const usedFraction = analysis.contextWindow > 0 ? analysis.totalTokens / analysis.contextWindow : 0;
+  const usedFraction =
+    !analysis.usageUnknown && analysis.contextWindow > 0
+      ? analysis.totalTokens / analysis.contextWindow
+      : 0;
   const usedPctStr = percentString(analysis.totalTokens, analysis.contextWindow);
 
   // Model & Provider display
@@ -206,32 +209,40 @@ export function buildContextLines(
 
   // Usage row: bar + tokens/window (percent)
   const tokensCompact = formatTokensCompact(analysis.contextWindow);
-  const usageStats = `${styleBold(theme, formatNum(analysis.totalTokens))} ${styleDim(theme, `/ ${tokensCompact}`)} ${styleMuted(theme, `(${usedPctStr})`)}`;
-  lines.push(`  ${formatLabel("Usage")}${bar}  ${usageStats}`);
-
-  // Headroom row (shows the configured percent so /context and
-  // /settings-enhanced never disagree). In "default" mode the native
-  // percent is shown with its (default) marker.
-  let headroomNote = "";
-  if (analysis.external) {
-    headroomNote = styleDim(theme, "(managed by Antigravity)");
-  } else if (analysis.tokensUntilCompaction > 0) {
-    const isDefault = analysis.thresholdMode === "default";
-    const triggerPct = isDefault
-      ? `${analysis.thresholdPercent.toFixed(0)}% (default)`
-      : Number.isFinite(analysis.thresholdPercent)
-        ? `${analysis.thresholdPercent}%`
-        : `${((analysis.compactionThresholdTokens / Math.max(1, analysis.contextWindow)) * 100).toFixed(0)}%`;
-    headroomNote = styleDim(
-      theme,
-      `(compacts in ${formatTokensCompact(analysis.tokensUntilCompaction)} · at ${triggerPct})`
+  if (analysis.usageUnknown) {
+    const usageStats = `${styleBold(theme, "?")} ${styleDim(theme, `/ ${tokensCompact}`)} ${styleMuted(theme, "(updates on next turn)")}`;
+    lines.push(`  ${formatLabel("Usage")}${bar}  ${usageStats}`);
+    lines.push(
+      `  ${formatLabel("Headroom")}${styleDim(theme, "unknown until next turn")}  ${styleDim(theme, "(managed by Antigravity)")}`
     );
   } else {
-    headroomNote = styleColor(theme, "warning", "\x1b[33m", "(compaction threshold reached)");
+    const usageStats = `${styleBold(theme, formatNum(analysis.totalTokens))} ${styleDim(theme, `/ ${tokensCompact}`)} ${styleMuted(theme, `(${usedPctStr})`)}`;
+    lines.push(`  ${formatLabel("Usage")}${bar}  ${usageStats}`);
+
+    // Headroom row (shows the configured percent so /context and
+    // /settings-enhanced never disagree). In "default" mode the native
+    // percent is shown with its (default) marker.
+    let headroomNote = "";
+    if (analysis.external) {
+      headroomNote = styleDim(theme, "(managed by Antigravity)");
+    } else if (analysis.tokensUntilCompaction > 0) {
+      const isDefault = analysis.thresholdMode === "default";
+      const triggerPct = isDefault
+        ? `${analysis.thresholdPercent.toFixed(0)}% (default)`
+        : Number.isFinite(analysis.thresholdPercent)
+          ? `${analysis.thresholdPercent}%`
+          : `${((analysis.compactionThresholdTokens / Math.max(1, analysis.contextWindow)) * 100).toFixed(0)}%`;
+      headroomNote = styleDim(
+        theme,
+        `(compacts in ${formatTokensCompact(analysis.tokensUntilCompaction)} · at ${triggerPct})`
+      );
+    } else {
+      headroomNote = styleColor(theme, "warning", "\x1b[33m", "(compaction threshold reached)");
+    }
+    lines.push(
+      `  ${formatLabel("Headroom")}${styleBold(theme, formatNum(remainingTokens))} ${styleDim(theme, "tokens available")}  ${headroomNote}`
+    );
   }
-  lines.push(
-    `  ${formatLabel("Headroom")}${styleBold(theme, formatNum(remainingTokens))} ${styleDim(theme, "tokens available")}  ${headroomNote}`
-  );
 
   // Blank line separator
   lines.push("");

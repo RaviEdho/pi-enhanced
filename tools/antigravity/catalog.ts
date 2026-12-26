@@ -258,6 +258,53 @@ export function clampAgyContextUsage(
   return context;
 }
 
+export interface AgyCompactionUsageLike {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedReadTokens?: number;
+  cachedWriteTokens?: number;
+  totalTokens?: number;
+}
+
+/**
+ * Filter out ACP `usage_update` totals emitted by `/compact`'s own summarization
+ * call (`CHECKPOINT`), which report pre-compaction input + summary output rather
+ * than the compacted context size.
+ */
+export function resolveAgyPostCompactionTokens(
+  reportedTokens: number | undefined,
+  tokensBefore: number | undefined,
+  usage: AgyCompactionUsageLike | undefined
+): number | undefined {
+  if (typeof reportedTokens !== "number" || !Number.isFinite(reportedTokens) || reportedTokens <= 0) {
+    return undefined;
+  }
+  if (
+    typeof tokensBefore === "number" &&
+    Number.isFinite(tokensBefore) &&
+    tokensBefore > 0 &&
+    reportedTokens >= tokensBefore
+  ) {
+    return undefined;
+  }
+  if (usage) {
+    const positive = (value: number | undefined) =>
+      typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+    const promptTokens =
+      positive(usage.inputTokens) + positive(usage.cachedReadTokens) + positive(usage.cachedWriteTokens);
+    const computedTotal = promptTokens + positive(usage.outputTokens);
+    const totalTokens = positive(usage.totalTokens) || computedTotal;
+    if (
+      (totalTokens > 0 && reportedTokens === totalTokens) ||
+      (computedTotal > 0 && reportedTokens === computedTotal) ||
+      (promptTokens > 0 && reportedTokens === promptTokens)
+    ) {
+      return undefined;
+    }
+  }
+  return reportedTokens;
+}
+
 /** Whether a model selection belongs to the Antigravity pipe. */
 export function isAgyModel(model: { provider?: string } | undefined): boolean {
   return model?.provider === AGY_PROVIDER_ID;

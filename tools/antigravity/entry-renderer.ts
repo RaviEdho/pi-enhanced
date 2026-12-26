@@ -11,6 +11,7 @@ import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { EnhancedSettingsStore } from "../../ux/settings/store.ts";
 import { formatTurnSummary, type TurnSummary } from "../../ux/timer/index.ts";
+import { resolveAgyPostCompactionTokens } from "./catalog.ts";
 import type { PipeTurnEntry } from "./pipe.ts";
 import type { ToolCallRecord } from "./types.ts";
 import {
@@ -220,7 +221,11 @@ export function renderAntigravityEntry(
 
   if (data.compaction) {
     const before = data.compaction.tokensBefore;
-    const after = data.compaction.tokensAfter;
+    const after = resolveAgyPostCompactionTokens(
+      data.compaction.tokensAfter,
+      before,
+      data.usage
+    );
     const span =
       typeof before === "number" && typeof after === "number"
         ? `Compacted from ${before.toLocaleString()} → ${after.toLocaleString()} tokens`

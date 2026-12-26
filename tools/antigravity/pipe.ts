@@ -13,7 +13,17 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import { openConversation, PIPE_IDLE_TIMEOUT_MS, type Conversation } from "./acp-session.ts";
-import { isAgyModel, loadCachedModels, toAgentConfig, type AgyModelEntry, AGY_PROVIDER_ID, clampAgyContextUsage, clampEffort, getAgyContextWindow } from "./catalog.ts";
+import {
+  isAgyModel,
+  loadCachedModels,
+  toAgentConfig,
+  type AgyModelEntry,
+  AGY_PROVIDER_ID,
+  clampAgyContextUsage,
+  clampEffort,
+  getAgyContextWindow,
+  resolveAgyPostCompactionTokens,
+} from "./catalog.ts";
 import {
   currentPipeEffort,
   hasPriorPipeTurn,
@@ -27,6 +37,7 @@ import { PipeLoader } from "./loader.ts";
 import {
   clearExternalTurnStats,
   EXTERNAL_TURN_SETTLED,
+  type ExternalContextUsage,
   getExternalTurnStats,
   markExternalUnmeasuredTurns,
   recordExternalTurn,
@@ -608,7 +619,9 @@ function reportTurn(pi: ExtensionAPI, entry: PipeTurnEntry, ctx: ExtensionContex
           ? ` (${before.toLocaleString()} -> ${after.toLocaleString()} tokens)`
           : typeof after === "number"
             ? ` (${after.toLocaleString()} tokens remaining)`
-            : "";
+            : typeof before === "number"
+              ? ` (from ${before.toLocaleString()} tokens)`
+              : "";
       console.log(`Compacted Antigravity context${span}.`);
       return;
     }
@@ -1008,17 +1021,19 @@ async function runPipeTurn(
           lastForwardedTitle = progress.title;
           if (forwardAgySessionTitle(pi, ctx, progress.title) && ctx.hasUI) repaint();
         }
-        const activeModelId = conversation.model ?? state.conversationModelId ?? ctx.model?.id;
-        const reportedContext = clampAgyContextUsage(activeModelId, progress.context);
-        if (
-          reportedContext &&
-          reportedContext.size > 0 &&
-          (reportedContext.used !== lastContextUsed || reportedContext.size !== lastContextSize)
-        ) {
-          lastContextUsed = reportedContext.used;
-          lastContextSize = reportedContext.size;
-          updateExternalContext(AGY_PROVIDER_ID, reportedContext);
-          if (ctx.hasUI) repaint();
+        if (!isCompaction) {
+          const activeModelId = conversation.model ?? state.conversationModelId ?? ctx.model?.id;
+          const reportedContext = clampAgyContextUsage(activeModelId, progress.context);
+          if (
+            reportedContext &&
+            reportedContext.size > 0 &&
+            (reportedContext.used !== lastContextUsed || reportedContext.size !== lastContextSize)
+          ) {
+            lastContextUsed = reportedContext.used;
+            lastContextSize = reportedContext.size;
+            updateExternalContext(AGY_PROVIDER_ID, reportedContext);
+            if (ctx.hasUI) repaint();
+          }
         }
         if (ctx.hasUI) {
           const thoughtDelta =
@@ -1112,16 +1127,34 @@ async function runPipeTurn(
     // because its own agent never ran).
     const modelId = conversation.model ?? state.conversationModelId ?? ctx.model?.id;
     const settledContext = clampAgyContextUsage(modelId, turn.context);
+    const postCompactionTokens =
+      options.compaction && !cancelled
+        ? resolveAgyPostCompactionTokens(settledContext?.used, options.compaction.tokensBefore, turn.usage)
+        : undefined;
+    const contextWindow =
+      settledContext?.size ??
+      getExternalTurnStats(AGY_PROVIDER_ID)?.context?.size ??
+      (modelId ? getAgyContextWindow(modelId) : undefined);
+    const persistedContext = isCompaction
+      ? !cancelled && postCompactionTokens !== undefined && contextWindow && contextWindow > 0
+        ? { used: postCompactionTokens, size: contextWindow }
+        : undefined
+      : settledContext;
+    const telemetryContext: ExternalContextUsage | undefined =
+      options.compaction && !cancelled
+        ? persistedContext ?? (contextWindow && contextWindow > 0 ? { used: null, size: contextWindow } : undefined)
+        : settledContext;
     const elapsedMs = Date.now() - startedAt;
     const estimatedCostUsd = cancelled
       ? undefined
       : recordTurnTelemetry(
           modelId,
           turn.usage,
-          settledContext,
+          telemetryContext,
           elapsedMs,
           undefined,
-          conversation.tier?.id || conversation.tier?.name
+          conversation.tier?.id || conversation.tier?.name,
+          settledContext
         );
 
     const forkedFrom = state.conversationForkedFrom;
@@ -1138,7 +1171,7 @@ async function runPipeTurn(
       forkedFrom,
       usage: turn.usage,
       estimatedCostUsd,
-      context: settledContext,
+      context: persistedContext,
       durationMs: elapsedMs,
       ttftMs: turn.ttftMs,
       decodeMs: turn.decodeMs,
@@ -1147,7 +1180,7 @@ async function runPipeTurn(
         ? {
             compaction: {
               tokensBefore: options.compaction.tokensBefore,
-              tokensAfter: settledContext?.used,
+              ...(postCompactionTokens !== undefined ? { tokensAfter: postCompactionTokens } : {}),
               ...(options.compaction.instructions ? { instructions: options.compaction.instructions } : {}),
             },
           }
@@ -1533,15 +1566,19 @@ async function reportStaleBinding(pi: ExtensionAPI, ctx: ExtensionContext): Prom
 function recordTurnTelemetry(
   modelId: string | undefined,
   usage: PromptUsage | undefined,
-  context: { used: number; size: number } | undefined,
+  context: ExternalContextUsage | undefined,
   durationMs: number | undefined,
   persistedCostUsd?: number,
-  tier?: string
+  tier?: string,
+  pricingContext?: { used: number; size: number }
 ): number | undefined {
+  const costContext =
+    pricingContext ??
+    (context && typeof context.used === "number" ? { used: context.used, size: context.size } : undefined);
   const costUsd =
     typeof persistedCostUsd === "number" && Number.isFinite(persistedCostUsd) && persistedCostUsd >= 0
       ? persistedCostUsd
-      : estimateTurnCost(modelId, usage, context);
+      : estimateTurnCost(modelId, usage, costContext);
   recordExternalTurn(AGY_PROVIDER_ID, {
     inputTokens: usage?.inputTokens,
     outputTokens: usage?.outputTokens,
@@ -1563,7 +1600,20 @@ function rehydrateExternalStats(ctx: ExtensionContext): void {
     const data = entry.data as Partial<PipeTurnEntry> | undefined;
     if (!data || data.error) continue;
     const tier = data.tier?.id || data.tier?.name;
-    const context = clampAgyContextUsage(data.model, data.context);
+    const clampedContext = clampAgyContextUsage(data.model, data.context);
+    let context: ExternalContextUsage | undefined = clampedContext;
+    if (data.compaction) {
+      const postTokens = resolveAgyPostCompactionTokens(
+        data.compaction.tokensAfter ?? clampedContext?.used,
+        data.compaction.tokensBefore,
+        data.usage
+      );
+      const size =
+        clampedContext?.size ??
+        getExternalTurnStats(AGY_PROVIDER_ID)?.context?.size ??
+        (data.model ? getAgyContextWindow(data.model) : undefined);
+      context = size && size > 0 ? { used: postTokens ?? null, size } : undefined;
+    }
     if (data.replayed && !data.usage) {
       markExternalUnmeasuredTurns(AGY_PROVIDER_ID);
       if (tier) setExternalProviderTier(AGY_PROVIDER_ID, tier);
@@ -1576,7 +1626,8 @@ function rehydrateExternalStats(ctx: ExtensionContext): void {
       context,
       data.durationMs,
       data.estimatedCostUsd,
-      tier
+      tier,
+      clampedContext
     );
   }
 }
@@ -1610,14 +1661,23 @@ function installIdlePipeEditorHooks(pi: ExtensionAPI, ctx: ExtensionContext): vo
 }
 
 function latestPipeContextTokens(ctx: ExtensionContext): number | undefined {
-  const liveUsed = getExternalTurnStats(AGY_PROVIDER_ID)?.context?.used;
-  if (typeof liveUsed === "number" && liveUsed > 0) return liveUsed;
+  const liveContext = getExternalTurnStats(AGY_PROVIDER_ID)?.context;
+  if (liveContext !== undefined) {
+    return typeof liveContext.used === "number" && liveContext.used > 0 ? liveContext.used : undefined;
+  }
   const branch = ctx.sessionManager?.getBranch?.() ?? [];
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     const entry = branch[index]!;
     if (entry.type !== "custom" || entry.customType !== PIPE_ENTRY_TYPE) continue;
     const data = entry.data as Partial<PipeTurnEntry> | undefined;
     if (!data || data.error) continue;
+    if (data.compaction) {
+      return resolveAgyPostCompactionTokens(
+        data.compaction.tokensAfter ?? data.context?.used,
+        data.compaction.tokensBefore,
+        data.usage
+      );
+    }
     if (typeof data.context?.used === "number" && data.context.used > 0) {
       return data.context.used;
     }
@@ -1687,7 +1747,11 @@ export async function runPipeCompact(
   const detail =
     typeof tokensBefore === "number" && typeof tokensAfter === "number"
       ? `Compacted (${tokensBefore.toLocaleString()} -> ${tokensAfter.toLocaleString()} tokens)`
-      : "Compaction complete";
+      : typeof tokensAfter === "number"
+        ? `Compacted (${tokensAfter.toLocaleString()} tokens remaining)`
+        : typeof tokensBefore === "number"
+          ? `Compacted from ${tokensBefore.toLocaleString()} tokens (context updates on next turn)`
+          : "Compaction complete (context updates on next turn)";
   return { ok: true, message: detail };
 }
 

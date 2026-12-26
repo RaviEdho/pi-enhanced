@@ -15,7 +15,7 @@ export const EXTERNAL_TURN_SETTLED = "pi-enhanced:external-turn-settled";
 export const EXTERNAL_AUTH_CHANGED = "pi-enhanced:external-auth-changed";
 
 export interface ExternalContextUsage {
-  used: number;
+  used: number | null;
   size: number;
 }
 

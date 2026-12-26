@@ -13,7 +13,10 @@ import {
   SETTING_DEFINITIONS,
 } from "../settings/types.ts";
 import type { CompactionThreshold } from "../settings/types.ts";
-import { AGY_PROVIDER_ID as AGY_USAGE_PROVIDER_ID } from "../../tools/antigravity/catalog.ts";
+import {
+  AGY_PROVIDER_ID as AGY_USAGE_PROVIDER_ID,
+  resolveAgyPostCompactionTokens,
+} from "../../tools/antigravity/catalog.ts";
 import { getExternalTurnStats } from "../usage/external-stats.ts";
 import type {
   CategoryBreakdown,
@@ -220,7 +223,7 @@ function analyzeAntigravityContext(
   let compactionCount = 0;
   let lastCompactionBefore: number | undefined;
   const toolCounts: Record<string, number> = {};
-  let latestContext: { used: number; size: number } | undefined;
+  let latestContext: { used: number | null; size: number } | undefined;
   let latestTier: string | undefined;
   let lastTurn: LastTurnMetrics | undefined;
 
@@ -234,6 +237,24 @@ function analyzeAntigravityContext(
       if (typeof data.compaction.tokensBefore === "number") {
         lastCompactionBefore = data.compaction.tokensBefore;
       }
+      const postTokens = resolveAgyPostCompactionTokens(
+        data.compaction.tokensAfter ?? data.context?.used,
+        data.compaction.tokensBefore,
+        data.usage
+      );
+      const size =
+        (typeof data.context?.size === "number" && data.context.size > 0 ? data.context.size : undefined) ??
+        latestContext?.size ??
+        model?.contextWindow ??
+        DEFAULT_CONTEXT_WINDOW;
+      latestContext = { used: postTokens ?? null, size };
+    } else if (
+      data.context &&
+      typeof data.context.used === "number" &&
+      typeof data.context.size === "number" &&
+      data.context.size > 0
+    ) {
+      latestContext = { used: data.context.used, size: data.context.size };
     }
 
     if (Array.isArray(data.tools)) {
@@ -244,14 +265,6 @@ function analyzeAntigravityContext(
       }
     }
 
-    if (
-      data.context &&
-      typeof data.context.used === "number" &&
-      typeof data.context.size === "number" &&
-      data.context.size > 0
-    ) {
-      latestContext = { used: data.context.used, size: data.context.size };
-    }
     const tier = data.tier?.id || data.tier?.name;
     if (tier?.trim()) latestTier = tier.trim();
 
@@ -274,15 +287,18 @@ function analyzeAntigravityContext(
     }
   }
 
+  const effectiveContext = extStats?.context ?? latestContext;
   const reportedContextWindow =
-    extStats?.context?.size || latestContext?.size || model?.contextWindow || DEFAULT_CONTEXT_WINDOW;
+    effectiveContext?.size || model?.contextWindow || DEFAULT_CONTEXT_WINDOW;
   const contextWindow =
     model?.contextWindow && model.contextWindow > 0 && reportedContextWindow > model.contextWindow
       ? model.contextWindow
       : reportedContextWindow;
-  const totalTokens = Math.max(0, extStats?.context?.used ?? latestContext?.used ?? 0);
-  const percentUsed = contextWindow > 0 ? Math.min(100, (totalTokens / contextWindow) * 100) : 0;
-  const remainingTokens = Math.max(0, contextWindow - totalTokens);
+  const usageUnknown = effectiveContext !== undefined && effectiveContext.used === null;
+  const totalTokens = usageUnknown ? 0 : Math.max(0, effectiveContext?.used ?? 0);
+  const percentUsed =
+    !usageUnknown && contextWindow > 0 ? Math.min(100, (totalTokens / contextWindow) * 100) : 0;
+  const remainingTokens = usageUnknown ? 0 : Math.max(0, contextWindow - totalTokens);
   const thresholdMetrics = computeThresholdMetrics(ctx, contextWindow, totalTokens);
 
   return {
@@ -290,6 +306,7 @@ function analyzeAntigravityContext(
     provider,
     contextWindow,
     totalTokens,
+    ...(usageUnknown ? { usageUnknown: true } : {}),
     percentUsed,
     remainingTokens,
     ...thresholdMetrics,

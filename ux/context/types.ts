@@ -83,6 +83,8 @@ export interface ContextAnalysis {
   provider: string;
   contextWindow: number;
   totalTokens: number;
+  /** True when post-compaction token count is not reported until the next turn. */
+  usageUnknown?: boolean;
   percentUsed: number;
   remainingTokens: number;
   /** Stored compaction mode: a percent (30–95) or "default" for Pi's native limit. */

@@ -141,9 +141,9 @@ function withExternalStats(
         tokens: activeExternal.context.used,
         contextWindow: activeExternal.context.size,
         percent:
-          activeExternal.context.size > 0
+          activeExternal.context.used !== null && activeExternal.context.size > 0
             ? (activeExternal.context.used / activeExternal.context.size) * 100
-            : undefined,
+            : null,
       }
     : stats.contextUsage;
   const externalCost = totalExternal?.costUsd ?? 0;
